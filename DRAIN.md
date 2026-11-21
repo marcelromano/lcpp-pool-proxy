@@ -1,0 +1,66 @@
+# Backend maintenance ()
+
+`POST /pool/drain` and `/pool/resume` require `Authorization: Bearer <POOL_DRAIN_KEY>`.
+The key is a dedicated environment variable on the pool service, **not** the client key
+or testjobs token. Missing key disables both verbs (401). Never log or put it in argv.
+These routes are independent of `testjobs.enabled`.
+
+JSON: `{"backend":"mi50-router","ttl_s":3600,"wait_s":300}`.
+Alternatively select `engine_id` using an exact configured direct/child engine ID.
+If both selectors are supplied they must resolve to the same unique backend. Selecting
+one child pauses the **whole router backend**, since its GPU is shared by the modes.
+TTL is finite, 1–7200 seconds; `0 < wait_s < ttl_s`. Defaults: 3600 / 300.
+
+Drain closes admissions synchronously; existing inference and post-response writers
+are not cancelled. Foreground, low, nontext, handoff source/target and mode recovery
+respect the pause. Other eligible backends remain available. Foreground without an
+alternative waits up to `queue_timeout_s`; low/nontext retain their existing queue
+budgets. Exhausted queues can still return 503: no promise of infinite capacity.
+Already reserved requests are fenced again before acquiring an inference slot.
+
+200 with `drained:true` means reservations/inflight/slot holds, deferred dirty saves,
+writers and known persistent operations (including terminal-but-unACKed operations)
+are clear. 409 means **do not stop the engine**; the pause stays until resume/TTL.
+An unreadable ledger, ambiguous operation or dirty fence never counts as drained.
+Drain does not erase private KV, reset health, clear writer fences or manufacture ACKs.
+Existing reconciliation remains responsible for releasing retained operations.
+Disconnected HTTP clients do not cancel drain/save work.
+
+Resume is idempotent and only removes the maintenance pause. TTL expiry has the same
+admission effect (monotonic lease, checked on every admission; no timer polling needed).
+A pool restart loses the in-memory maintenance lease: maintenance callers must not
+restart the pool during a GPU window. Drain is not a persistent cross-process lock,
+nor an exclusion mechanism for a second administrator. Serialize GPU operators via
+gpu-run as before. Keep window+restore below TTL, or renew the lease explicitly.
+
+`GET /stats` includes `drain` by backend: paused, remaining TTL, inflight, queued and
+fenced. Engine health remains distinct from an intentional maintenance pause.
+
+## window_guard integration
+
+The MI50/RTX3090 `Board.drain_cmd` invokes `python3 -m parkpipe.window pool-drain <backend>`;
+`resume_cmd` invokes `pool-resume`. It uses root-only `/etc/parkpipe-pool.env` containing
+`POOL_URL=http://pool-host:8100` and the dedicated `POOL_DRAIN_KEY` (plain unquoted
+values, no shell expansion). Provision through the secret-management procedure, never
+in this repository. The helper sends TTL 7200 and waits 45 seconds (HTTP budget 50s).
+If the pool refuses or returns malformed JSON, the window refuses before stopping
+anything. A longer in-flight turn may require retrying the window after it finishes.
+
+After the pool barrier, the local `/slots` proof still runs (two idle samples).
+Healthy restore resumes routing; a pre-stop drain refusal also resumes. Failed restore
+keeps the backend paused until repair/TTL. Missing credential, network failure/timeout
+or old server 404 logs a **degraded** fallback to the legacy local slots guard. This
+explicit availability fallback cannot prove pool writers/ACK clear and retains the
+legacy race between idle sampling and stop. Set `PARKPIPE_POOL_DRAIN_STRICT=1` in
+`/etc/parkpipe-pool.env` (or the hook process environment, which takes precedence)
+to refuse missing credentials, network/timeout and old-server 404 instead of falling
+back. The default remains legacy-compatible; strict mode still requires local idle
+proof after a successful pool barrier. Resume failures are also reported nonzero;
+never unpause an unhealthy engine just to satisfy the hook. HTTP 400/401/409/500 is
+not silently degraded in either mode.
+
+Install the pool endpoint/key first, then window.py on mi50-host/rtx3090-host via the deploy slices.
+Ensure the installed canonical parkpipe is on PYTHONPATH for the hook subprocess too.
+No extra Python package/module needs installation. Task-local window.py copies are not
+updated by canonical deploy. Never test these verbs against production without an
+operational window: even a CPU curl would deliberately alter routing.

@@ -22,6 +22,13 @@ def test_env_overrides_state_dir_for_all_defaults(no_state_env, tmp_path):
     assert str(ctl.ledger_dir) == str(tmp_path / 'slot-operations')
 
 
+def test_env_overrides_state_dir_for_kill_switches(no_state_env, tmp_path):
+    """F4: os kill switches de runtime tambem moram no diretorio de estado (nunca literal)."""
+    no_state_env.setenv('POOL_PROXY_STATE_DIR', str(tmp_path))
+    assert cfgmod.TestJobsCfg().disable_file == str(tmp_path / 'testjobs.disable')
+    assert cfgmod.Settings().contention_disable_file == str(tmp_path / 'contention.disabled')
+
+
 def test_explicit_ledger_dir_wins_over_env(no_state_env, tmp_path):
     no_state_env.setenv('POOL_PROXY_STATE_DIR', str(tmp_path / 'env'))
     ctl = routerctl.RouterCtl(lambda: None, 'http://127.0.0.1:1', ledger_dir=tmp_path / 'explicito')

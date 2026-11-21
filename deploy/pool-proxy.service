@@ -1,5 +1,5 @@
 [Unit]
-Description=pool-proxy :8100
+Description=pool-proxy (sombra, lcpp-study) :8100
 After=network-online.target
 Wants=network-online.target
 

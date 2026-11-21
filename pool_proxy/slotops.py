@@ -17,6 +17,8 @@ import inspect
 from contextlib import contextmanager
 from pathlib import Path
 
+from .kvtier_phase import PhaseClock, engine_timings, current_clock, phase
+
 
 class SlotOperationError(RuntimeError):
     def __init__(self, message: str, status: int | None = None, outcome: str = "unknown"):
@@ -119,7 +121,7 @@ _identity_locks: dict[tuple[str, str], asyncio.Lock] = {}
 from typing import Iterable
 
 
-def pending_filenames(directory: str | Path | Iterable[str | Path] = ()) -> set[str]:
+def pending_filenames(directory: str | Path | Iterable[str | Path] = (), *, include_index: bool = True) -> set[str]:
     """Files owned by an unacknowledged operation or persisted snapshot index must survive startup and GC."""
     protected: set[str] = set()
     roots: list[Path] = []
@@ -167,7 +169,14 @@ def pending_filenames(directory: str | Path | Iterable[str | Path] = ()) -> set[
                                 "('pending','completed','failed','cancelled_before_start','published','ack_pending')"
                             ).fetchall()
                             protected.update(row[0] for row in rows if row[0])
-                        if "snapshot_index" in tables:
+                            columns = {r[1] for r in db.execute('PRAGMA table_info(operations)')}
+                            if 'metadata' in columns:
+                                for (payload,) in db.execute("SELECT metadata FROM operations WHERE state!='acked'"):
+                                    if payload:
+                                        key = json.loads(payload).get('_tier', {}).get('key')
+                                        if key:
+                                            protected.add(key)
+                        if include_index and "snapshot_index" in tables:
                             rows = db.execute("SELECT metadata FROM snapshot_index").fetchall()
                             for row in rows:
                                 try:
@@ -202,6 +211,7 @@ class SlotOperations:
     def __init__(self, path: str | Path, owner: str, *, poll_s: float = .1,
                  timeout_s: float = 60.0, engine_id: str = "", engine_owner: str = "",
                  endpoint: str = "", model: str = "") -> None:
+        self.tier_adapter = None  # explicitly attached only by migrated callers
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.owner = owner
@@ -240,7 +250,7 @@ class SlotOperations:
             db.execute("""CREATE TABLE IF NOT EXISTS identity_history (
                 op_id TEXT PRIMARY KEY, endpoint TEXT NOT NULL, model TEXT NOT NULL,
                 engine_id TEXT NOT NULL, engine_owner TEXT NOT NULL, seq INTEGER NOT NULL)""")
-            # 's unnamespaced table is retained as unknown legacy evidence. New
+            #'s unnamespaced table is retained as unknown legacy evidence. New
             # code never treats it as releasable proof or deletes it by inference.
             db.execute("""CREATE TABLE IF NOT EXISTS caller_ack_proofs_ns (
                 namespace_key TEXT NOT NULL, op_id TEXT NOT NULL,
@@ -310,6 +320,8 @@ class SlotOperations:
                     actual = None
             if actual != expected:
                 raise SlotOperationError("caller hold operation identity mismatch")
+            if self.tier_adapter and self.tier_adapter.owns(expected['filename']):
+                self.tier_adapter.hold(op_id, token)
             db.execute("INSERT OR IGNORE INTO caller_ack_hold_refs VALUES(?,?,?,?,?)",
                        (namespace_key, op_id, token, json.dumps(expected, sort_keys=True), time.time()))
         return token
@@ -429,18 +441,23 @@ class SlotOperations:
         payload = json.dumps(canonical, sort_keys=True, separators=(",", ":"))
         digest = hashlib.sha256(payload.encode()).hexdigest()
         with self._db() as db:
+            meta = db.execute("SELECT epoch,seq FROM meta WHERE owner=?", (self.owner,)).fetchone()
+            old = db.execute("SELECT metadata FROM operations WHERE owner=? AND epoch!=? AND state!='aborted_epoch'",
+                             (self.owner, epoch)).fetchall()
+            if old and ((metadata or {}).get('_tier') or
+                        any(json.loads(row['metadata'] or '{}').get('_tier') for row in old)):
+                raise SlotOperationError('tier epoch fence retains the original operation')
+            # Engine epoch is a process fence. An epoch change invalidates old pending records;
+            # they are quarantined by the ledger and are never published as successful.
+            if meta["epoch"] and meta["epoch"] != epoch:
+                db.execute("UPDATE operations SET state='stale_epoch', updated=? "
+                           "WHERE owner=? AND epoch!=? AND state NOT IN ('acked','aborted_epoch')",
+                           (time.time(), self.owner, epoch))
             pending = db.execute("SELECT COUNT(*) FROM operations WHERE owner=? AND state IN "
                                  "('pending','completed','failed','cancelled_before_start','published','ack_pending')",
                                  (self.owner,)).fetchone()[0]
             if pending:
                 raise SlotOperationError("owner already has an unacknowledged slot operation")
-            meta = db.execute("SELECT epoch,seq FROM meta WHERE owner=?", (self.owner,)).fetchone()
-            # Engine epoch is a process fence. An epoch change invalidates old pending records;
-            # they are quarantined by the ledger and are never published as successful.
-            if meta["epoch"] and meta["epoch"] != epoch:
-                db.execute("UPDATE operations SET state='stale_epoch', updated=? "
-                           "WHERE owner=? AND epoch!=? AND state!='acked'",
-                           (time.time(), self.owner, epoch))
             seq = max((meta["seq"] + 1) if meta["epoch"] == epoch else 1, next_seq)
             op_id = str(uuid.uuid4())
             db.execute("UPDATE meta SET epoch=?,seq=? WHERE owner=?", (epoch, seq, self.owner))
@@ -476,9 +493,123 @@ class SlotOperations:
             raise SlotOperationError("pending operation identity mismatch; quarantined")
         return row["op_id"], row["seq"], digest, canonical, row["state"], row["result"], row["engine_owner"]
 
+    async def execute_tier(self, request, action, slot, key, body=None, *, publish=None, metadata=None):
+        from .kvtier_adapter import drain_cancelled
+        task = asyncio.create_task(self._execute_tier(request, action, slot, key, body,
+                                                      publish=publish, metadata=metadata))
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            await drain_cancelled(task)
+
+    async def _execute_tier(self, request, action, slot, key, body=None, *, publish=None, metadata=None):
+        """Draft migrated-caller API. Legacy flat-path callbacks MUST NOT use this.
+
+        Both resource reservation and operation reference precede engine submit.
+        Existing metadata must use the tier key, not infer flat-path existence.
+
+/P5: a operacao inteira e medida por fase (``kvtier_phase``); a linha
+        estruturada sai no fim, com sucesso ou falha, e alimenta ``/stats``/``/metrics``.
+        A instrumentacao nao decide nada: se ela quebrar, a operacao segue igual.
+        """
+        backend = getattr(self, 'engine_id', None)
+        with PhaseClock() as clock:
+            try:
+                value = await self._execute_tier_inner(request, action, slot, key, body,
+                                                       publish=publish, metadata=metadata)
+            except BaseException as exc:
+                self._record_phases(clock, action, 'error', key, backend,
+                                    extra={'error': type(exc).__name__})
+                raise
+            self._record_phases(clock, action, 'ok', key, backend)
+            return value
+
+    def _record_phases(self, clock, action, outcome, key, backend, extra=None):
+        adapter = getattr(self, 'tier_adapter', None)
+        recorder = getattr(adapter, 'phases', None)
+        if recorder is None:
+            return
+        try:
+            engine_ms, n_bytes, engine_phases = engine_timings(getattr(clock, 'terminal', None))
+            phases = clock.snapshot()
+            if engine_phases:  # fases internas da engine (patch), se ela as anunciar
+                for name, value in engine_phases.items():
+                    phases['engine_' + str(name)] = round(float(value), 3)
+            recorder.record(action, outcome, phases, backend=backend, key=key,
+                            generation=getattr(clock, 'generation', None),
+                            engine_ms=engine_ms, n_bytes=n_bytes, extra=extra)
+        except Exception:  # nunca deixar instrumentacao derrubar a operacao
+            pass
+
+    async def _execute_tier_inner(self, request, action, slot, key, body=None, *, publish=None, metadata=None):
+        """Corpo original de ``_execute_tier`` (sem a medicao por fase)."""
+        if self.tier_adapter is None:
+            raise SlotOperationError('tier adapter not attached')
+        cap = await self._get_capability(request)
+        with self._db() as db:
+            if db.execute("SELECT 1 FROM operations WHERE owner=? AND epoch!=? AND state!='aborted_epoch'",
+                          (self.owner, cap['engine_epoch'])).fetchone():
+                raise SlotOperationError('tier engine epoch fenced; reconcile existing operation first')
+        meta = dict(metadata or {})
+        is_priv = bool(meta.get('is_private'))
+        privacy = getattr(self, 'kv_privacy', None) or (
+            getattr(self.tier_adapter, 'store', None) and getattr(self.tier_adapter.store, 'privacy', None))
+        if not is_priv and privacy:
+            backend = meta.get('backend') or getattr(self, 'backend', '') or getattr(self, 'engine_owner', '')
+            sid = meta.get('session_id')
+            if sid and (privacy.session(sid) or (hasattr(privacy, 'contains') and privacy.contains('session', sid))):
+                is_priv = True
+            elif backend and hasattr(privacy, 'slot') and privacy.slot(backend, slot):
+                is_priv = True
+            elif hasattr(privacy, 'contains') and (privacy.contains('key', key) or privacy.contains('session', key)):
+                is_priv = True
+        meta['is_private'] = is_priv
+
+        try:
+            descriptor = await asyncio.to_thread(self.tier_adapter.reserve_operation, key, cap, action, is_private=is_priv)
+        except Exception:
+            worker = self.tier_adapter.worker
+            if action != 'save' or worker is None:
+                raise
+            worker.request(required_bytes=min(self.tier_adapter.require_contract(cap), self.tier_adapter.max_save_bytes) + 12288)
+            await worker.idle.wait()
+            if worker.last_error:
+                raise SlotOperationError('tier demotion requires recovery')
+            descriptor = await asyncio.to_thread(self.tier_adapter.reserve_operation, key, cap, action, is_private=is_priv)
+        clock = current_clock()
+        if clock is not None:
+            generation = descriptor.get('ref') if action == 'save' else Path(str(descriptor.get('filename', ''))).parent.name
+            clock.generation = generation if isinstance(generation, str) and len(generation) == 32 else None
+        payload = dict(body or {})
+        if action == 'save':
+            payload['max_save_bytes'] = descriptor['max_save_bytes']
+        return await self.execute(request, action, slot, descriptor['filename'], payload,
+                                  publish=publish, metadata={**meta, '_tier': descriptor})
+
+    async def _publish_tier(self, metadata, terminal):
+        if metadata and metadata.get('_tier'):
+            if self.tier_adapter is None:
+                raise SlotOperationError('tier ledger unavailable; ACK forbidden')
+            clock = current_clock()
+            if clock is not None:
+                clock.terminal = terminal
+            with phase('publish'):
+                await asyncio.to_thread(self.tier_adapter.publish_terminal, metadata['_tier'], terminal, metadata=metadata)
+
     async def execute(self, request, action: str, slot: int, filename: str,
                       body: dict | None = None, *, publish=None, metadata=None) -> dict:
         """Submit, poll, validate and ACK. Shielding leaves the operation running if caller cancels."""
+        if self.tier_adapter and action in ('save', 'restore') and not (metadata or {}).get('_tier'):
+            if not isinstance(filename, str) or not filename or Path(filename).name != filename:
+                raise SlotOperationError('tier callers must use a logical snapshot basename')
+            # Legacy snapshots (including 3090 prefill35) remain flat files.
+            # Restore them through the original protocol; never import/adopt
+            # them into tiers or exempt tier saves from the enforced contract.
+            legacy_restore = (action == 'restore' and
+                not await asyncio.to_thread(self.tier_adapter.owns, filename))
+            if not legacy_restore:
+                return await self.execute_tier(request, action, slot, filename, body,
+                                               publish=publish, metadata=metadata)
         task = asyncio.create_task(self._execute(request, action, slot, filename, body or {}, publish, metadata))
         try:
             return await asyncio.shield(task)
@@ -503,6 +634,14 @@ class SlotOperations:
         shared_lock = _identity_locks.setdefault(identity, asyncio.Lock())
         async with shared_lock, self._lock:
             cap = await self._get_capability(request)
+            state_epoch = (metadata or {}).get('state_epoch')
+            if state_epoch and state_epoch != cap['engine_epoch']:
+                raise SlotOperationError('state discovery epoch changed before writer',
+                                         outcome='preaccept_rejected')
+            if (metadata or {}).get('_tier'):
+                bound = self.tier_adapter.require_contract(cap)
+                if bound < metadata['_tier']['max_save_bytes']:
+                    raise SlotOperationError('tier capability changed after reservation')
             recovered = self._pending(cap["engine_epoch"], action, slot, filename, body)
             if recovered:
                 op_id, seq, digest, canonical, local_state, saved_result, row_owner = recovered
@@ -517,17 +656,21 @@ class SlotOperations:
                             owner_seq=seq, action=action, slot=int(canonical_identity["slot"]),
                             filename=canonical_identity["filename"]):
                         raise SlotOperationError("pending ACK terminal envelope mismatch")
+                    await self._publish_tier(metadata, result)
                     if result and result.get("status") == "completed" and publish:
                         value = publish(result)
                         if inspect.isawaitable(value):
                             await value
-                    await self._ack(request, op_id, seq, cap["engine_epoch"], cap["owner"])
+                    with phase('ack'):
+                        await self._ack(request, op_id, seq, cap["engine_epoch"], cap["owner"])
                     if not result or result.get("status") != "completed":
                         raise SlotOperationError("reconciled operation was terminal failure")
                     return result["result"]
             else:
                 op_id, seq, digest, canonical = self._record(
                     cap["engine_epoch"], cap["next_seq"], action, slot, filename, body, metadata, cap["owner"])
+            if (metadata or {}).get('_tier'):
+                await asyncio.to_thread(self.tier_adapter.bind, self, op_id, metadata['_tier'])
             # Match server_routes::handle_slots_{save,restore,erase}: action is the
             # query parameter, slot is the URL, and only save/restore carry filename.
             submitted = {"op_id": op_id, "engine_epoch": cap["engine_epoch"],
@@ -535,12 +678,15 @@ class SlotOperations:
                          "engine_id": self.engine_id}
             if action in ("save", "restore"):
                 submitted["filename"] = filename
+            if (metadata or {}).get('_tier') and action == 'save':
+                submitted['max_save_bytes'] = body['max_save_bytes']
             # The engine binds and hashes the canonical action/slot/file/payload. Retries reuse
             # this identical identity; an ambiguous submission is queried, never replaced.
             endpoint = f"/slots/{int(slot)}?action={action}"
             ambiguous_submit = False
             try:
-                result = await request("POST", endpoint, submitted)
+                with phase('submit'):
+                    result = await request("POST", endpoint, submitted)
             except Exception as exc:
                 status = getattr(exc, "status", None)
                 if isinstance(status, int) and (400 <= status < 500 or status == 501):
@@ -568,9 +714,11 @@ class SlotOperations:
                 querying = result is not None
                 try:
                     if querying:
-                        result = await request("GET", f"/slot-operations/{op_id}", None)
+                        with phase('poll'):
+                            result = await request("GET", f"/slot-operations/{op_id}", None)
                     else:
-                        result = await request("POST", endpoint, submitted)
+                        with phase('submit'):
+                            result = await request("POST", endpoint, submitted)
                 except Exception as exc:
                     status = getattr(exc, "status", None)
                     if isinstance(status, int) and (400 <= status < 500 or status == 501):
@@ -615,12 +763,14 @@ class SlotOperations:
                 raise SlotOperationError("slot operation terminal envelope mismatch")
             if result["status"] != "completed":
                 self._state(op_id, result["status"], result)
+                await self._publish_tier(metadata, result)
                 if publish:
                     value = publish(result)
                     if inspect.isawaitable(value):
                         await value
                 self._state(op_id, "ack_pending", result)
-                await self._ack(request, op_id, seq, cap["engine_epoch"], cap["owner"])
+                with phase('ack'):
+                    await self._ack(request, op_id, seq, cap["engine_epoch"], cap["owner"])
                 raise SlotOperationError(f"slot operation {result['status']}", outcome="terminal_failed")
             self._state(op_id, "completed", result)
             expected = result.get("result")
@@ -632,6 +782,8 @@ class SlotOperations:
                 raise SlotOperationError("completed restore lacks token count")
             if action == "erase" and type(expected.get("n_erased")) is not int:
                 raise SlotOperationError("completed erase lacks terminal result")
+            # Tier publication is durable before either the caller index or remote ACK.
+            await self._publish_tier(metadata, result)
             # Persist terminal first, then commit the proxy index/publish point before ACK.
             if publish:
                 value = publish(result)
@@ -639,7 +791,8 @@ class SlotOperations:
                     await value
             self._state(op_id, "published", result)
             self._state(op_id, "ack_pending", result)
-            await self._ack(request, op_id, seq, cap["engine_epoch"], cap["owner"])
+            with phase('ack'):
+                await self._ack(request, op_id, seq, cap["engine_epoch"], cap["owner"])
             return expected
 
     async def _ack(self, request, op_id, seq, epoch, owner, *, deadline=None):
@@ -654,7 +807,10 @@ class SlotOperations:
                     await ack
                 else:
                     await asyncio.wait_for(ack, max(0.001, deadline - time.monotonic()))
-                self._state(op_id, "acked", None)
+                if self.tier_adapter:
+                    await asyncio.to_thread(self._state, op_id, 'acked', None)
+                else:
+                    self._state(op_id, 'acked', None)
                 return
             except Exception as exc:
                 status = getattr(exc, "status", None)
@@ -665,7 +821,12 @@ class SlotOperations:
                         await asyncio.sleep(self.poll_s)
                         continue
                     if cap["engine_epoch"] != epoch:
+                        with self._db() as db:
+                            row = db.execute('SELECT metadata FROM operations WHERE op_id=?', (op_id,)).fetchone()
+                            tier_operation = bool(row and json.loads(row['metadata'] or '{}').get('_tier'))
                         self._state(op_id, "stale_epoch", None)
+                        if tier_operation:
+                            raise SlotOperationError('tier ACK fenced; retain exact operation', outcome='fenced')
                         return
                 if deadline is not None and time.monotonic() >= deadline:
                     raise SlotOperationError("bounded reconcile deadline: exact terminal ACK remains pending") from exc
@@ -700,7 +861,7 @@ class SlotOperations:
             # Unknown caller ownership survives restart; absence from an in-memory
             # map is not authority to retire an ACK proof or resource reference.
             rows = db.execute("SELECT * FROM operations WHERE owner=? AND state IN "
-                              "('pending','completed','failed','cancelled_before_start','published','ack_pending') "
+                              "('pending','completed','failed','cancelled_before_start','published','ack_pending','stale_epoch') "
                               "ORDER BY updated", (self.owner,)).fetchall()
         if not rows:
             if publish:
@@ -717,11 +878,24 @@ class SlotOperations:
             if identity is None:
                 raise SlotOperationError("startup persisted operation identity mismatch; backend remains unready")
             if identity["engine_epoch"] != cap["engine_epoch"]:
-                self._state(row["op_id"], "stale_epoch", None)
-                if cleanup and row["filename"]:
-                    cleanup(row["filename"])
+                descriptor = json.loads(row['metadata'] or '{}').get('_tier')
+                evidence = {'reason': 'authenticated_engine_epoch_changed',
+                            'old_epoch': row['epoch'], 'current_epoch': cap['engine_epoch'],
+                            'op_id': row['op_id'], 'previous_state': row['state']}
+                if descriptor:
+                    if self.tier_adapter is None:
+                        raise SlotOperationError('tier adapter required to retire old epoch')
+                    await asyncio.to_thread(self.tier_adapter.abort_epoch, descriptor, identity, evidence)
+                elif cleanup and row['filename']:
+                    value = cleanup(row['filename'])
+                    if inspect.isawaitable(value):
+                        await value
+                # Cleanup precedes fence release; never ACK into the new process.
+                self._state(row['op_id'], 'aborted_epoch', evidence)
                 continue
-            result = json.loads(row["result"]) if row["result"] else None
+            # A pending row may contain a malformed/unvalidated wire envelope.
+            # Only a fresh exact engine query can turn that into terminal proof.
+            result = (json.loads(row['result']) if row['result'] and row['state'] != 'pending' else None)
             if row["state"] in ("pending", "completed", "failed", "cancelled_before_start"):
                 while not isinstance(result, dict) or result.get("status") not in TERMINAL:
                     if deadline is not None and time.monotonic() >= deadline:
@@ -763,6 +937,7 @@ class SlotOperations:
                     if row["action"] == "erase" and type(expected.get("n_erased")) is not int:
                         raise SlotOperationError("startup completed erase lacks terminal result")
                 metadata = json.loads(row["metadata"]) if row["metadata"] else None
+                await self._publish_tier(metadata, result)
                 if result["status"] == "completed" and metadata:
                     self._commit_index(metadata, result)
                 elif result["status"] == "completed" and row["action"] == "save" and row["filename"] and cleanup:
@@ -779,10 +954,15 @@ class SlotOperations:
                     slot=identity["slot"], filename=identity["filename"]):
                     raise SlotOperationError("startup persisted terminal envelope mismatch")
                 metadata = json.loads(row["metadata"]) if row["metadata"] else None
+                await self._publish_tier(metadata, result)
                 if metadata:
                     self._commit_index(metadata, result)
             elif row["state"] in ("published", "ack_pending"):
-                raise SlotOperationError("startup persisted terminal result missing; backend remains unready")
+                if result and result.get('status') in ('failed', 'cancelled_before_start'):
+                    metadata = json.loads(row['metadata']) if row['metadata'] else None
+                    await self._publish_tier(metadata, result)
+                else:
+                    raise SlotOperationError("startup persisted terminal result missing; backend remains unready")
             await self._ack(bounded_request, row["op_id"], row["seq"], row["epoch"], cap["owner"],
                             deadline=deadline)
         if publish:
@@ -792,10 +972,14 @@ class SlotOperations:
                     await value
     def _index_key(self, metadata):
         kind = metadata.get("kind")
+        from .state_contract import namespace
+        ns = namespace(metadata.get('state_contract'))
+        suffix = '' if ns == 'v2' else '@state:' + ns
         if kind == "session":
-            return kind, metadata.get("sid")
+            sid = metadata.get("sid")
+            return kind, str(sid) + suffix if sid else None
         if kind == "mode":
-            return kind, f"{metadata.get('model')}:{metadata.get('slot')}"
+            return kind, f"{metadata.get('model')}:{metadata.get('slot')}" + suffix
         return None, None
 
     def _commit_index(self, metadata, result):
@@ -807,9 +991,18 @@ class SlotOperations:
                        (self.owner, kind, str(item_key), json.dumps(metadata, sort_keys=True),
                         json.dumps(result, sort_keys=True)))
 
+    def snapshot_operations(self, filename):
+        with self._db() as db:
+            rows = db.execute("SELECT * FROM operations WHERE owner=? AND state IN "
+                "('pending','completed','failed','cancelled_before_start','published','ack_pending')", (self.owner,)).fetchall()
+        return [row for row in rows if row['filename'] == filename
+                or json.loads(row['metadata'] or '{}').get('_tier', {}).get('key') == filename]
+
     def is_quarantined_file(self, filename: str) -> bool:
         if not filename:
             return False
+        if self.tier_adapter:
+            return self.tier_adapter.busy(filename) or bool(self.snapshot_operations(filename))
         with self._db() as db:
             row = db.execute(
                 "SELECT 1 FROM operations WHERE filename=? AND state IN "
@@ -825,21 +1018,26 @@ class SlotOperations:
 
     def remove_index(self, kind: str, item_key: str, *, expected_file: str | None = None) -> None:
         with self._db() as db:
-            if expected_file is not None:
-                row = db.execute("SELECT metadata FROM snapshot_index WHERE owner=? AND kind=? AND item_key=?",
-                                 (self.owner, kind, str(item_key))).fetchone()
-                if row:
-                    try:
-                        meta = json.loads(row["metadata"] if isinstance(row, sqlite3.Row) else row[0])
-                        if meta.get("file") != expected_file:
-                            return  # A newer replacement was committed; do not delete it!
-                    except Exception:
-                        pass
-            db.execute("DELETE FROM snapshot_index WHERE owner=? AND kind=? AND item_key=?",
-                       (self.owner, kind, str(item_key)))
+            rows = db.execute('SELECT item_key,metadata FROM snapshot_index WHERE owner=? AND kind=?',
+                              (self.owner, kind)).fetchall()
+            for row in rows:
+                key = row['item_key']
+                if key != str(item_key) and not key.startswith(str(item_key) + '@state:'):
+                    continue
+                meta = json.loads(row['metadata'])
+                if expected_file is not None and (meta.get('file') or meta.get('filename')) != expected_file:
+                    continue
+                db.execute('DELETE FROM snapshot_index WHERE owner=? AND kind=? AND item_key=?',
+                           (self.owner, kind, key))
 
     def _state(self, op_id, state, result):
         with self._db() as db:
+            if state == 'stale_epoch' and self.tier_adapter:
+                row = db.execute('SELECT metadata FROM operations WHERE op_id=?', (op_id,)).fetchone()
+                if row and json.loads(row['metadata'] or '{}').get('_tier'):
+                    db.execute("UPDATE operations SET state='pending',result=NULL,updated=? WHERE op_id=?",
+                               (time.time(), op_id))
+                    return
             if state == "published" and result is not None:
                 row = db.execute("SELECT owner,metadata FROM operations WHERE op_id=?", (op_id,)).fetchone()
                 if row and row["metadata"]:
@@ -850,6 +1048,13 @@ class SlotOperations:
                                    (row["owner"], kind, str(item_key), json.dumps(metadata, sort_keys=True),
                                     json.dumps(result, sort_keys=True)))
             if state in ("acked", "stale_epoch"):
+                if state == 'acked':
+                    tier_row = db.execute('SELECT metadata FROM operations WHERE op_id=?', (op_id,)).fetchone()
+                    descriptor = json.loads(tier_row['metadata'] or '{}').get('_tier') if tier_row else None
+                    if descriptor:
+                        if self.tier_adapter is None:
+                            raise SlotOperationError('tier adapter absent after remote ACK; retain operation')
+                        self.tier_adapter.acknowledge(descriptor)
                 if state == "acked":
                     row = db.execute("SELECT * FROM operations WHERE op_id=?", (op_id,)).fetchone()
                     identity = (persisted_operation_identity(

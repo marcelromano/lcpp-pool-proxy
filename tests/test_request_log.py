@@ -53,7 +53,7 @@ def test_bounded_sse_discards_oversized_line():
 
 
 def test_thinking_knobs_are_logged_without_content():
-    """prova de propagacao. Os knobs de raciocinio chegam ao pool e aparecem no log;
+    """: prova de propagacao. Os knobs de raciocinio chegam ao pool e aparecem no log;
     prompt/mensagem/conteudo NUNCA aparecem."""
     request = {}
     rl.begin(request)
@@ -163,3 +163,13 @@ def test_full_queue_counts_drop(monkeypatch, clean_drops):
     assert clean_drops['queue_full'] == 1
     assert q.qsize() == 1
     assert rl.drops()['queue_full'] == 1
+
+
+def test_backend_reason_and_handoff_are_logged():
+    request = {}
+    rl.begin(request)
+    rl.backend(request, 'mi50-router', reason='affinity', handoff='ok')
+    rec = request[rl.REQLOG_KEY]
+    assert rec['backend'] == 'mi50-router'
+    assert rec['reason'] == 'affinity'
+    assert rec['handoff'] == 'ok'

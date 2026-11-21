@@ -10,16 +10,20 @@ Sessao = hash em cadeia ate a 2a mensagem (system + primeira tarefa): o system d
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import os
 import shutil
 import sqlite3
+import time
 import uuid
 from collections import OrderedDict
 from contextlib import closing
 from pathlib import Path
 from .handoff import handoff_files_absent
 from .slotops import pending_filenames
+from .snapshots import missing_snapshot, prune_missing_indexes
 
 log = logging.getLogger("pool_proxy.sessions")
 
@@ -30,7 +34,10 @@ class LowSessions:
         self.s = app.cfg.settings
         self.entries: OrderedDict[str, dict] = OrderedDict()
         self._saving: set[str] = set()
+        self._backend_saving: set[str] = set()
         self._retired_pinned: list[dict] = []
+        self._ttl_task: asyncio.Task | None = None
+        self._ttl_interval_s: float = 300.0
 
     def _ledger_roots(self) -> set[Path]:
         roots: set[Path] = set()
@@ -76,27 +83,31 @@ class LowSessions:
 
         return roots
 
-    def _pending_filenames(self) -> set[str]:
-        return pending_filenames(self._ledger_roots())
+    def _pending_filenames(self, *, include_index: bool = True) -> set[str]:
+        return pending_filenames(self._ledger_roots(), include_index=include_index)
 
     def _purge_orphans(self) -> None:
-        """O indice vive em memoria: arquivos sess-* de um processo anterior ficariam orfaos no tmpfs para sempre
-        (2026-10-10: 10 arquivos, ~8 GB, levaram /kvslots a 90%). Apaga todos na subida."""
-        if not self.enabled():
-            return
-        try:
-            pending = self._pending_filenames()
-            if "*" in pending:
-                log.warning("sessao: ledger indisponivel; preservando arquivos para reconcile")
-                return
-            indexed = {e["file"] for e in self.entries.values()} | {e["file"] for e in self._retired_pinned}
-            for p in Path(self.s.handoff_source_dir).glob("sess-*"):
-                base = p.name if p.name.endswith(".bin") else p.name.split(".bin")[0] + ".bin"
-                if base in pending or base in indexed:
-                    continue
-                p.unlink(missing_ok=True)
-        except OSError:
-            log.warning("sessao: limpeza de arquivos orfaos falhou")
+        """Preserve legacy sess-* across flags-off validation and D2 startup.
+
+        The index is in memory: its absence after restart is not deletion authority.
+        Normal indexed-session expiry/eviction is unchanged.
+        """
+        return
+
+    def reconcile_missing_indexes(self):
+        return prune_missing_indexes(self._ledger_roots(),
+                                     [self.s.handoff_source_dir, self.s.handoff_target_dir],
+                                     getattr(self.app, 'tiers', None))
+
+    def _discard_missing(self, entry):
+        if not missing_snapshot(entry['file'], [self.s.handoff_source_dir], getattr(self.app, 'tiers', None)):
+            return False
+        self._remove_indexes(entry)
+        sid = entry.get('sid')
+        if self.entries.get(sid) is entry:
+            self.entries.pop(sid)
+        log.info('sessao: snapshot ausente %s; indice descartado, prefill normal', entry['file'])
+        return True
 
     def enabled(self) -> bool:
         return bool(self.s.low_session and self.s.handoff_source_dir)
@@ -128,7 +139,15 @@ class LowSessions:
             engine_id = getattr(cfg, "engine_id", "")
             mode_epoch = None
         config_id = None
-        path = getattr(cfg, "handoff_gguf_path", "")
+        path = getattr(cfg, 'model_gguf_paths', {}).get(canonical)
+        fmt = getattr(cfg, 'model_state_formats', {}).get(canonical)
+        if not getattr(cfg, 'router', False) or canonical == cfg.handoff_model:
+            path = path or getattr(cfg, 'handoff_gguf_path', '')
+            fmt = fmt or cfg.handoff_state_format
+        else:
+            # Without an explicit per-model portability contract, a snapshot is
+            # valid only within this exact engine process, never across models.
+            fmt = fmt or ('engine-local:' + engine_id)
         if path:
             try:
                 config_id = self.app.cold_handoff.ready_digest(path)
@@ -137,7 +156,7 @@ class LowSessions:
                 # prevent a same-engine session from using its exact configured ID.
                 config_id = None
         return {"canonical": canonical, "engine_id": engine_id,
-                "mode_epoch": mode_epoch, "config_id": config_id}
+                "mode_epoch": mode_epoch, "config_id": config_id, 'format': fmt}
 
     @staticmethod
     def sid(info) -> str | None:
@@ -146,8 +165,23 @@ class LowSessions:
     def lookup(self, info) -> dict | None:
         """Estado salvo cujo conteudo e prefixo desta conversa (mesmas mensagens ate o ponto salvo)."""
         e = self.entries.get(self.sid(info) or "")
+        if e and self._discard_missing(e):
+            return None
         if (e and e.get("model_alias", e.get("model", "")) == getattr(info, "model", "")
                 and len(info.chain) > e["nmsgs"] and info.chain[e["nmsgs"] - 1] == e["key"]):
+            tiers = getattr(self.app, 'tiers', None)
+            if tiers and tiers.owns(e.get("file", "")):
+                if tiers.lookup(e["file"]) is None:
+                    self.entries.pop(self.sid(info), None)
+                    return None
+            else:
+                ttl = getattr(self.s, "low_session_ttl_s", 0)
+                if ttl and ttl > 0:
+                    last_used = e.get("last_used")
+                    if last_used is not None and (time.time() - last_used) > ttl:
+                        self.expire_ttl()
+                        if self.sid(info) not in self.entries:
+                            return None
             self.entries.move_to_end(self.sid(info))
             return e
         return None
@@ -161,13 +195,11 @@ class LowSessions:
             return False
         source_cfg = source.cfg
         target_cfg = target.cfg
-        if (not source_cfg.handoff_state_format
-                or source_cfg.handoff_state_format != entry.get("fmt")
-                or source_cfg.handoff_state_format != target_cfg.handoff_state_format):
-            return False
-
         alias = entry.get("model_alias", entry.get("model", "")) or ""
         source_identity = self._identity(source, alias)
+        if (not source_identity.get('format') or source_identity['format'] != entry.get('fmt')
+                or source_identity['format'] != target_identity.get('format')):
+            return False
         if not source_identity.get("engine_id") or entry.get("model_engine_id") != source_identity["engine_id"]:
             return False
         if entry.get("model_canonical") != source_identity.get("canonical"):
@@ -219,6 +251,10 @@ class LowSessions:
             self._unlink(entry)
 
     def _size(self, filename: str) -> int:
+        tiers = getattr(self.app, 'tiers', None)
+        if tiers and tiers.owns(filename):
+            item = tiers.lookup(filename)
+            return item['size'] if item else 0
         root = Path(self.s.handoff_source_dir)
         return sum(p.stat().st_size for p in [root / filename, *root.glob(filename + ".*")] if p.exists())
 
@@ -294,7 +330,7 @@ class LowSessions:
             if "*" not in pending and e["file"] not in pending:
                 result = self.app.cold_handoff.cleanup(e["file"])
                 if result is True:
-                    collected = handoff_files_absent(self.s, e["file"])  # a True claim is still checked against the disk
+                    collected = handoff_files_absent(self.s, e["file"], getattr(self.app, 'tiers', None))  # a True claim is still checked against the disk
         except Exception:
             log.warning("sessao: retirada de snapshot nao concluida; mantido rastreado", exc_info=True)
         if not collected and e not in self._retired_pinned:
@@ -325,12 +361,195 @@ class LowSessions:
     def _free(self) -> int:
         return shutil.disk_usage(self.s.handoff_source_dir).free
 
+    def start(self) -> None:
+        if not self.enabled():
+            return
+        ttl = getattr(self.s, "low_session_ttl_s", 0)
+        if ttl and ttl > 0:
+            if self._ttl_task is None or self._ttl_task.done():
+                self._ttl_task = asyncio.create_task(self._ttl_loop())
+
+    def stop_ttl(self) -> None:
+        if self._ttl_task and not self._ttl_task.done():
+            self._ttl_task.cancel()
+            self._ttl_task = None
+
+    async def _ttl_loop(self) -> None:
+        try:
+            while True:
+                interval = getattr(self, "_ttl_interval_s", 300.0)
+                await asyncio.sleep(interval)
+                try:
+                    self.expire_ttl()
+                    await self.expire_privacy_ttl()
+                except Exception:
+                    log.warning("sessao: erro na expiracao por TTL", exc_info=True)
+        except asyncio.CancelledError:
+            pass
+
+    async def expire_privacy_ttl(self, now: float | None = None, ttl: float | None = None) -> list[str]:
+        """Expire private slot/session marks older than TTL (low_session_ttl_s) ONLY with confirmed engine erase.
+        Never clears a mark without verified destruction."""
+        privacy = getattr(self.app, 'kv_privacy', None)
+        if not privacy:
+            return []
+        effective_ttl = ttl if ttl is not None else getattr(self.s, "low_session_ttl_s", 0)
+        if not effective_ttl or effective_ttl <= 0:
+            return []
+        now = time.time() if now is None else now
+
+        pool = getattr(self.app, 'pool', None)
+        if not pool or not hasattr(pool, 'states'):
+            return []
+
+        if self._is_handoff_or_lease_busy():
+            return []
+
+        cleared = []
+        for backend_name, slot_str, created_at in privacy.all_slot_marks():
+            if now - created_at < effective_ttl:
+                continue
+            st = pool.states.get(backend_name)
+            if not st:
+                continue
+            if getattr(st, 'paused', False) or st.inflight > 0 or st.queued > 0 or getattr(st, 'handoff_busy', False):
+                continue
+            if slot_str == '*':
+                for slot_idx in range(st.cfg.np):
+                    if slot_idx in st.slot_busy:
+                        continue
+                    try:
+                        await self.app.cold_handoff.req(st, "POST", f"/slots/{slot_idx}?action=erase", {})
+                        cleared.append(f"{backend_name}:{slot_idx}")
+                    except Exception:
+                        log.warning("privacy TTL erase falhou para %s:%s", backend_name, slot_idx)
+            else:
+                try:
+                    slot_idx = int(slot_str)
+                except ValueError:
+                    continue
+                if slot_idx in st.slot_busy:
+                    continue
+                try:
+                    await self.app.cold_handoff.req(st, "POST", f"/slots/{slot_idx}?action=erase", {})
+                    cleared.append(f"{backend_name}:{slot_idx}")
+                except Exception:
+                    log.warning("privacy TTL erase falhou para %s:%s", backend_name, slot_idx)
+
+        for sid, created_at in privacy.all_session_marks():
+            if now - created_at >= effective_ttl:
+                privacy.unmark('session', sid)
+                cleared.append(f"session:{sid}")
+
+        return cleared
+
+    def _is_handoff_or_lease_busy(self) -> bool:
+        cold = getattr(self.app, "cold_handoff", None)
+        if cold is not None:
+            if getattr(cold, "_quarantined_holds", None):
+                return True
+        pool = getattr(self.app, "pool", None)
+        if pool and hasattr(pool, "states"):
+            for st in pool.states.values():
+                if getattr(st, "handoff_busy", False):
+                    return True
+        swap35 = getattr(self.app, "swap35", None)
+        if swap35 and getattr(swap35, "busy", False):
+            return True
+        return False
+
+    def _is_slot_in_flight(self, e: dict) -> bool:
+        pool = getattr(self.app, "pool", None)
+        if pool and hasattr(pool, "states"):
+            sid = e.get("sid")
+            for st in pool.states.values():
+                slot_sids = getattr(st, "slot_sid", {})
+                if sid and sid in slot_sids.values():
+                    return True
+        return False
+
+    def expire_ttl(self, now: float | None = None) -> list[dict]:
+        """Remove conjuntos de snapshot de sessao cujo ultimo uso (save ou restore) passou do TTL."""
+        if not self.enabled():
+            return []
+        ttl = getattr(self.s, "low_session_ttl_s", 0)
+        if not ttl or ttl <= 0:
+            return []
+        now = time.time() if now is None else now
+
+        try:
+            pending = self._pending_filenames(include_index=False)
+        except Exception:
+            return []
+        if "*" in pending:
+            return []
+
+        if self._is_handoff_or_lease_busy():
+            return []
+
+        self._retry_retired()
+
+        tiers = getattr(self.app, 'tiers', None)
+        if tiers and hasattr(tiers, 'expire_retention'):
+            try:
+                tiers.expire_retention(now=now)
+            except Exception:
+                log.warning("sessao: erro na expiracao de tiers", exc_info=True)
+
+        expired = []
+        for sid, e in list(self.entries.items()):
+            if tiers and tiers.owns(e.get("file", "")):
+                try:
+                    if tiers.lookup(e["file"]) is None:
+                        self.entries.pop(sid, None)
+                except Exception:
+                    pass
+                continue
+
+            if e.get("pins", 0) > 0:
+                continue
+            if e.get("file") in self._saving:
+                continue
+            if e.get("file") in pending:
+                continue
+            if self._is_slot_in_flight(e):
+                continue
+
+            last_used = e.get("last_used")
+            if last_used is None:
+                try:
+                    root = Path(self.s.handoff_source_dir)
+                    files = [root / e["file"], *root.glob(e["file"] + ".*")]
+                    mtimes = [p.stat().st_mtime for p in files if p.exists()]
+                    last_used = max(mtimes) if mtimes else now
+                except OSError:
+                    last_used = now
+                e["last_used"] = last_used
+
+            age = now - last_used
+            if age > ttl:
+                self.entries.pop(sid, None)
+                bytes_size = self._size(e["file"])
+                log.info("sessao: expirada por ttl sid=%s bytes=%d idade=%.1fs arquivo=%s",
+                         sid, bytes_size, age, e["file"])
+                self._drop(e)
+                expired.append(e)
+
+        return expired
+
     def _gc(self) -> None:
         """Uso REAL: apaga sess-* fora do indice (saves que falharam no meio) e despeja sessoes antigas ate o teto.
         O .ckpt (checkpoints de contexto) pode passar do tamanho do estado; contar so o que o save devolveu estourou o
         tmpfs em 2026-10-10."""
         root = Path(self.s.handoff_source_dir)
         self._retry_retired()
+        self.expire_ttl()
+        tiers = getattr(self.app, 'tiers', None)
+        if tiers:
+            if tiers.worker:
+                tiers.worker.request()
+            # Continue legacy retention independently; tier entries belong to
+            # the ledger and unknown pre-existing files are never GC authority.
         pending = self._pending_filenames()
         if "*" in pending:
             return
@@ -340,13 +559,15 @@ class LowSessions:
             base = p.name if p.name.endswith(".bin") else p.name.split(".bin")[0] + ".bin"
             try:
                 if base not in known:
-                    p.unlink(missing_ok=True)
-                else:
+                    if not tiers:
+                        p.unlink(missing_ok=True)
+                elif not tiers or not tiers.owns(base):
                     usage += p.stat().st_size
             except OSError:
                 pass
         while self.entries and usage > self.s.low_session_max_bytes:
-            candidate = next(((k, e) for k, e in self.entries.items() if not e.get("pins")), None)
+            candidate = next(((k, e) for k, e in self.entries.items()
+                              if not e.get("pins") and (not tiers or not tiers.owns(e['file']))), None)
             if candidate is None:
                 break
             _k, victim = candidate
@@ -354,47 +575,97 @@ class LowSessions:
             usage -= self._size(victim["file"])
             self._drop(victim)
 
-    async def save(self, st, info, slot: int) -> dict | None:
-        if st.cfg.name not in self.s.low_session_save_from or not st.cfg.handoff_state_format:
+    async def save(self, st, info, slot: int, *, force=False) -> dict | None:
+        # No per-backend save queue, including dirty/legacy low callers. An
+        # overlapping turn keeps the prior immutable snapshot rather than
+        # serializing another writer in front of the next request.
+        privacy = getattr(self.app, 'kv_privacy', None)
+        if (getattr(info, 'no_kv_persist', False) or
+                (privacy and (privacy.slot(st.cfg.name, slot) or privacy.session(self.sid(info))))):
+            return None
+        if st.cfg.name in self._backend_saving:
+            log.info('sessao: save concorrente ignorado backend=%s', st.cfg.name)
+            return None
+        if not force and getattr(info, 'est_prompt_tokens', 0) < 8192 and self.s.low_session_min_tokens >= 8192:
+            return None
+        if (not force and st.cfg.name not in self.s.low_session_save_from) or not (st.cfg.handoff_state_format or st.cfg.router):
+            return None
+        sid = self.sid(info)
+        if sid is None:
+            return None
+        previous = self.entries.get(sid)
+        if previous is not None:
+            previous['pins'] = previous.get('pins', 0) + 1
+        self._backend_saving.add(st.cfg.name)
+        try:
+            result = await self._save(st, info, slot, force=force)
+        finally:
+            if previous is not None:
+                self.unpin(previous)
+            self._backend_saving.discard(st.cfg.name)
+            self._gc()  # after releasing the old-version pin, not while counting both versions
+        return result if result is not None and self.entries.get(sid) is result else None
+
+    async def _save(self, st, info, slot: int, *, force=False) -> dict | None:
+        if (not force and st.cfg.name not in self.s.low_session_save_from) or not (st.cfg.handoff_state_format or st.cfg.router):
+            return None
+        sid = self.sid(info)
+        privacy = getattr(self.app, 'kv_privacy', None)
+        if sid is None or getattr(info, 'no_kv_persist', False) or (privacy and (privacy.slot(st.cfg.name, slot) or privacy.session(sid))):
             return None
         alias = getattr(info, "model", "") or ""
         identity = self._identity(st, alias)
+        state = await self.app.cold_handoff.state_contract(
+            st, identity['canonical'] if st.cfg.router else None)
         if getattr(st.cfg, "router", False):
-            model_target = self.app.cold_handoff.model_of(st)
-            if not identity["canonical"] or not identity["engine_id"] or identity["canonical"] != model_target:
+            active = st.modes.modes.get(st.modes.mode, ())
+            if not identity["canonical"] or not identity["engine_id"] or identity["canonical"] not in active:
                 log.warning("sessao: router identidade de modelo invalida; fail-closed")
                 return None
         if "*" in self._pending_filenames():
             log.warning("sessao: backpressure; ledger ilegivel mantém snapshots protegidos")
             return None
-        sid = self.sid(info)
-        if sid is None:
-            return None
         self._gc()
-        while self.entries and self._free() < self.s.low_session_min_free_bytes:
-            candidate = next(((k, e) for k, e in self.entries.items() if not e.get("pins")), None)
+        backend_tiers = (self.app.tiers_for(st.cfg.name) if hasattr(self.app, 'tiers_for')
+                         else getattr(self.app, 'tiers', None))
+        while not backend_tiers and self.entries and self._free() < self.s.low_session_min_free_bytes:
+            tiers = getattr(self.app, 'tiers', None)
+            candidate = next(((k, e) for k, e in self.entries.items()
+                              if not e.get("pins") and (not tiers or not tiers.owns(e['file']))), None)
             if candidate is None:
                 break
             _k, victim = candidate
             self.entries.pop(_k)
             self._drop(victim)
-        if self._free() < self.s.low_session_min_free_bytes:
+        if not backend_tiers and self._free() < self.s.low_session_min_free_bytes:
             return None            # sem folga no tmpfs: nao arrisca o handoff de producao
         filename = "sess-" + uuid.uuid4().hex + ".bin"
         self._saving.add(filename)
         published = []
-        metadata = {"kind": "session", "sid": sid, "key": info.chain[-1], "nmsgs": len(info.chain),
-                    "file": filename, "fmt": st.cfg.handoff_state_format, "origin": st.cfg.name,
+        privacy = getattr(self.app, 'kv_privacy', None)
+        metadata = {"kind": "session", "dirty_required": force, "sid": sid, "session_id": sid,
+                    "backend": st.cfg.name, "slot": slot, "filename": filename,
+                    "is_private": bool(privacy and (privacy.slot(st.cfg.name, slot) or privacy.session(sid)) or getattr(info, 'no_kv_persist', False)),
+                    "key": info.chain[-1], "nmsgs": len(info.chain),
+                    "file": filename, "fmt": identity.get('format'), "origin": st.cfg.name,
                     "origin_slot": [st.cfg.name, slot],
                     "model": alias, "model_alias": alias,
                     "model_canonical": identity["canonical"],
                     "model_engine_id": identity["engine_id"],
                     "model_mode_epoch": identity["mode_epoch"],
-                    "model_config_id": identity["config_id"]}
+                    "model_config_id": identity["config_id"],
+                    "state_contract": state['state_contract'],
+                    "state_epoch": state['engine_epoch']}
         def commit(envelope):
             if envelope.get("status") != "completed":
                 self.app.cold_handoff.cleanup(filename)
                 return
+            epoch = envelope.get("engine_epoch")
+            if epoch != state['engine_epoch']:
+                # A restart between discovery and save must not publish guessed bytes.
+                raise ValueError('state epoch changed during session save')
+            if isinstance(epoch, str) and epoch:
+                st.engine_epoch = epoch      #: epoch observada (prova de reinicio da engine)
             published_metadata = {**metadata,
                                   "model_engine_id": envelope.get("engine_id", metadata["model_engine_id"]),
                                   "model_engine_epoch": envelope.get("engine_epoch")}
@@ -403,33 +674,43 @@ class LowSessions:
                 published.append(entry)
         try:
             await self.app.cold_handoff.req(st, "POST", f"/slots/{slot}?action=save", {"filename": filename},
-                                            publish=commit, metadata=metadata)
+                                            publish=commit, metadata=metadata,
+                                            slot_model=identity['canonical'] if st.cfg.router else None)
         finally:
             self._saving.discard(filename)
         if not published:
             self.app.cold_handoff.cleanup(filename)
             return None
-        e = published[0]
-        self._gc()
-        return e if sid in self.entries else None
+        return published[0]  # outer save retires the old version before post-publication GC
 
     def _publish_entry(self, metadata, envelope):
         result = envelope.get("result") or {}
         filename, sid = metadata["file"], metadata["sid"]
+        existing = self.entries.get(sid)
+        if existing and existing['file'] == filename:
+            return existing  # startup/quarantine replay must not retire its own head
         n = int(result.get("n_saved") or 0)
-        if n < self.s.low_session_min_tokens or int(result.get("n_written") or 0) <= 0:
+        minimum = 1 if metadata.get('dirty_required') else self.s.low_session_min_tokens
+        if n < minimum or int(result.get("n_written") or 0) <= 0:
             self.app.cold_handoff.cleanup(filename)
             return None
+        now = time.time()
+        last_used = metadata.get("last_used")
+        if last_used is None:
+            last_used = now
         entry = {"sid": sid, "key": metadata["key"], "nmsgs": int(metadata["nmsgs"]), "file": filename, "tokens": n,
                  "size": self._size(filename), "fmt": metadata["fmt"], "origin": metadata["origin"],
                  "origin_slot": tuple(metadata["origin_slot"]), "pins": 0,
+                 "last_used": float(last_used),
                  "model": metadata.get("model_alias", metadata.get("model", "")),
                  "model_alias": metadata.get("model_alias", metadata.get("model", "")),
                  "model_canonical": metadata.get("model_canonical"),
                  "model_engine_id": metadata.get("model_engine_id"),
                  "model_engine_epoch": metadata.get("model_engine_epoch"),
                  "model_mode_epoch": metadata.get("model_mode_epoch"),
-                 "model_config_id": metadata.get("model_config_id")}
+                 "model_config_id": metadata.get("model_config_id"),
+                 "state_contract": metadata.get("state_contract"),
+                 "state_epoch": metadata.get("state_epoch")}
         old = self.entries.pop(sid, None)
         if old:
             self._drop(old)
@@ -438,18 +719,43 @@ class LowSessions:
 
     def recover_operation(self, metadata, envelope):
         """Rebuild the session index from a committed ledger publish before startup ACK."""
+        if self._discard_missing(metadata):
+            return None
+        mtime = None
+        try:
+            root = Path(self.s.handoff_source_dir)
+            files = [root / metadata["file"], *root.glob(metadata["file"] + ".*")]
+            mtimes = [p.stat().st_mtime for p in files if p.exists()]
+            if mtimes:
+                mtime = max(mtimes)
+        except OSError:
+            pass
         recovered = {**metadata,
+                     "last_used": mtime if mtime is not None else time.time(),
                      "model_engine_id": envelope.get("engine_id", metadata.get("model_engine_id")),
                      "model_engine_epoch": envelope.get("engine_epoch", metadata.get("model_engine_epoch"))}
         entry = self._publish_entry(recovered, envelope)
+        if entry and mtime is not None:
+            entry["last_used"] = float(mtime)
         return entry
 
     async def restore_into(self, st, e: dict, slot: int) -> bool:
         """Restaura o estado salvo da sessao no slot (reservado pelo chamador)."""
-        if st.cfg.handoff_state_format != e["fmt"] or not st.cfg.handoff_state_format:
+        if self._discard_missing(e):
             return False
         alias = e.get("model_alias", e.get("model", "")) or ""
         identity = self._identity(st, alias)
+        from .state_contract import select
+        try:
+            state = await self.app.cold_handoff.state_contract(
+                st, identity['canonical'] if st.cfg.router else None)
+            if select(e.get('state_contract'), state['state_contract']) is None:
+                return False
+        except Exception:
+            # Discovery failure is not permission to touch dirty/private residents.
+            return False
+        if not identity.get('format') or identity['format'] != e['fmt']:
+            return False
         if not identity["engine_id"]:
             log.warning("sessao: restore sem engine identity configurada; fail-closed")
             return False
@@ -459,8 +765,8 @@ class LowSessions:
             log.warning("sessao: metadata legado sem allowlist de identidade; fail-closed")
             return False
         if getattr(st.cfg, "router", False):
-            model_target = self.app.cold_handoff.model_of(st)
-            if not identity["canonical"] or identity["canonical"] != model_target:
+            active = st.modes.modes.get(st.modes.mode, ())
+            if not identity["canonical"] or identity["canonical"] not in active:
                 log.warning("sessao: restore router alias/canonical incompatibles; fail-closed")
                 return False
         same_engine = e.get("origin") == st.cfg.name
@@ -473,7 +779,14 @@ class LowSessions:
             if not expected_engine_epoch:
                 log.warning("sessao: restore metadata sem engine epoch; fail-closed")
                 return False
-            if (identity["mode_epoch"] is not None
+            portable = bool(getattr(self.app, 'tiers', None) and self.app.tiers.owns(e['file'])
+                            and e.get('model_config_id')
+                            and not e['fmt'].startswith('engine-local:')
+                            and e['model_config_id'] == identity.get('config_id'))
+            # A published, checksum-verified tier snapshot with the SAME GGUF,
+            # canonical model, engine ID and format survives a process/mode
+            # restart. This never relaxes fencing of an unfinished operation.
+            if (not portable and identity["mode_epoch"] is not None
                     and e.get("model_mode_epoch") != identity["mode_epoch"]):
                 log.warning("sessao: restore epoch mismatch; fail-closed")
                 return False
@@ -489,17 +802,33 @@ class LowSessions:
             except Exception as exc:  # noqa: BLE001 - uncertainty preserves fail-closed behavior
                 log.warning("sessao: restore engine epoch indisponivel; fail-closed (%s)", type(exc).__name__)
                 return False
-            if capability.get("engine_epoch") != expected_engine_epoch:
+            if capability.get("engine_epoch") != expected_engine_epoch and not portable:
                 log.warning("sessao: restore engine epoch mismatch; fail-closed")
                 return False
+            if isinstance(capability.get("engine_epoch"), str) and capability["engine_epoch"]:
+                st.engine_epoch = capability["engine_epoch"]   #: epoch viva observada
         else:
             if not self._cross_restore_allowed(e, st, identity):
                 log.warning("sessao: restore cross-engine fora da allowlist configurada; fail-closed")
                 return False
-        r = await self.app.cold_handoff.req(st, "POST", f"/slots/{slot}?action=restore", {"filename": e["file"]})
-        return int(r.get("n_restored") or 0) >= self.s.low_session_min_tokens
+        r = await self.app.cold_handoff.req(st, "POST", f"/slots/{slot}?action=restore", {"filename": e["file"]},
+                                           slot_model=identity['canonical'] if st.cfg.router else None,
+                                           metadata={'state_epoch': state['engine_epoch']})
+        restored = int(r.get("n_restored") or 0) >= self.s.low_session_min_tokens
+        if restored:
+            now = time.time()
+            e["last_used"] = now
+            try:
+                root = Path(self.s.handoff_source_dir)
+                for p in [root / e["file"], *root.glob(e["file"] + ".*")]:
+                    if p.exists():
+                        os.utime(p, (now, now))
+            except OSError:
+                pass
+        return restored
 
     def stop(self) -> None:
+        self.stop_ttl()
         for e in list(self.entries.values()):
             self._drop(e)
         self.entries.clear()

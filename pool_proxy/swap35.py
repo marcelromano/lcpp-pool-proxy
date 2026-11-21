@@ -1,7 +1,7 @@
 """Handoff do Qwen3.6-35B-A3B: prefill na RTX 3090 (engine de troca) -> decode nas MI50.
 
 O 35B (22,3 GB de pesos+KV na 3090) NAO coexiste com o 27B residente (18,5 GB). Por isso o
-caminho tem uma janela: o `prefill35-ctl` para o `swap engine` COM DRENO, sobe o engine
+caminho tem uma janela: o `prefill35-ctl` (rtx3090-host) para o `nvidia-ik` COM DRENO, sobe o engine
 35B de prefill, e o pool-proxy faz prefill+save, restaura o slot no `mi50-35b` do router e
 decodifica nas MI50. Em QUALQUER falha o pedido segue para o 35B direto nas MI50 e o 27B volta
 para a 3090 (garantia do ctl: finally + TTL + ledger/reconcile no boot e no startup do proxy).
@@ -49,7 +49,7 @@ class Handoff35Error(Exception):
 
 
 class CtlClient:
-    """Cliente HTTP do prefill35-ctl + passthrough para o engine de prefill."""
+    """Cliente HTTP do prefill35-ctl (rtx3090-host) + passthrough para o engine de prefill."""
 
     def __init__(self, app, settings):
         self.app = app
@@ -99,6 +99,7 @@ class Swap35:
         self._hold_timeouts = 0
         self._task: asyncio.Task | None = None
         self._source_ops: SlotOperations | None = None
+        self._pending_close = None
 
     # ---- consulta ----------------------------------------------------------
     def enabled(self) -> bool:
@@ -124,6 +125,13 @@ class Swap35:
         except Exception:
             pass
 
+    def _tiers(self):
+        # The transient prefill engine has its own identity/contract. It must
+        # never inherit MI50's adapter merely because D2 is active there.
+        if hasattr(self.app, 'tiers_for') and self.app.tiers_for(self.s.source) is None:
+            return None
+        return getattr(self.app, 'tiers', None)
+
     # ---- reconciliacao / saude --------------------------------------------
     async def reconcile(self) -> None:
         """No startup do proxy, ANTES de ficar pronto: fecha janela orfa e prova o 27B."""
@@ -137,6 +145,15 @@ class Swap35:
             log.warning("handoff35: ctl indisponivel no startup (%s); gate desligado", exc)
             self._metric("ctl_unreachable")
             return
+        if self._tiers():
+            capability = state.get('kv_tiers_v1') or {}
+            if not all(capability.get(k) is True for k in ('enforced','shared_namespace','ack_before_close')):
+                self.ready = False
+                self.last_error = 'controller lacks enforced kv_tiers_v1; no swap'
+                return
+            if state.get('open'):
+                await self._source_operations().reconcile_startup(self._engine_request,
+                    timeout_s=self.s.reconcile_timeout_s)
         if state.get("open"):
             log.warning("handoff35: janela aberta de sessao anterior (request_id=%s age=%ss); fechando",
                         state.get("request_id"), state.get("age_s"))
@@ -161,6 +178,10 @@ class Swap35:
             self.last_error = f"health: {exc}"
             return
         ok = bool(h.get("ok"))
+        if self._tiers():
+            state = await self.ctl.call('GET', '/state', timeout=self.s.reconcile_timeout_s)
+            cap = state.get('kv_tiers_v1') or {}
+            ok = ok and all(cap.get(k) is True for k in ('enforced','shared_namespace','ack_before_close'))
         if ok and not self.ready:
             log.info("handoff35: ctl pronto (%s)", h)
         if not ok:
@@ -181,8 +202,13 @@ class Swap35:
         while True:
             await asyncio.sleep(self.s.health_interval_s)
             try:
+                if self._pending_close:
+                    await self._close(*self._pending_close)
                 state = await self.ctl.call("GET", "/state", timeout=self.s.reconcile_timeout_s)
                 if state.get("open") and not self.active:
+                    if self._tiers():
+                        await self.reconcile()
+                        continue
                     log.warning("handoff35: janela aberta sem dono neste proxy; fechando")
                     await self.ctl.call("POST", "/close",
                                         {"token": state.get("token"), "reason": "orphan"},
@@ -237,6 +263,18 @@ class Swap35:
             if type(n) is int and n > best:
                 best = n
         return best
+
+    async def _state_pair(self, mgr):
+        from .state_contract import discover, select
+        try:
+            source = await discover(self._engine_request, self._source_operations())
+            target = await discover(mgr.ctl.slotop_request(self.s.router_model),
+                                    mgr.ctl.slot_operations_for(self.s.router_model))
+            if select(source['state_contract'], target['state_contract']) is None:
+                raise ValueError('incompatible wire state')
+            return source, target
+        except Exception as exc:
+            raise Handoff35Error('state_contract', type(exc).__name__) from None
 
     async def _target_contract(self, mgr) -> None:
         """O preset carregado no destino tem de declarar o mesmo contrato de KV/np do prefill."""
@@ -307,6 +345,7 @@ class Swap35:
                 db, "handoff35:prefill", timeout_s=self.s.stage_timeout_s,
                 engine_id=self.s.engine_id, engine_owner=self.s.engine_owner,
                 endpoint=self.s.ctl_url, model="")
+        self._source_ops.tier_adapter = self._tiers()
         return self._source_ops
 
     async def _engine_request(self, method, path, body):
@@ -322,6 +361,12 @@ class Swap35:
             raise Handoff35Error("target_slots", str(exc)) from None
         st = self.app.pool.states[self.s.target]
         busy = set(getattr(st, "slot_busy", ()))
+        busy.update(getattr(st, 'slot_dirty', {}))
+        privacy = getattr(self.app, 'kv_privacy', None)
+        if privacy:
+            busy.update(i for i in range(st.cfg.np) if privacy.slot(st.cfg.name, i))
+        if getattr(st, 'dirty_fenced', False) or getattr(st, 'operation_blocked', False):
+            raise Handoff35Error('target_slots', 'resident writer/privacy fence')
         # `has_media` nao existe em toda versao do /slots: ausente == sem midia
         idle = [s for s in slots if isinstance(s, dict) and s.get("is_processing") is False
                 and s.get("has_media") is not True and type(s.get("id")) is int
@@ -355,7 +400,9 @@ class Swap35:
             return None
         source = pool.states.get(s.source)
         target = pool.states.get(s.target)
-        if source is None or target is None or not source.healthy or not target.healthy:
+        if (source is None or target is None or not source.healthy or not target.healthy
+                or source.paused or target.paused
+                or source.operation_blocked or target.operation_blocked):
             self._metric("skip_backend")
             return None
         mgr = target.modes
@@ -408,6 +455,12 @@ class Swap35:
                 await source.sem.acquire()
                 source.inflight += 1
                 held.append(source)
+            await self.app._flush_dirty(source, list(source.slot_dirty))
+            if self._tiers():
+                state = await self.ctl.call('GET', '/state', timeout=s.reconcile_timeout_s)
+                cap = state.get('kv_tiers_v1') or {}
+                if not all(cap.get(k) is True for k in ('enforced','shared_namespace','ack_before_close')):
+                    raise Handoff35Error('tier_controller_unsupported')
             # 1) janela na 3090 (para o 27B, sobe o 35B) em paralelo com a garantia do modo m35
             open_task = asyncio.create_task(self.ctl.call(
                 "POST", "/open", {"request_id": filename, "ttl_s": s.open_ttl_s},
@@ -444,6 +497,7 @@ class Swap35:
             # 2) contrato do destino + tokenizador identico nas duas pontas
             t = time.monotonic()
             await self._target_contract(mgr)
+            state_pair = await self._state_pair(mgr)
             tokens = await self._tokens(body, source=True)
             stages["tokens"] = round(time.monotonic() - t, 2)
             if len(tokens) < s.min_tokens:
@@ -451,7 +505,7 @@ class Swap35:
             if tokens != await self._tokens(body, source=False):
                 raise Handoff35Error("tokenizer_mismatch")
             max_tokens = (body.get("max_tokens") or body.get("max_completion_tokens")
-                          or s.default_max_tokens)
+                          or self.app.cfg.settings.default_max_tokens)
             if len(tokens) + int(max_tokens) > s.source_ctx_slot:
                 raise Handoff35Error("context", f"{len(tokens)}+{max_tokens} > {s.source_ctx_slot}")
             # 3) prefill + save na 3090 (protocolo de operacao de slot, igual a producao)
@@ -463,22 +517,30 @@ class Swap35:
                                   {"prompt": prefix, "n_predict": 0, "cache_prompt": True,
                                    "id_slot": src_slot}, timeout=budget)
             saved = await self._source_operations().execute(
-                self._engine_request, "save", src_slot, filename, {})
+                self._engine_request, "save", src_slot, filename, {},
+                metadata={'state_epoch': state_pair[0]['engine_epoch'],
+                          'state_contract': state_pair[0]['state_contract']})
             stages["prefill_save"] = round(time.monotonic() - t, 2)
             n_saved = saved.get("n_saved", saved.get("n_tokens"))
             if n_saved != len(prefix) or int(saved.get("n_written") or 0) <= 0:
                 raise Handoff35Error("save", f"n_saved={n_saved} n_written={saved.get('n_written')}")
+            if await self._state_pair(mgr) != state_pair:
+                raise Handoff35Error('state_epoch_changed')
             # 4) hardlink para o diretorio do preset do destino (tmpfs compartilhado 220/221/223)
             t = time.monotonic()
-            linked = await self.ctl.call("POST", "/link", {"token": token, "filename": filename},
-                                        timeout=s.stage_timeout_s)
-            if int(linked.get("bytes") or 0) < int(saved.get("n_written") or 0):
-                raise Handoff35Error("link", "tamanho do link menor que o salvo")
+            if self._tiers():
+                await self.app.cold_handoff.transfer(filename, int(saved['n_written']))
+            else:
+                linked = await self.ctl.call("POST", "/link", {"token": token, "filename": filename},
+                                            timeout=s.stage_timeout_s)
+                if int(linked.get("bytes") or 0) < int(saved.get("n_written") or 0):
+                    raise Handoff35Error("link", "tamanho do link menor que o salvo")
             stages["transfer"] = round(time.monotonic() - t, 2)
             # 5) restore no mi50-35b do router
             dst_slot = await self._dst_slot(mgr)
             t = time.monotonic()
-            restored = await mgr.ctl.slot_restore(s.router_model, dst_slot, filename)
+            restored = await mgr.ctl.slot_restore(s.router_model, dst_slot, filename,
+                                                  metadata={'state_epoch': state_pair[1]['engine_epoch']})
             stages["restore"] = round(time.monotonic() - t, 2)
             n_restored = restored.get("n_restored", restored.get("n_tokens"))
             if n_restored != len(prefix):
@@ -544,7 +606,11 @@ class Swap35:
         """Fecha a janela no ctl e so entao devolve as permissoes da 3090 (o 27B esta de pe)."""
         t = time.monotonic()
         res = None
+        tiers = self._tiers()
         try:
+            if tiers:
+                await self._source_operations().reconcile_startup(self._engine_request,
+                    timeout_s=self.s.reconcile_timeout_s)
             res = await self.ctl.call("POST", "/close",
                                       {"token": token, "reason": reason, "filename": filename},
                                       timeout=self.s.close_timeout_s)
@@ -552,20 +618,33 @@ class Swap35:
                 # ANTES de liberar a fila curta dos 27B: com o 27B ja servindo, o pedido que
                 # esperou vai para a 3090 em vez de forcar m35->m27 no router
                 await self._refresh_source_health()
-        except CtlError as exc:
+        except (CtlError, SlotOperationError) as exc:
             self._metric("close_failed")
             self.last_error = f"close: {exc}"
             log.error("handoff35: falha ao fechar a janela (%s); ctl tem TTL/recover", exc)
         finally:
-            for st in held:
-                try:
-                    st.inflight -= 1
-                    st.sem.release()
-                except (ValueError, AttributeError):
-                    pass
-            if source is not None:
-                source.handoff_busy = False
-            self._finish()
+            if tiers and not (res and res.get('ok')):
+                # Keep permits, mode-switch exclusion and durable controller
+                # fence on uncertainty. A retry/startup reconcile owns release.
+                self._pending_close = (token, reason, filename, held, source)
+                self.ready = False
+                if source is not None:
+                    source.operation_blocked = True
+            else:
+                self._pending_close = None
+                for st in held:
+                    try:
+                        st.inflight -= 1
+                        st.sem.release()
+                    except (ValueError, AttributeError):
+                        pass
+                if source is not None:
+                    source.handoff_busy = False
+                    if tiers:
+                        source.operation_blocked = source.dirty_fenced
+                if tiers:
+                    await self.app.cold_handoff.cleanup_async(filename)
+                self._finish()
         if res is None:
             return None
         dt = round(time.monotonic() - t, 2)
