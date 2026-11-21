@@ -12,6 +12,8 @@ from pool_proxy.app import App
 
 # Logs de request vao para arquivo temporario; sem isso a suite escreve no caminho de producao.
 os.environ["POOL_REQUEST_LOG"] = str(Path(tempfile.mkdtemp(prefix="pool-proxy-test-reqlog-")) / "request-log.jsonl")
+if "POOL_PROXY_STATE_DIR" not in os.environ:
+    os.environ["POOL_PROXY_STATE_DIR"] = str(Path(tempfile.mkdtemp(prefix="pool-proxy-test-statedir-")))
 
 
 class Fake:

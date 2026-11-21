@@ -1,5 +1,5 @@
 # Parque: topologia A (3 replicas do Qwen3.8-27B). Sem chaves: key_env e o NOME da variavel.
-# Numeros de prefill/decode sao estimativas iniciais (calibrar medindo).
+# Numeros de prefill/decode sao estimativas do doc 20 (calibrar com E0/E1).
 host: 0.0.0.0
 port: 8100
 models: ["qwen3.8-27b"]
@@ -12,13 +12,13 @@ settings:
   chars_per_token: 3.5
   health_interval_s: 10
   health_failures: 2
-  probe_enabled: true        # afinidade por slot via slot-telemetry (/slots + tokenizacao)
+  probe_enabled: true        # afinidade por slot via exp24 (/slots + tokenizacao)
   probe_slots_timeout_s: 0.8 # /slots passa pela fila do servidor
   probe_slots_ttl_s: 1.5
 
 backends:
-  - name: rtx3090            # ik_llama :8001
-    url: http://gpu-host:8001
+  - name: rtx3090            # rtx3090-host, ik_llama :8001
+    url: http://rtx3090-host:8001
     key_env: POOL_KEY_RTX3090
     vision: true
     ctx_max: 260000
@@ -27,8 +27,8 @@ backends:
     prefill_tps: 1000
     decode_tps: 68
 
-  - name: mi50-0             # mainline, -sm none
-    url: http://gpu-host:8011
+  - name: mi50-0             # mi50-host, mainline, -sm none
+    url: http://mi50-host:8011
     key_env: POOL_KEY_MI50
     vision: false
     ctx_max: 200000
@@ -37,7 +37,7 @@ backends:
     decode_tps: 31
 
   - name: mi50-1
-    url: http://gpu-host:8012
+    url: http://mi50-host:8012
     key_env: POOL_KEY_MI50
     vision: false
     ctx_max: 200000
@@ -46,7 +46,7 @@ backends:
     decode_tps: 31
 
   - name: overflow-35b       # alias do LiteLLM (35B ou nuvem); so recebe spill
-    url: http://litellm-host:4000
+    url: http://control-host:4000
     key_env: POOL_KEY_LITELLM
     overflow: true
     vision: true
@@ -55,10 +55,10 @@ backends:
     decode_tps: 100
 
   # Backend em router mode (llama-server mainline sem --model, --no-models-autoload). Um arranjo de
-  # modelos ("modo") ativo por vez; o pool-proxy troca de modo por demanda.
+  # modelos ("modo") ativo por vez; o pool-proxy troca de modo por demanda (doc 23, sec. 4.2).
   # Pedidos sao roteados para ele pelo campo `model` (nome canonico, alias ou default_model).
-  # - name: mi50-router         # ; preset com stop-timeout=120 e slot-save-path por modelo
-  #   url: http://gpu-host:8010
+  # - name: mi50-router         # mi50-host; preset com stop-timeout=120 e slot-save-path por modelo
+  #   url: http://mi50-host:8010
   #   key_env: POOL_KEY_MI50
   #   router: true
   #   np: 2
@@ -88,6 +88,6 @@ backends:
   #     save_slots: true
   #     save_min_tokens: 256        # so salva slot com cache >= isto
   #     swap_estimate_s: 30         # penalidade de custo inicial p/ modelo fora do modo (vira EMA)
-# Handoff B+ e opt-in. See README: identidades GGUF, contrato ABI/KV e mounts
+# Handoff B+ e opt-in. Veja README: identidades GGUF, contrato ABI/KV e mounts
 # precisam ser definidos antes de settings.handoff_enabled: true.
 # Defaults: handoff_enabled=false, handoff_min_tokens=8192, transporte=shared.

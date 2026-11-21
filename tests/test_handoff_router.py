@@ -231,12 +231,46 @@ async def test_overlap_load_runs_during_prefill(rig):
     assert m.stage_count["prefill_save"] == 1 and m.stage_count["restore"] == 1
 
 
-async def test_overlap_slow_load_is_waited(rig):
+async def test_overlap_slow_load_is_waited(rig, monkeypatch):
     p, a, r, mgr = await rig("m35")
-    r.load_delay = 0.6
-    status, backend, reason, _ = await p.chat(U)
+    load_started, release_load, before_save = (asyncio.Event() for _ in range(3))
+    original_load = r._finish_load
+    original_leg = p.app.cold_handoff._source_leg
+
+    async def gated_load(model):
+        load_started.set()
+        await release_load.wait()
+        return await original_load(model)
+
+    async def observed_leg(*args, **kwargs):
+        check_pair = kwargs['before_save']
+
+        async def barrier():
+            before_save.set()  # prefill completed; save must await the target lease
+            return await check_pair()
+
+        kwargs['before_save'] = barrier
+        return await original_leg(*args, **kwargs)
+
+    # Hold completion of the child load, not a wall-clock delay.
+    monkeypatch.setattr(r, '_finish_load', gated_load)
+    monkeypatch.setattr(p.app.cold_handoff, '_source_leg', observed_leg)
+    task = asyncio.create_task(p.chat(U))
+    try:
+        await asyncio.wait_for(load_started.wait(), 5)
+        await asyncio.wait_for(before_save.wait(), 5)
+        assert not task.done()
+        assert r.st['q27'] != 'loaded'
+        assert not any(e[0] == 'save' for e in a.events)
+        assert not any(e[0] == 'restore' for e in r.events)
+    finally:
+        release_load.set()
+    status, backend, reason, _ = await asyncio.wait_for(task, 5)
     assert (status, backend, reason) == (200, "mi50", "handoff")
-    assert p.app.metrics.stage_sum["lease_wait"] > 0.3     # a troca durou mais que o prefill: so o excedente aparece
+    assert any(e[0] == 'save' for e in a.events)
+    assert any(e[0] == 'restore' for e in r.events)
+    assert mgr.active == 0
+    assert p.app.metrics.stage_count['lease_wait'] == 1
 
 
 async def test_no_overlap_loads_before_prefill(rig):

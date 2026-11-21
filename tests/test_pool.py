@@ -235,8 +235,6 @@ async def test_models_health_metrics(env):
 
 
 async def test_hooks_slot_probe_hint(env):
-    from pool_proxy.hooks import NullHandoff
-
     class Probe:
         async def find_owner(self, backends, messages):
             return "a"
@@ -244,7 +242,6 @@ async def test_hooks_slot_probe_hint(env):
     a, b = Fake("a"), Fake("b")
     p = await env([a, b], [{"decode_tps": 10}, {"decode_tps": 100}])
     p.app.probe = Probe()
-    p.app.handoff = NullHandoff()
     assert (await p.chat(U))[1:3] == ("a", "affinity")
 
 

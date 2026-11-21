@@ -22,7 +22,7 @@ class RequestInfo:
     has_image: bool
     chain: list[str] = field(default_factory=list)   # hash em cadeia: chain[k-1] = prefixo de k mensagens
     chain_est: list[int] = field(default_factory=list)  # tokens estimados do prefixo de k mensagens
-    # preenchidos pelo SlotProbe (slot-telemetry): so backends que responderam ao probe
+    # preenchidos pelo SlotProbe (exp24): so backends que responderam ao probe
     reuse: dict[str, int] = field(default_factory=dict)       # prefixo reaproveitavel (tokens)
     slot: dict[str, int | None] = field(default_factory=dict) # id_slot de maior afinidade
     exact_tokens: bool = False
@@ -73,6 +73,10 @@ class BackendState:
         self.avg_s = default_service_s
         self.modes = None                # ModeManager, so em backend router
         self.handoff_busy = False
+        self.drain_until = 0.0  # monotonic lease; independent of health/writer fences
+        self.operation_blocked = False  # unresolved asynchronous slot writer
+        self.dirty_fenced = False  # resident dirty identity lost; explicit recovery only
+        self.snapshot_done = None  # post-response writer; all new admissions wait at most this job
         self.idle_since = 0.0             # monotonic do fim do ultimo pedido de primeiro plano (faixa low)
         self.low_inflight = 0             # pedidos low em curso ou aguardando slot (contidos em inflight ao rodar)
         # sessao (hash ate a 2a mensagem) cujo KV ocupa cada slot, conhecida pelo proxy (faixa low fixa o slot)
@@ -82,7 +86,13 @@ class BackendState:
         self.slot_epoch = 0                  # epoca do router quando slot_sid foi escrito
         self.slot_tokens: dict[int, int] = {}   # tokens estimados residentes por slot (faixa low)
         self.slot_dirty: dict[int, object] = {}  # slot -> RequestInfo do ultimo turno ainda nao salvo
+        self.dirty_epoch: dict[int, str | None] = {}  #: slot sujo -> epoch da engine vista ao sujar
+        self.engine_epoch: str | None = None      #: ultima epoch autenticada observada da engine
         self.slot_busy: set[int] = set()     # slots reservados por pedidos low em curso
+
+    @property
+    def paused(self) -> bool:
+        return self.drain_until > time.monotonic()
 
     def wait_est(self) -> float:
         ahead = max(0, self.inflight + self.queued - self.cfg.np + 1)
@@ -97,6 +107,23 @@ class BackendState:
         return (self.wait_est() + own + swap) / max(c.weight, 1e-6)
 
 
+def mark_dirty(st, slot: int, info) -> None:
+    """: registra o slot sujo junto da epoch da engine vista no momento (prova de reinicio).
+    Tolera estados sem `dirty_epoch` (fakes de teste)."""
+    st.slot_dirty[slot] = info
+    epochs = getattr(st, "dirty_epoch", None)
+    if epochs is not None:
+        epochs[slot] = getattr(st, "engine_epoch", None)
+
+
+def forget_dirty(st, slot: int) -> None:
+    """Remove a obrigacao de persistir o slot (snapshot publicado ou KV comprovadamente perdido)."""
+    st.slot_dirty.pop(slot, None)
+    epochs = getattr(st, "dirty_epoch", None)
+    if epochs is not None:
+        epochs.pop(slot, None)
+
+
 class Pool:
     def __init__(self, cfg: Config) -> None:
         self.cfg = cfg
@@ -106,6 +133,10 @@ class Pool:
         }
         self.overflow = next((st for st in self.states.values() if st.cfg.overflow), None)
         self.affinity: OrderedDict[str, str] = OrderedDict()
+        #/R7: filtro opcional do router de unidade (None = sem router de unidade).
+        # Callable(nome do backend) -> bool: False tira o backend da elegibilidade (unidade
+        # com outro dono). O `App` liga isto so com `settings.units.enabled`.
+        self.unit_filter = None
 
     # ---- afinidade -------------------------------------------------------
     def _affinity_lookup(self, info: RequestInfo) -> str | None:
@@ -130,11 +161,15 @@ class Pool:
             self.affinity.popitem(last=False)
 
     # ---- roteamento ------------------------------------------------------
-    def _eligible(self, info: RequestInfo, exclude: set[str], overflow: bool = False) -> list[BackendState]:
+    def _eligible(self, info: RequestInfo, exclude: set[str], overflow: bool = False,
+                  blocked_ok: bool = False) -> list[BackendState]:
         out = []
         for st in self.states.values():
             c = st.cfg
-            if c.overflow != overflow or not st.healthy or c.name in exclude:
+            if c.overflow != overflow or not st.healthy or st.paused or (st.operation_blocked and not blocked_ok) \
+                    or c.name in exclude:
+                continue
+            if self.unit_filter is not None and not self.unit_filter(c.name):
                 continue
             if c.router and (st.modes is None or st.modes.resolve(info.model) is None):
                 continue
@@ -184,7 +219,7 @@ class Pool:
         return min(cands, key=lambda st: st.cost(info)), tag
 
     def _decide_probed(self, info, cands):
-        """Com dados slot-telemetry: menor custo com prefixo reaproveitado por backend. Backend sem slot-telemetry
+        """Com dados exp24: menor custo com prefixo reaproveitado por backend. Backend sem exp24
         (ex.: ik) usa o espelho local como estimativa (tokens estimados do prefixo conhecido)."""
         mirror = self._affinity_hit(info)
         eff: dict[str, int] = {}
@@ -210,16 +245,31 @@ class Pool:
         ov[0].queued += 1
         return ov[0], "spill_timeout"
 
+    def dirty_blocked(self, info: RequestInfo, exclude=frozenset()) -> list[BackendState]:
+        """: backends que so estao fora do roteamento pelo fence de KV sujo (writer/epoch).
+        Um backend fora do ar nao entra aqui: nao ha o que esperar dele."""
+        return [st for st in self._eligible(info, set(exclude), blocked_ok=True) if st.operation_blocked]
+
     # ---- concorrencia / fila ---------------------------------------------
-    async def acquire(self, st: BackendState) -> None:
+    async def acquire(self, st: BackendState, priority=None) -> None:
         """Consome a reserva `queued` e espera um slot (limite np), com timeout."""
+        async def admit():
+            current = st.snapshot_done
+            if current is not None:
+                await asyncio.shield(current)  # cancellation must not cancel the engine writer
+            await st.sem.acquire()
         try:
-            await asyncio.wait_for(st.sem.acquire(), self.s.queue_timeout_s)
+            await asyncio.wait_for(admit(), self.s.queue_timeout_s)
+            if st.operation_blocked or st.paused:
+                st.sem.release()
+                raise QueueTimeout(st.cfg.name)
         except asyncio.TimeoutError:
             raise QueueTimeout(st.cfg.name) from None
         finally:
             st.queued -= 1
         st.inflight += 1
+        if priority is not None:
+            priority.release()
 
     def release(self, st: BackendState, seconds: float | None, low: bool = False) -> None:
         st.inflight -= 1
@@ -233,7 +283,7 @@ class Pool:
             st.avg_s = (1 - a) * st.avg_s + a * seconds
 
     def low_reuse(self, info: RequestInfo) -> dict[str, int]:
-        """Prefixo reaproveitavel estimado por backend elegivel: probe slot-telemetry quando houver, senao o espelho local."""
+        """Prefixo reaproveitavel estimado por backend elegivel: probe exp24 quando houver, senao o espelho local."""
         mirror = self._affinity_hit(info)
         eff: dict[str, int] = {}
         for st in self._eligible(info, set()):
@@ -276,7 +326,10 @@ class Pool:
         if hard or st.fails >= self.s.health_failures:
             st.healthy = False
             st.slot_sid.clear()          # engine caiu/reiniciou: o conteudo dos slots nao e mais conhecido
-            st.slot_dirty.clear()
+            if st.slot_dirty:
+                # A health timeout is not a persisted snapshot or epoch proof.
+                st.dirty_fenced = True
+                st.operation_blocked = True
             st.slot_tokens.clear()
 
     def mark_ok(self, st: BackendState) -> None:

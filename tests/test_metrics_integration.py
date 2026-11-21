@@ -6,6 +6,7 @@ this harness, as a final response, so upstream refusal is observable directly.
 import asyncio
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import aiohttp
 from aiohttp import web
@@ -48,6 +49,12 @@ async def harness(status=200, body=b'\x00opaque\xff', stream=False, enabled=True
         proxy.metrics, proxy.session = Metrics(), session
         proxy.cfg = make_cfg([{'name':'fake','url':'http://127.0.0.1:1','np':1}])
         proxy._started = True
+        from pool_proxy.sessions import LowSessions
+        proxy.sessions = LowSessions(proxy)
+        from pool_proxy.kvprivacy import KVPrivacy
+        proxy.kv_privacy = KVPrivacy()
+        proxy.contention = SimpleNamespace(postsaves=SimpleNamespace(
+            priority=lambda info: SimpleNamespace(wait=AsyncMock(), release=lambda: None)))
         if not enabled:
             proxy.metrics._safe = lambda fn, *args: None
         state = SimpleNamespace(cfg=SimpleNamespace(url=str(server.make_url('/')), name='fake', key_env=None))

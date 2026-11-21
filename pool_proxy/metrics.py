@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from collections import defaultdict
+import math
+from collections import defaultdict, deque
 
 BUCKETS = (0.5, 1, 2, 5, 10, 20, 30, 60, 120, 300, float("inf"))
 
@@ -38,8 +39,23 @@ class Metrics:
         self.duration_count: dict[str, int] = defaultdict(int)
         self.duration_bucket: dict[tuple[str, float], int] = defaultdict(int)
         self.request_n: dict[tuple[str, str], int] = defaultdict(int)
-        self.schema_events: dict[tuple[str, str], int] = defaultdict(int)   # (acao, motivo)
+        self.schema_events: dict[tuple[str, str], int] = defaultdict(int)   #: (acao, motivo)
+        #: backpressure de KV sujo (espera em vez de 503 imediato) e saida do fence por epoch.
+        self.dirty_waits: dict[tuple[str, str], int] = defaultdict(int)      # (backend, settled|timeout)
+        self.dirty_fences: dict[tuple[str, str], int] = defaultdict(int)     # (backend, motivo)
+        #/R7: router de unidade (modo do parque, troca, admissao, handoff v4).
+        self.unit_mode: tuple[str, str | None, bool] = ("", None, False)     # (modo, alvo, quebrado)
+        self.unit_switches: dict[tuple[str, str, str], int] = defaultdict(int)   # (from, to, result)
+        self.unit_switch_sum: float = 0.0
+        self.unit_switch_count: int = 0
+        self.unit_switch_fails: dict[tuple[str, str], int] = defaultdict(int)    # (to, step)
+        self.unit_admissions: dict[tuple[str, str, str], int] = defaultdict(int)  # (backend, result, motivo)
+        self.unit_handoffs: dict[str, int] = defaultdict(int)                    # ok|failed|rejected
+        self.unit_states: dict[tuple[str, str, str], int] = defaultdict(int)     # (backend, op, result)
         self.metrics_errors: int = 0
+        #: TTFT (timings.prompt_ms do engine) por backend, janela curta para o p95 do
+        # escalonador de testes. So amostra de resposta real; nunca conteudo.
+        self.ttft_ms: dict[str, deque] = defaultdict(lambda: deque(maxlen=50))
 
     def _safe(self, fn, *args) -> None:
         try:
@@ -57,7 +73,7 @@ class Metrics:
         self.kv_refusals[route] += 1
 
     def schema_event(self, action: str, reason: str, n: int = 1) -> None:
-        """Reparo de JSON Schema antes do forward. Só contagem: nunca o texto do pattern."""
+        """Reparo de JSON Schema antes do forward (). Só contagem: nunca o texto do pattern."""
         self.schema_events[(action, reason)] += n
 
     def duration(self, route: str, seconds: float) -> None:
@@ -113,6 +129,53 @@ class Metrics:
         self.reused_obs[backend] += observed
         self.aff_result[(backend, "hit" if observed >= 0.5 * predicted else "miss")] += 1
 
+    def ttft(self, backend: str, seconds: float, window: int = 0) -> None:
+        """Amostra de TTFT (s) de uma resposta real; janela limitada (p95 do escalonador)."""
+        if not backend or seconds is None or seconds < 0:
+            return
+        d = self.ttft_ms[backend]
+        if window and window != d.maxlen:
+            self.ttft_ms[backend] = d = deque(d, maxlen=int(window))
+        d.append(float(seconds))
+
+    def ttft_p95(self, backend: str) -> float | None:
+        d = self.ttft_ms.get(backend)
+        if not d:
+            return None
+        vals = sorted(d)
+        idx = max(0, min(len(vals) - 1, int(math.ceil(0.95 * len(vals))) - 1))
+        return float(vals[idx])
+
+    def dirty_wait(self, backend: str, outcome: str) -> None:
+        """: outcome=settled (writer/save terminou dentro do teto) | timeout (503 depois do teto)."""
+        self.dirty_waits[(backend, outcome)] += 1
+
+    def dirty_fence_release(self, backend: str, reason: str) -> None:
+        """: fence de KV sujo liberado com prova de perda (engine/epoch mudou)."""
+        self.dirty_fences[(backend, reason)] += 1
+
+    # --/R7: router de unidade ----------------------------------
+    def set_unit_mode(self, mode: str, switching: str | None, broken: bool) -> None:
+        self.unit_mode = (mode, switching, broken)
+
+    def unit_switch(self, frm: str, to: str, result: str, seconds: float = 0.0) -> None:
+        self.unit_switches[(frm, to, result)] += 1
+        if result in ("ok", "failed"):
+            self.unit_switch_sum += seconds
+            self.unit_switch_count += 1
+
+    def unit_switch_fail(self, to: str, step: str) -> None:
+        self.unit_switch_fails[(to, step)] += 1
+
+    def unit_admission(self, backend: str, result: str, reason: str) -> None:
+        self.unit_admissions[(backend, result, reason)] += 1
+
+    def unit_handoff(self, result: str) -> None:
+        self.unit_handoffs[result] += 1
+
+    def unit_state(self, backend: str, op: str, result: str) -> None:
+        self.unit_states[(backend, op, result)] += 1
+
     def request(self, backend: str, status: str, seconds: float) -> None:
         self.requests[(backend, status)] += 1
         self.lat_sum[backend] += seconds
@@ -140,6 +203,13 @@ class Metrics:
         o.append("# TYPE pool_schema_normalizations_total counter")
         for (action, reason), value in sorted(self.schema_events.items()):
             o.append(f"pool_schema_normalizations_total{_lbl(action=action, reason=reason)} {value}")
+        if self.dirty_waits or self.dirty_fences:
+            o.append("# TYPE pool_dirty_wait_total counter")
+            for (backend, outcome), value in sorted(self.dirty_waits.items()):
+                o.append(f"pool_dirty_wait_total{_lbl(backend=backend, result=outcome)} {value}")
+            o.append("# TYPE pool_dirty_fence_release_total counter")
+            for (backend, reason), value in sorted(self.dirty_fences.items()):
+                o.append(f"pool_dirty_fence_release_total{_lbl(backend=backend, reason=reason)} {value}")
         o.append("# TYPE pool_request_n_total counter")
         for (route, bucket), value in sorted(self.request_n.items()):
             o.append(f"pool_request_n_total{_lbl(route=route, n_bucket=bucket)} {value}")
@@ -196,6 +266,11 @@ class Metrics:
         o.append("# TYPE pool_service_seconds_avg gauge")
         for st in states:
             o.append(f"pool_service_seconds_avg{_lbl(backend=st.cfg.name)} {st.avg_s:.3f}")
+        o.append("# TYPE pool_ttft_p95_seconds gauge")
+        for b in sorted(self.ttft_ms):
+            p95 = self.ttft_p95(b)
+            o.append(f"pool_ttft_p95_seconds{_lbl(backend=b)} {p95 if p95 is not None else 'NaN'}")
+            o.append(f"pool_ttft_samples{_lbl(backend=b)} {len(self.ttft_ms[b])}")
         if self.modes or self.switch_total:
             o.append("# TYPE pool_mode_switch_total counter")
             for (b, f, t, r), v in sorted(self.switch_total.items()):
@@ -216,4 +291,30 @@ class Metrics:
             o.append("# TYPE pool_mode_switching gauge")
             for b, (_m, sw, _br) in sorted(self.modes.items()):
                 o.append(f"pool_mode_switching{_lbl(backend=b)} {1 if sw else 0}")
+        if self.unit_switches or self.unit_mode[0] or self.unit_admissions:
+            mode, switching, broken = self.unit_mode
+            o.append("# TYPE pool_unit_mode gauge")
+            o.append(f"pool_unit_mode{_lbl(mode=mode or 'none', switching=switching or '')} 1")
+            o.append("# TYPE pool_unit_broken gauge")
+            o.append(f"pool_unit_broken {1 if broken else 0}")
+            o.append("# TYPE pool_unit_switch_total counter")
+            for (f, t, r), v in sorted(self.unit_switches.items()):
+                o.append(f"pool_unit_switch_total{_lbl(**{'from': f}, to=t, result=r)} {v}")
+            o.append("# TYPE pool_unit_switch_seconds summary")
+            o.append(f"pool_unit_switch_seconds_sum {self.unit_switch_sum:.6f}")
+            o.append(f"pool_unit_switch_seconds_count {self.unit_switch_count}")
+            for (t, step), v in sorted(self.unit_switch_fails.items()):
+                o.append(f"pool_unit_switch_failures_total{_lbl(to=t, step=step)} {v}")
+            if self.unit_admissions:
+                o.append("# TYPE pool_unit_admission_total counter")
+                for (b, r, why), v in sorted(self.unit_admissions.items()):
+                    o.append(f"pool_unit_admission_total{_lbl(backend=b, result=r, reason=why)} {v}")
+            if self.unit_handoffs:
+                o.append("# TYPE pool_unit_handoff_total counter")
+                for r, v in sorted(self.unit_handoffs.items()):
+                    o.append(f"pool_unit_handoff_total{_lbl(result=r)} {v}")
+            if self.unit_states:
+                o.append("# TYPE pool_unit_state_ops_total counter")
+                for (b, op, r), v in sorted(self.unit_states.items()):
+                    o.append(f"pool_unit_state_ops_total{_lbl(backend=b, op=op, result=r)} {v}")
         return "\n".join(o) + "\n"

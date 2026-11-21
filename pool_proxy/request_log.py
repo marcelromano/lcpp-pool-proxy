@@ -29,7 +29,7 @@ _FIELDS = ('top_k', 'top_p', 'temperature', 'min_p', 'typical_p', 'tfs_z',
            'dynatemp_exponent', 'xtc_probability', 'xtc_threshold', 'n_probs',
            'seed', 'n', 'max_tokens', 'max_completion_tokens', 'n_predict')
 _PRESENT = ('grammar', 'json_schema', 'logit_bias', 'response_format', 'samplers')
-# knobs de raciocinio. Sao registrados como valor curto/bool, NUNCA com prompt/mensagem:
+#: knobs de raciocinio. Sao registrados como valor curto/bool, NUNCA com prompt/mensagem:
 # a pergunta operacional e' "o que o cliente mandou chegou ao pool?" (propagacao, nao politica).
 _THINK_TOP = ('reasoning_effort', 'enable_thinking', 'reasoning_budget', 'thinking_budget',
               'thinking_token_budget', 'preserve_thinking')
@@ -39,6 +39,14 @@ _TIMINGS = ('prompt_n', 'prompt_ms', 'prompt_per_token_ms', 'prompt_per_second',
             'predicted_n', 'predicted_ms', 'predicted_per_token_ms',
             'predicted_per_second', 'cache_n')
 _queue = queue.Queue(maxsize=2048)
+#: observador opcional de timings (TTFT->escalonador de testes). Recebe (backend, segundos).
+_timings_observer = None
+
+
+def set_timings_observer(fn) -> None:
+    """Instala/limpa o observador de timings (best-effort; nunca derruba o request)."""
+    global _timings_observer
+    _timings_observer = fn
 
 
 def _knob(v):
@@ -81,7 +89,7 @@ def _number(v):
 
 
 def request_log_path():
-    """POOL_REQUEST_LOG, senao <estado>/request-log.jsonl (POOL_PROXY_STATE_DIR ou /var/lib/pool-proxy)."""
+    """POOL_REQUEST_LOG, senao <estado>/request-log.jsonl (ver `paths.state_dir()`)."""
     return os.environ.get('POOL_REQUEST_LOG', '').strip() or state_path('request-log.jsonl')
 
 
@@ -183,15 +191,35 @@ def body(request, data, models):
         pass
 
 
-def backend(request, name):
+def backend(request, name, reason=None, handoff=None):
     try:
-        request[REQLOG_KEY]['backend'] = name
+        rec = request[REQLOG_KEY]
+        rec['backend'] = name
+        if reason is not None:
+            rec['reason'] = reason
+        if handoff is not None:
+            rec['handoff'] = handoff
     except Exception:
         pass
 
 
+def handoff_outcome(request, outcome: str):
+    try:
+        rec = request[REQLOG_KEY]
+        rec['handoff'] = outcome
+    except Exception:
+        pass
+
+
+def get_handoff(request) -> str | None:
+    try:
+        return request[REQLOG_KEY].get('handoff')
+    except Exception:
+        return None
+
+
 def schema(request, events):
-    """contagens do reparo de JSON Schema antes do forward. Nunca o texto do pattern."""
+    """: contagens do reparo de JSON Schema antes do forward. Nunca o texto do pattern."""
     try:
         ev = {f'{action}:{reason}': n for action, reason, n in events}
         if ev:
@@ -226,6 +254,13 @@ def response(request, raw):
         for k in ('id_slot', 'slot_id'):
             if _number(obj.get(k)):
                 rec['slot'] = obj[k]
+        obs = _timings_observer
+        prompt_ms = rec['timings'].get('prompt_ms')
+        if obs is not None and _number(prompt_ms) and prompt_ms >= 0 and rec.get('backend'):
+            try:
+                obs(rec['backend'], float(prompt_ms) / 1000.0)
+            except Exception:
+                pass
     except Exception:
         pass
 

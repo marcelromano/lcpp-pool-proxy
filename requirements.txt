@@ -1,2 +1,2 @@
-aiohttp>=3.9,<4
+aiohttp>=3.11,<4  # P-02: web.RequestKey (request_log.py) exige 3.11+
 PyYAML>=6
