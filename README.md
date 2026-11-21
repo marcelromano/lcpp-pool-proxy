@@ -78,6 +78,25 @@ Cost of the swap window: 7.1-9.2 s to open and 6.6-9.6 s to close (27B restored)
 * Long-prompt handoff between engines with a guaranteed fall-back to direct serving and mandatory restoration of the borrowed card.
 * Negligible routing cost: about 1 ms at the median, below the noise of the engine itself.
 
+## Units and board routing
+
+`deploy/config-units-rx.yaml` is an example configuration for unit-based routing: a *unit* bundles a board
+(`rx-host`, `mi50-host`, `rtx3090-host`), the engine mode it runs and what it can serve, and the router places
+a request on a unit instead of on a raw backend URL. A unit may declare several modes; only one mode of one
+unit is active at a time (`units.py`, `swap35.py`). The example keeps a 27B model on an RX 7900 XT unit and
+falls back to the MI50 pair for 27B/35B; a 3090 unit is declared but absent until its phase is enabled.
+
+`pool_proxy/testjobs*` adds an offline test-job API: a job is admitted against the same slot accounting as a
+chat request, runs through a small per-board executor service (`gpu_executor_client.py`) and holds a window
+lease in the board queue, so a job never starts while an engine owns the slots.
+
+Both are opt-in; without a units file the proxy behaves exactly as documented above. The example configs in
+`deploy/` use placeholders for hostnames and addresses (`rx-host`, `mi50-host`, `rtx3090-host`, `pool-host`).
+
+Internal experiment labels that remain in strings, test names or configuration keys (`tNNNN`, `exp24`) are
+labels of the engine probe or of the development process; they are not release identifiers and carry no
+compatibility promise.
+
 ## Dependencies and external origins
 
 Python 3.10+, aiohttp (Apache-2.0), PyYAML (MIT); tests use pytest and pytest-asyncio (MIT). It talks to the

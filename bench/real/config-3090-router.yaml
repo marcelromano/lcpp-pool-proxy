@@ -1,0 +1,36 @@
+host: 127.0.0.1
+port: 8100
+models: ["qwen3.8-27b", "qwen3.6-35b"]
+settings:
+  health_interval_s: 5
+  probe_enabled: false
+backends:
+  - name: rtx3090-router
+    url: http://rtx3090-host:8014
+    router: true
+    vision: false
+    np: 1
+    ctx_max: 32768
+    prefill_tps: 1000
+    decode_tps: 66
+    default_mode: m27
+    default_model: m27
+    model_aliases: {qwen3.8-27b: m27, qwen3.6-35b: m35}
+    modes:
+      m27: [m27]
+      m35: [m35]
+    mode_policy:
+      demand_window_s: 120
+      switch_min_dwell_s: 4
+      switch_min_requests: 3
+      min_mode_s: 10
+      busy_threshold_requests: 100
+      drain_timeout_s: 60
+      switch_timeout_s: 90
+      load_timeout_s: 120
+      unload_timeout_s: 60
+      fail_backoff_s: 30
+      recover_interval_s: 15
+      save_slots: true
+      save_min_tokens: 256
+      swap_estimate_s: 8

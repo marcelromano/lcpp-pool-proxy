@@ -54,7 +54,8 @@ class Lease:
 class ModeManager:
     def __init__(self, cfg: BackendCfg, ctl: RouterCtl, metrics=None,
                  on_health: Callable[[bool], None] | None = None,
-                 clock: Callable[[], float] = time.monotonic) -> None:
+                 clock: Callable[[], float] = time.monotonic,
+                 kv_privacy=None) -> None:
         self.cfg = cfg
         self.name = cfg.name
         self.pol: ModePolicy = cfg.mode_policy
@@ -62,6 +63,7 @@ class ModeManager:
         self.metrics = metrics
         self.on_health = on_health or (lambda ok: None)
         self.clock = clock
+        self.kv_privacy = kv_privacy or getattr(ctl, 'kv_privacy', None)
         self.modes: dict[str, list[str]] = {k: list(v) for k, v in cfg.modes.items()}
         self.known: set[str] = {m for v in self.modes.values() for m in v}
         self.aliases = dict(cfg.model_aliases)
@@ -70,9 +72,12 @@ class ModeManager:
         self.switching: str | None = None       # modo de destino durante a troca
         self.broken = False
         self.epoch = 0                          # cresce quando um modelo cai: estado de slot anterior nao vale
+        self.nontext_last_used = clock()
+        self.nontext_enabled = False
         self.active = 0                         # pedidos que passaram pelo portao e ainda nao terminaram
         self.swap_s = self.pol.swap_estimate_s  # EMA das duracoes medidas de troca
         self.saved: dict[tuple[str, int], str] = {}
+        self.saved_contracts = {}
         # entradas [t, modelo, esperando]: `esperando` vira False quando o pedido passa pelo portao
         # (ou desiste); so pedidos esperando contam como demanda estrangeira.
         self._demand: deque[list] = deque()
@@ -90,6 +95,7 @@ class ModeManager:
         self._lifecycle_target: str | None = None
         # callable opcional: True => nao trocar de modo agora (janela do handoff 35B aberta)
         self.block_switch = None
+        self.before_unload = None
         self._set_gauge()
 
     # ---- consulta ----------------------------------------------------------
@@ -99,9 +105,6 @@ class ModeManager:
         if m in self.known:
             return m
         return self.cfg.default_model or None
-
-    def models_now(self) -> set[str]:
-        return set(self.modes.get(self.mode or "", ()))
 
     def available(self, model: str) -> bool:
         return (not self.broken and self.switching is None and self.mode is not None
@@ -192,7 +195,15 @@ class ModeManager:
                 continue
             if best is None or (len(ts), -ts[0]) > (best[0], -best[1]):
                 best = (len(ts), ts[0], name)
-        return best[2] if best else None
+        if best:
+            return best[2]
+        # No synthetic demand: expire only an idle nontext mode, never an LLM mode.
+        if (self.nontext_enabled and self.cfg.nontext_idle_s > 0 and self.mode in self.cfg.nontext_modes
+                and self.cfg.default_mode in self.modes
+                and not any(w and m in cur for _t, m, w in self._low_demand)
+                and now - max(self.nontext_last_used, self.mode_since) >= self.cfg.nontext_idle_s):
+            return self.cfg.default_mode
+        return None
 
     def low_switch_possible(self, model: str) -> bool:
         """O pedido low por `model` pode vir a ser atendido por troca de modo (politica ligada e modelo conhecido)."""
@@ -284,6 +295,8 @@ class ModeManager:
 
     def _release(self) -> None:
         self.active -= 1
+        if self.mode in self.cfg.nontext_modes:
+            self.nontext_last_used = self.clock()
         asyncio.get_running_loop().create_task(self._notify())
 
     async def _notify(self) -> None:
@@ -400,6 +413,8 @@ class ModeManager:
                 await self.ctl.wait_loaded(m, self.pol.load_timeout_s)
 
     async def recover(self) -> None:
+        if getattr(self, 'maintenance_paused', lambda: False)():
+            return
         if self._lifecycle_target is not None:
             # Keep the old mode and gate closed until its exact accepted operation
             # is terminal/ACKed or fenced by the authenticated same-engine owner.
@@ -409,6 +424,8 @@ class ModeManager:
             await self.sync()
             return
         async with self._lock:
+            if getattr(self, 'maintenance_paused', lambda: False)():
+                return
             target = self.mode
             await self._set_mode(target, target)
             try:
@@ -428,6 +445,8 @@ class ModeManager:
     # ---- troca -------------------------------------------------------------
     async def switch(self, target: str, reason: str = "manual") -> bool:
         async with self._lock:
+            if getattr(self, 'maintenance_paused', lambda: False)():
+                return False
             frm = self.mode
             if frm is None or target == frm or target not in self.modes:
                 return False
@@ -446,6 +465,11 @@ class ModeManager:
                 raise
             try:
                 await self._ensure_lifecycle_clear()
+                if self.before_unload:
+                    try:
+                        await self.before_unload()
+                    except Exception as exc:
+                        raise _LifecycleBlocked('dirty snapshot must persist before unload') from exc
                 if self.pol.save_slots:
                     await self._save(old - new)
                 await self._ensure_lifecycle_clear()
@@ -476,7 +500,7 @@ class ModeManager:
             self.swap_s = 0.7 * self.swap_s + 0.3 * dt
             self._next_try, self._fails = self.clock(), 0
             gone = old - new     # demanda velha dos modelos que sairam nao pesa na proxima decisao
-            # mas quem ainda esta esperando no portao (w=True) nao pode ser descartado: sem a
+            #: mas quem ainda esta esperando no portao (w=True) nao pode ser descartado: sem a
             # demanda, decide() nunca pede a volta e o pedido expira em switch_timeout_s (503 na borda).
             self._demand = deque(x for x in self._demand if x[1] not in gone or x[2])
             await self._set_mode(target)
@@ -564,6 +588,13 @@ class ModeManager:
             await self.ctl.wait_loaded(model, self.pol.load_timeout_s)
         except RouterError as e:
             raise _Step("load", e) from None
+        tiers = getattr(self.ctl, 'tiers', None)
+        if tiers and model not in self._no_slots:
+            try:
+                client = self.ctl.slot_operations_for(model)
+                tiers.require_contract(await client._get_capability(self.ctl.slotop_request(model)))
+            except Exception as exc:
+                raise _LifecycleBlocked('new child lacks enforced tier contract') from exc
 
     async def _save(self, models: set[str]) -> None:
         """Salva (best effort) os slots com cache relevante dos modelos que vao sair."""
@@ -571,6 +602,8 @@ class ModeManager:
         try:
             states = await self.ctl.list_models()
         except RouterError:
+            if getattr(self.ctl, 'tiers', None):
+                raise _LifecycleBlocked('cannot enumerate resident models before tier save')
             return
         for m in sorted(models):
             if m in self._no_slots or not (states.get(m) and states[m].status in ("loaded",)):
@@ -578,36 +611,83 @@ class ModeManager:
             try:
                 slots = await self.ctl.slots(m)
             except RouterError as e:
+                if getattr(self.ctl, 'tiers', None):
+                    raise _LifecycleBlocked('cannot enumerate slots before tier save') from e
                 self._slot_op("list", "error")
                 log.warning("%s: /slots de %s falhou: %s", self.name, m, e)
                 continue
             for s in slots:
                 if m in self._no_slots:
                     break
+                sid = int(s["id"])
+                # Privacy check: private slots (x-no-kv-persist) are resident-only and MUST NOT be saved to hot/cold
+                privacy = getattr(self, 'kv_privacy', None) or getattr(self.ctl, 'kv_privacy', None)
+                if privacy and (privacy.slot(self.name, sid) or privacy.contains('slot', f'{self.name}:*')):
+                    log.info("%s: slot %s privado (x-no-kv-persist); descartando snapshot para descarte/reprocessamento resident-only", self.name, sid)
+                    private_snapshot = self.saved.pop((m, sid), slot_filename(m, sid))
+                    self.saved_contracts.pop((m, sid), None)
+                    tiers = getattr(self.ctl, 'tiers', None)
+                    if tiers:
+                        await asyncio.to_thread(tiers.retire, private_snapshot, wait=False)
+                    continue
+
                 n = max(int(s.get("n_prompt_tokens") or 0), int(s.get("n_cached_tokens") or 0))
                 if n < self.pol.save_min_tokens:
                     continue
                 # Keep the router's established per-model/slot filename. `saved` is published only
                 # after the terminal operation envelope has been validated.
-                fn = slot_filename(m, int(s["id"]))
-                meta = {"kind": "mode", "model": m, "slot": int(s["id"]), "filename": fn}
-                def publish(envelope, model=m, sid=int(s["id"]), name=fn):
-                    if envelope.get("status") == "completed":
-                        self.saved[(model, sid)] = name
+                from .state_contract import discover, namespace
                 try:
-                    await self.ctl.slot_save(m, int(s["id"]), fn, publish=publish, metadata=meta)
+                    state = await discover(self.ctl.slotop_request(m), self.ctl.slot_operations_for(m))
+                except Exception as exc:
+                    raise _LifecycleBlocked('state discovery failed; preserve resident KV') from exc
+                contract = state['state_contract']
+                ns = namespace(contract)
+                fn = slot_filename(m, sid)
+                if ns != 'v2':
+                    fn += '.' + ns
+                meta = {"kind": "mode", "backend": self.name, "model": m, "slot": sid, "filename": fn,
+                        "state_contract": contract, "state_epoch": state['engine_epoch']}
+                def publish(envelope, model=m, sid=sid, name=fn, contract=contract, epoch=state['engine_epoch']):
+                    if envelope.get("status") == "completed":
+                        if envelope.get('engine_epoch') != epoch:
+                            raise ValueError('child epoch changed during mode save')
+                        self.saved[(model, sid)] = name
+                        self.saved_contracts[(model, sid)] = contract
+                try:
+                    await self.ctl.slot_save(m, sid, fn, publish=publish, metadata=meta)
                     self._slot_op("save", "ok")
-                except (RouterError, SlotOperationError) as e:
+                except Exception as e:
+                    if getattr(self.ctl, 'tiers', None):
+                        raise _LifecycleBlocked(f'tier save {m}/{sid} refused; preserve resident KV') from e
+                    if not isinstance(e, (RouterError, SlotOperationError)):
+                        raise
                     if e.status == 501 and isinstance(e, SlotOperationError) \
                             and e.outcome == "preaccept_rejected":
                         self._no_state(m, "save")
                         break
                     if isinstance(e, SlotOperationError) and e.outcome in ("preaccept_rejected", "terminal_failed"):
                         self._slot_op("save", "error")
-                        log.warning("%s: save %s slot %s rejeitado/terminal: %s", self.name, m, s["id"], e)
+                        log.warning("%s: save %s slot %s rejeitado/terminal: %s", self.name, m, sid, e)
                         continue
                     self._slot_op("save", "error")
-                    raise _LifecycleBlocked(f"save {m}/{s['id']}: {e}") from e
+                    raise _LifecycleBlocked(f"save {m}/{sid}: {e}") from e
+
+    def _discard_missing_snapshot(self, model, slot, filename):
+        from .snapshots import missing_snapshot
+        try:
+            missing = missing_snapshot(filename, [getattr(self.ctl, 'snapshot_dir', '')], getattr(self.ctl, 'tiers', None))
+        except Exception as exc:
+            if getattr(self.ctl, 'tiers', None):
+                raise _LifecycleBlocked('tier head/bytes require recovery before restore') from exc
+            raise
+        if not missing:
+            return False
+        self.ctl.slot_operations_for(model).remove_index('mode', f'{model}:{slot}', expected_file=filename)
+        self.saved.pop((model, slot), None)
+        self._slot_op('restore', 'missing_snapshot')
+        log.info('%s: snapshot ausente %s; indice descartado, prefill normal', self.name, filename)
+        return True
 
     async def _restore(self, models: set[str]) -> None:
         await self._ensure_lifecycle_clear()
@@ -616,10 +696,21 @@ class ModeManager:
                 continue
             if m in self._no_slots:
                 continue
+            if self._discard_missing_snapshot(m, sid, fn):
+                continue
             try:
-                await self.ctl.slot_restore(m, sid, fn)
+                from .state_contract import discover, select
+                state = await discover(self.ctl.slotop_request(m), self.ctl.slot_operations_for(m))
+                if select(self.saved_contracts.get((m, sid)), state['state_contract']) is None:
+                    self._slot_op('restore', 'state_contract_cold')
+                    continue
+                await self.ctl.slot_restore(m, sid, fn, metadata={'state_epoch': state['engine_epoch']})
                 self._slot_op("restore", "ok")
-            except (RouterError, SlotOperationError) as e:
+            except Exception as e:
+                if getattr(self.ctl, 'tiers', None):
+                    raise _LifecycleBlocked(f'tier restore {m}/{sid} requires recovery') from e
+                if not isinstance(e, (RouterError, SlotOperationError)):
+                    raise
                 if e.status == 501 and isinstance(e, SlotOperationError) \
                         and e.outcome == "preaccept_rejected":
                     self._no_state(m, "restore")
@@ -633,6 +724,9 @@ class ModeManager:
                     raise _LifecycleBlocked(f"restore {m}/{sid}: {e}") from e
             self.ctl.slot_operations_for(m).remove_index("mode", f"{m}:{sid}")
             self.saved.pop((m, sid), None)
+            tiers = getattr(self.ctl, 'tiers', None)
+            if tiers and await asyncio.to_thread(tiers.retire, fn, wait=True) and tiers.worker:
+                tiers.worker.request()
 
     async def _ensure_lifecycle_clear(self) -> None:
         """Reconcile every persisted child ledger before any model state transition."""
@@ -650,7 +744,10 @@ class ModeManager:
 
     def recover_operation(self, metadata, envelope) -> None:
         if metadata.get("kind") == "mode" and envelope.get("status") == "completed":
-            self.saved[(metadata["model"], int(metadata["slot"]))] = metadata["filename"]
+            if not self._discard_missing_snapshot(metadata['model'], int(metadata['slot']), metadata['filename']):
+                key = (metadata["model"], int(metadata["slot"]))
+                self.saved[key] = metadata["filename"]
+                self.saved_contracts[key] = metadata.get('state_contract')
 
     def _no_state(self, model: str, op: str) -> None:
         """501 = modelo sem `--slot-save-path`: sem estado a preservar, nao e erro; nao insiste mais."""

@@ -28,7 +28,7 @@ def tok(text):          # 1 caractere = 1 token
 
 
 class Exp24Fake(Fake):
-    """llama-server falso com patch slot-telemetry: /slots, /apply-template, /tokenize, input_tokens."""
+    """llama-server falso com patch exp24: /slots, /apply-template, /tokenize, input_tokens."""
 
     def __init__(self, name, nslots=2, input_tokens=True, slots_delay=0.0, **kw):
         super().__init__(name, **kw)
@@ -152,7 +152,7 @@ async def test_slots_timeout_is_ignored_not_fatal(env):
     assert 'pool_probe_errors_total{stage="slots",backend="a"}' in m
 
 
-async def test_backend_without_slot_telemetry_falls_back_to_mirror(env):
+async def test_backend_without_exp24_falls_back_to_mirror(env):
     plain, x = Fake("plain"), Exp24Fake("x")
     p = await env([plain, x], [{"decode_tps": 100}, {"decode_tps": 30}], probe_slots_ttl_s=0)
     first = conv(1500, "q1")

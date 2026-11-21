@@ -1,4 +1,4 @@
-"""Reparo dos JSON Schemas de ferramentas antes de encaminhar a engine.
+"""Reparo dos JSON Schemas de ferramentas antes de encaminhar a engine ().
 
 O `json_schema_to_grammar` do llama.cpp (mainline na 3090 e o fork do MI50) recusa
 `pattern` que nao comece com '^' e termine com '$':
@@ -8,7 +8,8 @@ O `json_schema_to_grammar` do llama.cpp (mainline na 3090 e o fork do MI50) recu
 E, mesmo ancorado, o conversor estraga/invalida alguns construtos: escapes de classe
 (`\\d`, `\\w`, `\\s` ...), `\\/`, `\\-`, `\\b`, `\\f`, `\\v`, backreference (`\\1`),
 `\\p{..}`, flag inline (`(?i)`) e classe POSIX (`[[:alpha:]]` — esta chega a PENDURAR a
-requisicao). Medido pedido a pedido contra dois backends vivos.
+requisicao). Medido pedido a pedido contra os dois backends vivos em
+`the project design notes`.
 
 Regra deste modulo (a mesma para todo cliente, porque fica no caminho unico):
 

@@ -1,4 +1,4 @@
-"""Cliente da API de gerencia do llama-server em router mode (mainline). See README (Architecture)."""
+"""Cliente da API de gerencia do llama-server em router mode (mainline). Ver README, secao "Router mode"."""
 from __future__ import annotations
 
 import asyncio
@@ -58,7 +58,8 @@ class RouterCtl:
                  poll_s: float = 0.5, ledger_dir: str | Path | None = None,
                  engine_ids: dict[str, str] | None = None,
                  engine_owners: dict[str, str] | None = None,
-                 ledger_namespace: str = "") -> None:
+                 ledger_namespace: str = "", snapshot_dir: str = "",
+                 kv_privacy=None) -> None:
         self._session = session_getter
         self.base = base_url.rstrip("/")
         self._headers = headers_fn or (lambda: {})
@@ -68,8 +69,11 @@ class RouterCtl:
         self.engine_ids = dict(engine_ids or {})
         self.engine_owners = dict(engine_owners or {})
         self._slot_operations = {}
+        self.tiers = None
+        self.snapshot_dir = snapshot_dir
         self.ledger_namespace = ledger_namespace or self.base
         self._ledger_scope = hashlib.sha256(self.ledger_namespace.encode()).hexdigest()[:20]
+        self.kv_privacy = kv_privacy
 
     def slot_operations_for(self, model: str) -> SlotOperations:
         client = self._slot_operations.get(model)
@@ -81,6 +85,9 @@ class RouterCtl:
                 db, "router:" + hashlib.sha256(identity.encode()).hexdigest(), timeout_s=self.op_timeout_s,
                 engine_id=self.engine_ids.get(model, ""), engine_owner=self.engine_owners.get(model, ""),
                 endpoint=self.base, model=model)
+        client.tier_adapter = self.tiers
+        client.kv_privacy = self.kv_privacy
+        client.backend = self.ledger_namespace
         return client
 
     def pending_operation_models(self) -> set[str]:
@@ -94,7 +101,7 @@ class RouterCtl:
                     rows = []
                     if "operations" in tables:
                         rows = db.execute("SELECT DISTINCT engine_id FROM operations WHERE state IN "
-                                          "('pending','completed','failed','cancelled_before_start','published','ack_pending')").fetchall()
+                                          "('pending','completed','failed','cancelled_before_start','published','ack_pending','stale_epoch')").fetchall()
                     has_index = False
                     if "snapshot_index" in tables:
                         has_index = db.execute("SELECT COUNT(*) FROM snapshot_index").fetchone()[0] > 0
@@ -190,10 +197,13 @@ class RouterCtl:
 
     async def slot_save(self, model: str, slot: int, filename: str, *, publish=None, metadata=None) -> dict:
         """POST /slots/N?action=save com `model` no corpo (o router so roteia POST por body.model)."""
-        return await self._slot_action("save", model, slot, filename, publish=publish, metadata=metadata)
+        meta = dict(metadata or {})
+        if self.kv_privacy and self.kv_privacy.slot(self.ledger_namespace, slot):
+            meta['is_private'] = True
+        return await self._slot_action("save", model, slot, filename, publish=publish, metadata=meta)
 
-    async def slot_restore(self, model: str, slot: int, filename: str) -> dict:
-        return await self._slot_action("restore", model, slot, filename)
+    async def slot_restore(self, model: str, slot: int, filename: str, *, metadata=None) -> dict:
+        return await self._slot_action("restore", model, slot, filename, metadata=metadata)
 
     async def _slot_action(self, action: str, model: str, slot: int, filename: str,
                            *, publish=None, metadata=None) -> dict:

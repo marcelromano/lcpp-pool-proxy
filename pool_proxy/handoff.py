@@ -23,12 +23,17 @@ from .slotops import SlotOperations, SlotOperationError, persisted_operation_ide
 log = logging.getLogger("pool_proxy.handoff")
 
 
-def handoff_files_absent(settings, filename: str) -> bool:
+def handoff_files_absent(settings, filename: str, tiers=None) -> bool:
     """Proof of absence for a handoff snapshot: True ONLY if every configured root (source/target) enumerates without
     error and neither `filename` nor any `filename.*` sidecar is present. Explicit os.scandir/os.lstat: Path.exists()
     and glob() swallow OSError and would turn an unreadable/missing root into a false "absent". A missing or
     unreadable root, EIO, EACCES, ENOTDIR... => False (not proven). Only FileNotFoundError on the main file lstat,
     under a root that enumerated fine, counts as legitimate absence."""
+    if tiers:
+        try:
+            return tiers.missing(filename)
+        except Exception:
+            return False
     if not filename:
         return False
     prefix = filename + "."
@@ -101,7 +106,8 @@ class ColdHandoff:
     def client_for_st(self, st):
         if getattr(st.cfg, "router", False):
             manager = self.app.modes.get(st.cfg.name)
-            model = self.model_of(st)
+            active = manager.modes.get(manager.mode, ()) if manager else ()
+            model = active[0] if len(active) == 1 else self.model_of(st)
             if manager and model:
                 return manager.ctl.slot_operations_for(model)
         return self.operations_for(st)
@@ -140,6 +146,8 @@ class ColdHandoff:
             await asyncio.gather(self.hash_warmer, return_exceptions=True)
         # to_thread cannot cancel an active read. Drain it before closing the app.
         await asyncio.gather(*list(self.hash_tasks.values()), return_exceptions=True)
+        await asyncio.gather(*(asyncio.shield(q['registration']) for q in self._quarantined_holds.values()
+                               if q.get('registration')), return_exceptions=True)
         # Stop without verified terminal confirmation or process fence must NEVER clear holds.
         # Only explicitly reconciled operations (or epoch fence) release resources.
         for hold_key, q in list(self._quarantined_holds.items()):
@@ -169,6 +177,8 @@ class ColdHandoff:
                 db, "backend:" + st.cfg.name, timeout_s=self.s.handoff_timeout_s,
                 engine_id=st.cfg.engine_id, engine_owner=st.cfg.engine_owner,
                 endpoint=st.cfg.url, model=st.cfg.handoff_model or "")
+        client.tier_adapter = (self.app.tiers_for(st.cfg.name) if hasattr(self.app, 'tiers_for')
+                               else getattr(self.app, 'tiers', None))
         return client
 
     async def reconcile_startup(self):
@@ -200,6 +210,74 @@ class ColdHandoff:
         """Modelo canonico do router que recebe o handoff, ou None em engine direta."""
         return st.cfg.handoff_model if st.cfg.router else None
 
+    # ----------------------------------------------------------------/P2
+    def tier_handoff_ready(self, source, target):
+        """(a) O handoff 27B pode usar o tier nas DUAS pernas?
+
+        A flag ``kv_tiers_handoff`` (default off) so vale quando a origem E o destino
+        estao no D2 (contrato ``snapshot_namespace_v1`` verificado no handshake). Com
+        so um lado no tier o save cairia num caminho e o restore no outro, que e
+ exatamente o estado misto que a mediu como 'restore sem pin/commit'.
+        """
+        if not getattr(self.s, 'kv_tiers_handoff', False):
+            return False
+        if not hasattr(self.app, 'tiers_for'):
+            return False
+        return self.app.tiers_for(source.cfg.name) is not None \
+            and self.app.tiers_for(target.cfg.name) is not None
+
+    async def _tier_handoff_prepare(self, target, filename, written):
+        """Confere o head do tier no fim do save e agenda a pre-busca do trio.
+
+        Fail-closed: sem head (ou tamanho divergente) o handoff NAO cai no caminho flat
+        por dentro do tier - levanta ``HandoffError`` e o pedido segue pelo roteamento
+        normal, com o head aposentado pelo ``cleanup_async`` do ``finally``.
+        """
+        tiers = self.app.tiers_for(target.cfg.name) or getattr(self.app, 'tiers', None)
+        if tiers is None:
+            raise HandoffError('tier handoff without a tier adapter')
+        try:
+            item = await asyncio.to_thread(tiers.lookup, filename)
+        except Exception as exc:
+            raise HandoffError(f'tier handoff head unresolved ({type(exc).__name__})') from exc
+        if item is None or item['main_size'] != written:
+            raise HandoffError('tier handoff save did not publish a matching head')
+        job = None
+        if getattr(tiers, 'prefetch_enabled', False):
+            job = await asyncio.to_thread(tiers.prefetch, filename)
+        return item, job
+
+    async def _tier_handoff_wait(self, target, job):
+        """Espera LIMITADA da pre-busca antes do restore (``kv_tiers_prefetch_wait_s``)."""
+        if job is None:
+            return False
+        wait_s = float(getattr(self.s, 'kv_tiers_prefetch_wait_s', 0.0) or 0.0)
+        if wait_s <= 0:
+            return job.done.is_set()
+        tiers = self.app.tiers_for(target.cfg.name) or getattr(self.app, 'tiers', None)
+        if tiers is None:
+            return False
+        try:
+            return bool(await asyncio.to_thread(tiers.store.wait_prefetch, job, wait_s))
+        except Exception:
+            return False
+
+    async def _tier_handoff_release(self, target, job):
+        """Libera a copia tmpfs da pre-busca SO depois da aplicacao no slot.
+
+        Se o job ainda estiver lendo, o fetcher libera quando terminar (``release_after``
+        resolve a corrida sob o lock dele): nunca se apaga um arquivo em escrita.
+        """
+        if job is None:
+            return True
+        tiers = self.app.tiers_for(target.cfg.name) or getattr(self.app, 'tiers', None)
+        if tiers is None or getattr(tiers.store, 'prefetch', None) is None:
+            return False
+        try:
+            return bool(await asyncio.to_thread(tiers.store.prefetch.release_after, job))
+        except Exception:
+            return False
+
     def recover_published_operation(self, st, metadata, result):
         if metadata.get("kind") == "session":
             self.app.sessions.recover_operation(metadata, result)
@@ -208,39 +286,78 @@ class ColdHandoff:
             if manager:
                 manager.recover_operation(metadata, result)
 
-    async def req(self, st, method, path, body=None, routed=True, *, publish=None, metadata=None, timeout=None):
+    async def req(self, st, method, path, body=None, routed=True, *, publish=None, metadata=None, timeout=None, slot_model=None, tier_restore=False):
         """Em backend router o modelo vai no query (GET) ou no corpo (POST) e autoload=false: nunca
         carregar por acidente. `routed=False` e para a gerencia do proprio router (GET /models).
         `timeout` sobrepoe handoff_timeout_s por chamada (o prefill da origem usa o orcamento de
-        Settings.handoff_prefill_budget_s; a operacao de slot no router mantem o timeout do ledger)."""
+        Settings.handoff_prefill_budget_s; a operacao de slot no router mantem o timeout do ledger).
+ `tier_restore=True` () forca a perna de restore pelo TIER (``execute_tier``):
+        resolve+pin+verify+commit, sem cair no caminho flat legado por ``owns()``."""
         from .app import _auth
         op = re.fullmatch(r"/slots/(\d+)\?action=(save|restore|erase)", path)
         if method == "POST" and op:
+            slot_id = int(op.group(1))
+            privacy = getattr(self.app, 'kv_privacy', None)
+            is_priv = bool(privacy and privacy.slot(st.cfg.name, slot_id))
+            if op.group(2) == 'save' and is_priv:
+                raise HandoffError('x-no-kv-persist: resident slot cannot be snapshotted')
+            if op.group(2) in ('restore', 'erase'):
+                await self.app._flush_dirty(st, [slot_id])
             filename = (body or {}).get("filename", "")
             if op.group(2) != "erase" and (not isinstance(filename, str) or not filename):
                 raise HandoffError("snapshot filename missing")
-            model = self.model_of(st)
+            model = slot_model or self.model_of(st)
             if model:
                 manager = self.app.modes[st.cfg.name]
+                if slot_model and slot_model not in manager.modes.get(manager.mode, ()):
+                    raise HandoffError('slot model is not in the leased active mode')
                 client = manager.ctl.slot_operations_for(model)
                 operation_request = manager.ctl.slotop_request(model)
             else:
                 client = self.operations_for(st)
 
                 async def operation_request(op_method, op_path, op_body):
-                    return await self._raw_req(st, op_method, op_path, op_body, routed=routed)
+                    return await self._raw_req(st, op_method, op_path, op_body, routed=routed,
+                                               slot_model=slot_model)
+            meta = dict(metadata or {})
+            if is_priv:
+                meta['is_private'] = True
+            if 'backend' not in meta:
+                meta['backend'] = st.cfg.name
+            if 'slot' not in meta:
+                meta['slot'] = slot_id
             try:
-                return await client.execute(operation_request, op.group(2), int(op.group(1)), filename,
-                                            {k: v for k, v in (body or {}).items() if k != "filename"},
-                                            publish=publish, metadata=metadata)
+                payload = {k: v for k, v in (body or {}).items() if k != "filename"}
+                if tier_restore and op.group(2) == 'restore':
+                    if client.tier_adapter is None:
+                        raise HandoffError('tier restore requested without a tier adapter')
+                    res = await client.execute_tier(operation_request, op.group(2), slot_id,
+                                                    filename, payload, publish=publish, metadata=meta)
+                else:
+                    res = await client.execute(operation_request, op.group(2), slot_id, filename,
+                                               payload, publish=publish, metadata=meta)
+                if op.group(2) == "erase":
+                    if privacy:
+                        privacy.unmark_slot(st.cfg.name, slot_id, np=getattr(st.cfg, 'np', None))
+                    if hasattr(st, 'slot_sid'):
+                        st.slot_sid.pop(slot_id, None)
+                    if hasattr(st, 'slot_tokens'):
+                        st.slot_tokens.pop(slot_id, None)
+                return res
             except Exception as exc:
                 raise HandoffError(f"terminal slot operation failed closed: {exc}",
                                    getattr(exc, "status", None)) from exc
-        return await self._raw_req(st, method, path, body, routed=routed, timeout=timeout)
+        return await self._raw_req(st, method, path, body, routed=routed, timeout=timeout,
+                                   slot_model=slot_model)
 
-    async def _raw_req(self, st, method, path, body=None, routed=True, timeout=None):
+    async def _raw_req(self, st, method, path, body=None, routed=True, timeout=None, slot_model=None):
+        """`slot_model` () sobrepoe o modelo canonico do backend: o router de unidade
+        gerencia estado do produto ATIVO (`mi50-27b`/`mi50-35b`), nao so o `handoff_model`.
+        Default None = comportamento anterior."""
         from .app import _auth
         model, params = self.model_of(st), None
+        if slot_model and model is not None:
+            model = slot_model          # router: o produto/unidade ativa manda no query/corpo
         if model and routed:
             params = {"autoload": "false"}
             if method == "GET":
@@ -283,6 +400,18 @@ class ColdHandoff:
             raise HandoffError("invalid tokens")
         return tokens
 
+    async def state_contract(self, st, model=None):
+        from .state_contract import discover
+        model = model or self.model_of(st)
+        if model:
+            manager = self.app.modes[st.cfg.name]
+            request = manager.ctl.slotop_request(model)
+            client = manager.ctl.slot_operations_for(model)
+        else:
+            request = lambda method, path, body: self._raw_req(st, method, path, body)
+            client = self.operations_for(st)
+        return await discover(request, client)
+
     async def contract(self, st):
         """Destino router: o preset do modelo carregado tem de declarar cada opcao de `handoff_preset`
         (K/V, kv-unified: o arquivo de slot carrega n_stream e os tipos de cache; divergir falha no restore)."""
@@ -311,10 +440,13 @@ class ColdHandoff:
                 and type(s.get("id")) is int and 0 <= s["id"] < st.cfg.np]
         if not idle:
             raise HandoffError("no idle text slot")
-        return min(idle, key=lambda s: s.get("n_cached_tokens", s.get("n_prompt_tokens", 0)))["id"]
+        privacy = getattr(self.app, 'kv_privacy', None)
+        clean = [s for s in idle if not (privacy and privacy.slot(st.cfg.name, s["id"]))]
+        candidates = clean if clean else idle
+        return min(candidates, key=lambda s: s.get("n_cached_tokens", s.get("n_prompt_tokens", 0)))["id"]
 
     async def source_slot(self, st, requested=None):
-        # Candidate the caller must own every source permit throughout
+        # Candidate: the caller must own every source permit throughout
         # selection, prefill and save. handoff_busy excludes proxy admissions.
         if not st.handoff_busy or st.inflight != st.cfg.np or st.queued:
             raise HandoffError("source is not exclusively reserved")
@@ -336,23 +468,32 @@ class ColdHandoff:
             if type(n) is not int or n < 0:
                 n = s.get("n_prompt_tokens", s.get("n_cached_tokens", 0))
             return n if type(n) is int and n >= 0 else 0
-        return max(slots, key=lambda s: (resident(s), -s["id"]))["id"]
+        privacy = getattr(self.app, 'kv_privacy', None)
+        clean = [s for s in slots if not (privacy and privacy.slot(st.cfg.name, s["id"]))]
+        candidates = clean if clean else slots
+        return max(candidates, key=lambda s: (resident(s), -s["id"]))["id"]
 
-    async def _source_leg(self, source, filename, prefix, src_slot, stages, timeout=None):
+    async def _source_leg(self, source, filename, prefix, src_slot, stages, timeout=None, before_save=None):
         """Prefill do prefixo (sem o ultimo token) na origem e save do slot; devolve o tamanho gravado.
         `timeout` e o orcamento do prefill (Settings.handoff_prefill_budget_s), nao handoff_timeout_s:
-        a 130k tokens o prefill sozinho passa de handoff_timeout_s."""
+ a 130k tokens o prefill sozinho passa de handoff_timeout_s ()."""
         t = time.monotonic()
         try:
-            return await self._source_leg_run(source, filename, prefix, src_slot, timeout)
+            return await self._source_leg_run(source, filename, prefix, src_slot, timeout, before_save)
         finally:
-            stages["prefill_save"] = time.monotonic() - t
+            stages["prefill_save"] = time.monotonic() - t - stages.get('pair_wait', 0)
 
-    async def _source_leg_run(self, source, filename, prefix, src_slot, timeout=None):
+    async def _source_leg_run(self, source, filename, prefix, src_slot, timeout=None, before_save=None):
+        await self.app._flush_dirty(source, [src_slot])
+        privacy = getattr(self.app, 'kv_privacy', None)
+        if privacy and privacy.slot(source.cfg.name, src_slot):
+            await self.req(source, "POST", f"/slots/{src_slot}?action=erase", {}, timeout=timeout)
         await self.req(source, "POST", "/completion", {
             "prompt": prefix, "n_predict": 0, "cache_prompt": True, "id_slot": src_slot}, timeout=timeout)
+        state = await before_save() if before_save is not None else None
+        metadata = {'state_epoch': state['engine_epoch'], 'state_contract': state['state_contract']} if state else None
         saved = await self.req(source, "POST", f"/slots/{src_slot}?action=save", {"filename": filename},
-                               timeout=timeout)
+                               timeout=timeout, metadata=metadata)
         if saved.get("n_saved") != len(prefix) or saved.get("n_written", 0) <= 0:
             raise HandoffError("incomplete save")
         return saved["n_written"]
@@ -360,7 +501,7 @@ class ColdHandoff:
     async def quiesce(self, st, slot=None, timeout=None):
         """Depois de um preparo cancelado o /completion da origem pode continuar ocupando o slot por instantes.
         O caminho normal escolhe slot por LCP similarity: se o slot ainda estiver `is_processing`, o engine escolhe
-        OUTRO slot e apaga o prefixo parcial que ja estava quente (foi o que aconteceu em uma rodada
+ OUTRO slot e apaga o prefixo parcial que ja estava quente (foi o que aconteceu na rodada 3 de: rodada
         normal refez 130k tokens frios). Espera, limitado, o slot sair de processing. True = livre. Nunca levanta."""
         budget = self.s.handoff_quiesce_s if timeout is None else timeout
         if budget <= 0:
@@ -385,7 +526,7 @@ class ColdHandoff:
         stages["lease"] = time.monotonic() - t0
 
     async def prepare(self, source, target, body, filename, acquire=None, box=None, stages=None, dst_slot=None,
-                      src_slot=None, progress=None):
+                      src_slot=None, progress=None, tier_handoff=False):
         """`acquire` (destino router) devolve a lease do modelo do handoff e ela vai para `box`.
         Com `handoff_switch_overlap` a lease (e portanto a carga do modelo) corre DURANTE o prefill da origem:
         so as verificacoes que precisam do destino (props, contrato, tokenizador, slot, restore) esperam por ela.
@@ -406,6 +547,11 @@ class ColdHandoff:
             if props.get("model_path") != st.cfg.handoff_model_path:
                 raise HandoffError("loaded GGUF mismatch")
             await self.contract(st)
+        from .state_contract import select
+        source_state = await self.state_contract(source)
+        target_state = None if overlap else await self.state_contract(target)
+        if target_state and select(source_state['state_contract'], target_state['state_contract']) is None:
+            raise HandoffError('incompatible state contracts; cold prefill')
         # These read-only mounts must be the files loaded at the /props paths.
         hashes = [self.ready_digest(st.cfg.handoff_gguf_path) for st in (source, target)]
         if any(h is None for h in hashes):
@@ -428,7 +574,7 @@ class ColdHandoff:
         src_slot = await self.source_slot(source, src_slot)
         dst_slot = fixed if fixed is not None or overlap else await self.slot(target)
         # Orcamento do prefill: derivado do numero EXATO de tokens e da taxa medida do backend de origem.
-        # handoff_timeout_s sozinho nao cobre 130k tokens (207 s a 629 t/s e 305 s a 423 t/s) — .
+        # handoff_timeout_s sozinho nao cobre 130k tokens (207 s a 629 t/s e 305 s a 423 t/s) —.
         prefill_budget = self.s.handoff_prefill_budget_s(len(tokens), source.cfg.prefill_tps)
         if progress is not None:                 # diagnostico fora de `stages` (stages vira metrica por etapa)
             progress["src_slot"] = src_slot
@@ -438,9 +584,22 @@ class ColdHandoff:
         # the target must append that token instead (TAG_PROMPT_LOGITS upstream).
         prefix = tokens[:-1]
         t2 = clock()
-        leg = asyncio.ensure_future(self._source_leg(source, filename, prefix, src_slot, stages, prefill_budget))
+        async def pair_before_save():
+            nonlocal target_state
+            if overlap:
+                wait_start = clock()
+                await lease_task
+                stages['pair_wait'] = clock() - wait_start
+                target_state = await self.state_contract(target)
+            if select(source_state['state_contract'], target_state['state_contract']) is None:
+                raise HandoffError('incompatible state contracts; cold prefill')
+            if await self.state_contract(source) != source_state:
+                raise HandoffError('source epoch changed; cold prefill')
+            return source_state
         if overlap:
             lease_task = asyncio.ensure_future(self._lease(acquire, box, stages, t2))
+        leg = asyncio.ensure_future(self._source_leg(source, filename, prefix, src_slot, stages,
+                                                   prefill_budget, before_save=pair_before_save))
         # Sem return_exceptions a primeira falha liberaria o chamador com a outra perna ainda rodando.
         # Se a lease falha, o prefill termina mesmo assim: a origem fica com o prefixo quente para o fallback.
         async with asyncio.timeout(prefill_budget):
@@ -449,6 +608,13 @@ class ColdHandoff:
             if isinstance(r, BaseException):
                 raise r
         written = results[0]
+        tier_item = prefetch_job = None
+        if tier_handoff:
+            #/P2(a): o head do TIER e a unica fonte de verdade da perna de restore;
+            # sem ele o handoff falha fechado em vez de cair no caminho flat por engano.
+            t_pre = clock()
+            tier_item, prefetch_job = await self._tier_handoff_prepare(target, filename, written)
+            stages["tier_resolve"] = clock() - t_pre
         if overlap:
             # tempo que o prefill NAO escondeu da troca (0 = troca totalmente sobreposta)
             # At centisecond resolution, sub-10ms event-loop scheduling noise reports as complete overlap.
@@ -460,23 +626,45 @@ class ColdHandoff:
             if tokens != await self.tokens(target, body):
                 raise HandoffError("template/tokenizer mismatch")
             dst_slot = fixed if fixed is not None else await self.slot(target)
+        # Revalidate after prefill: a parent router may outlive a restarted child.
+        if (await self.state_contract(source) != source_state
+                or await self.state_contract(target) != target_state):
+            raise HandoffError('state contract/epoch changed; cold prefill')
         t3 = clock()
         await self.transfer(filename, written)
         stages["transfer"] = clock() - t3
         t4 = clock()
-        restored = await self.req(target, "POST", f"/slots/{dst_slot}?action=restore", {"filename": filename})
+        privacy = getattr(self.app, 'kv_privacy', None)
+        if privacy and privacy.slot(target.cfg.name, dst_slot):
+            await self.req(target, "POST", f"/slots/{dst_slot}?action=erase", {})
+        #/P2(b): a pre-busca do trio correu enquanto o pedido esperava (lease,
+        # props/contrato/tokenizer, transfer). Aqui so se da uma espera LIMITADA; o
+        # restore continua pedindo o MESMO arquivo e aplicando no slot sem mudanca.
+        await self._tier_handoff_wait(target, prefetch_job)
+        restored = await self.req(target, "POST", f"/slots/{dst_slot}?action=restore", {"filename": filename},
+                                  tier_restore=tier_handoff,
+                                  metadata={'state_epoch': target_state['engine_epoch']})
+        await self._tier_handoff_release(target, prefetch_job)
         stages["restore"] = clock() - t4
         if restored.get("n_restored") != len(prefix):
             raise HandoffError("incomplete restore")
         return dst_slot, len(tokens)
 
     async def transfer(self, filename, size):
+        tiers = getattr(self.app, 'tiers', None)
+        if tiers and await asyncio.to_thread(tiers.owns, filename):
+            # Both engines read the shared allowlisted tier namespace. No copy,
+            # hardlink or duplicate reservation; resolve/pin again at restore.
+            item = await asyncio.to_thread(tiers.lookup, filename)
+            if item is None or item['main_size'] != size:
+                raise HandoffError('tier snapshot size mismatch')
+            return
         src, dst = Path(self.s.handoff_source_dir), Path(self.s.handoff_target_dir)
         main = src / filename
         if main.stat().st_size != size:
             raise HandoffError("save file size mismatch")
         files = [main, *src.glob(filename + ".*")]
-        # Transfer all siblings: .dft, .ckpt, future metadata.
+        # Transfer all siblings: .dft (exp19), .ckpt (doc 23 section 7.1), future metadata.
         if self.s.handoff_transport == "copy":
             for p in files:
                 out = dst / p.name
@@ -489,6 +677,9 @@ class ColdHandoff:
             raise HandoffError("shared directories do not refer to the same file")
 
     def is_quarantined_file(self, filename: str) -> bool:
+        tiers = getattr(self.app, 'tiers', None)
+        if tiers and tiers.busy(filename):
+            return True
         if not filename:
             return False
         sessions = getattr(self.app, "sessions", None)
@@ -530,11 +721,7 @@ class ColdHandoff:
                             "SELECT * FROM operations WHERE op_id=?", (op_id,)
                         ).fetchone()
                     else:
-                        rows = db.execute(
-                            "SELECT * FROM operations WHERE filename=? AND state IN "
-                            "('pending','completed','failed','cancelled_before_start','published','ack_pending')",
-                            (filename,)
-                        ).fetchall()
+                        rows = client.snapshot_operations(filename)
                         if len(rows) == 1:
                             row = rows[0]
             except Exception:
@@ -544,7 +731,7 @@ class ColdHandoff:
             engine_owner=client.engine_owner, endpoint=client.endpoint, model=client.model)
                     if row and client else None)
         hold_token = None
-        if op_tuple and client:
+        if op_tuple and client and not client.tier_adapter:
             try:
                 hold_token = client.register_caller_hold(op_tuple["op_id"], op_tuple)
             except Exception as exc:
@@ -561,6 +748,9 @@ class ColdHandoff:
             "op_tuple": op_tuple,
             "hold_token": hold_token,
         }
+        if op_tuple and client and client.tier_adapter:
+            self._quarantined_holds[hold_key]['registration'] = asyncio.create_task(
+                asyncio.to_thread(client.register_caller_hold, op_tuple['op_id'], op_tuple))
         self._refresh_backend_busy(st)
 
     def quarantined_operation_id(self, client, filename: str) -> str | None:
@@ -568,12 +758,7 @@ class ColdHandoff:
         if client is None or not filename:
             return None
         try:
-            with client._db() as db:
-                rows = db.execute(
-                    "SELECT * FROM operations WHERE owner=? AND filename=? AND state IN "
-                    "('pending','completed','failed','cancelled_before_start','published','ack_pending')",
-                    (client.owner, filename),
-                ).fetchall()
+            rows = client.snapshot_operations(filename)
         except Exception:
             return None
         if len(rows) != 1:
@@ -581,20 +766,34 @@ class ColdHandoff:
         identity = persisted_operation_identity(
             rows[0], owner=client.owner, engine_id=client.engine_id,
             engine_owner=client.engine_owner, endpoint=client.endpoint, model=client.model)
-        if identity is None or identity.get("filename") != filename:
+        if identity is None:
             return None
         return identity["op_id"]
 
     def _refresh_backend_busy(self, st):
         """Keep the shared backend admission guard set while any operation owns a hold."""
         st.handoff_busy = any(q.get("st") is st for q in self._quarantined_holds.values())
+        st.operation_blocked = st.handoff_busy or getattr(st, 'dirty_fenced', False)
 
     async def resolve_quarantined(self, hold_key: str, request_fn=None):
         q = self._quarantined_holds.get(hold_key)
         if not q:
             return
+        lock = q.setdefault('resolve_lock', asyncio.Lock())
+        async with lock:
+            await self._resolve_quarantined(hold_key, request_fn)
+
+    async def _resolve_quarantined(self, hold_key: str, request_fn=None):
+        q = self._quarantined_holds.get(hold_key)
+        if not q:
+            return
         st = q["st"]
         client = q["client"]
+        if q.get('registration'):
+            try:
+                q['hold_token'] = await asyncio.shield(q['registration'])
+            except Exception:
+                return
         filename = q["filename"]
         target_op_id = q.get("op_id")
         expected = q.get("op_tuple")
@@ -618,7 +817,7 @@ class ColdHandoff:
         if request is None:
             if getattr(st.cfg, "router", False):
                 manager = self.app.modes.get(st.cfg.name)
-                model = self.model_of(st)
+                model = client.model
                 if manager and model:
                     request = manager.ctl.slotop_request(model)
             if request is None:
@@ -651,7 +850,10 @@ class ColdHandoff:
                         action=expected["action"], slot=expected["slot"],
                         filename=expected["filename"])):
                 status = proof["terminal"]["status"]
-                self._release_quarantined(hold_key, require_proof=True)
+                if client.tier_adapter:
+                    await self._release_tier_quarantine(hold_key)
+                else:
+                    self._release_quarantined(hold_key, require_proof=True)
                 if status != "completed":
                     self.cleanup(filename)
             return
@@ -663,6 +865,19 @@ class ColdHandoff:
             row, owner=client.owner, engine_id=client.engine_id,
             engine_owner=client.engine_owner, endpoint=client.endpoint, model=client.model)
         if actual != expected or cap.get("engine_id") != expected["engine_id"] or cap.get("owner") != expected["owner"]:
+            return
+
+        if json.loads(row['metadata'] or '{}').get('_tier'):
+            if row['epoch'] != cap['engine_epoch']:
+                return  # a fence does not prove publication or authorize tier cleanup
+            try:
+                await client.reconcile_startup(request,
+                    publish=lambda metadata, result: self.recover_published_operation(st, metadata, result),
+                    timeout_s=min(1.0, client.timeout_s))
+            except Exception:
+                return
+            if client.caller_ack_proof(target_op_id, expected, q.get('hold_token')):
+                await self._release_tier_quarantine(hold_key)
             return
 
         # Verifiable process fence stale cleanup: if engine epoch bumped, stale process died
@@ -704,13 +919,29 @@ class ColdHandoff:
             else:
                 self._release_quarantined(hold_key, require_proof=True)
 
+    async def _release_tier_quarantine(self, hold_key):
+        q = self._quarantined_holds.get(hold_key)
+        if not q:
+            return
+        client, token = q['client'], q.get('hold_token')
+        last = await asyncio.to_thread(client.retire_caller_hold,
+            q['op_id'], q['op_tuple'], token, require_proof=True)
+        await asyncio.to_thread(client.tier_adapter.release_hold, token)
+        q['retired_reference'] = last
+        self._release_quarantined(hold_key, require_proof=True)
+        if re.fullmatch(r'pp-(?:handoff-)?[0-9a-f]{32}\.bin', q.get('filename', '')):
+            await self.cleanup_async(q['filename'])
+        self.app.sessions._retry_retired()
+
     def _release_quarantined(self, hold_key: str, *, require_proof: bool = False):
         q = self._quarantined_holds.get(hold_key)
         if not q:
             return
         client = q.get("client")
         last_reference = False
-        if client and q.get("op_tuple"):
+        if 'retired_reference' in q:
+            last_reference = q['retired_reference']
+        elif client and q.get("op_tuple"):
             token = q.get("hold_token")
             if not token:
                 raise SlotOperationError("caller hold has no registered resource reference")
@@ -719,10 +950,17 @@ class ColdHandoff:
             last_reference = client.retire_caller_hold(
                 q["op_tuple"]["op_id"], q["op_tuple"], token,
                 require_proof=require_proof)
+            if client.tier_adapter:
+                client.tier_adapter.release_hold(token)
         q = self._quarantined_holds.pop(hold_key, None)
         if not q:
             return
         st = q["st"]
+        identity = q.get('op_tuple') or {}
+        slot = identity.get('slot')
+        if slot is not None and not any(other.get('st') is st and
+                (other.get('op_tuple') or {}).get('slot') == slot for other in self._quarantined_holds.values()):
+            st.slot_busy.discard(slot)
         for lease in q.get("leases", []):
             try:
                 lease.release()
@@ -758,6 +996,26 @@ class ColdHandoff:
             return False
         return self.cleanup(filename)
 
+    async def cleanup_async(self, filename):
+        tiers = getattr(self.app, 'tiers', None)
+        if not tiers or not await asyncio.to_thread(tiers.owns, filename):
+            return self.cleanup(filename)
+        if not filename or self.is_quarantined_file(filename):
+            return False
+        pending = self.app.sessions._pending_filenames()
+        if '*' in pending or filename in pending:
+            return False
+        try:
+            # Transient handoffs have no in-memory retired-session retry list.
+            # Commit their retirement off-loop even while the demoter owns flock.
+            retired = await asyncio.to_thread(tiers.retire, filename, wait=True)
+        except Exception:
+            log.warning('tier cleanup not committed; preserve durable head')
+            return False
+        if retired and tiers.worker:
+            tiers.worker.request()
+        return retired
+
     def cleanup(self, filename: str) -> bool:
         """Remove the snapshot and its sidecars. Returns True ONLY when, after the attempt, the main file and every
         sidecar are verifiably absent from the source and target dirs. False = nothing proven: empty name, ledger
@@ -770,6 +1028,12 @@ class ColdHandoff:
                 return False
         if self.is_quarantined_file(filename):
             return False
+        tiers = getattr(self.app, 'tiers', None)
+        if tiers and tiers.owns(filename):
+            result = tiers.retire(filename)
+            if result and tiers.worker:
+                tiers.worker.request()
+            return result
         for directory in {self.s.handoff_source_dir, self.s.handoff_target_dir}:
             root = Path(directory)
             try:
@@ -812,9 +1076,14 @@ class ColdHandoff:
         held, box, stages = [], [], {}
         progress: dict = {}
         filename = "pp-handoff-" + uuid.uuid4().hex + ".bin"
+        #/P2(a): com a flag e os DOIS backends no D2, save e restore do handoff
+        # vao pelo tier (o restore deixa de ser flat legacy). Default: flat, como antes.
+        tier_handoff = self.tier_handoff_ready(source, target)
+        self.app.metrics.handoffs["tier" if tier_handoff else "flat"] += 1
         t0 = time.monotonic()
         source_quarantined = False
         target_quarantined = False
+        contention_snapshot = False
         try:
             for st in (source, target):
                 for _ in range(st.cfg.np):
@@ -833,14 +1102,16 @@ class ColdHandoff:
                 # Sem timeout externo unico: cada await de prepare() tem limite proprio (chamada HTTP =
                 # handoff_timeout_s; prefill+save = Settings.handoff_prefill_budget_s derivado dos tokens
                 # EXATOS; lease = acquire_for_handoff). O teto unico de handoff_timeout_s garantia a falha
-                # de todo handoff acima de ~115k tokens na origem.
+                # de todo handoff acima de ~115k tokens na origem (rodada 2,).
                 slot, count = await self.prepare(source, target, body, filename, acquire, box, stages,
-                                                 progress=progress)
+                                                 progress=progress, tier_handoff=tier_handoff)
             except ModelUnavailable as e:
                 log.info("handoff: destino sem o modelo (%s); roteamento normal", e)
                 self.app.metrics.handoffs["model_unavailable"] += 1
                 return None
             except BaseException as e:
+                from . import request_log
+                request_log.handoff_outcome(request, f"failed:{type(e).__name__}")
                 if not isinstance(e, (asyncio.CancelledError, KeyboardInterrupt)):
                     log.info("handoff: preparo falhou (%s: %s); roteamento normal", type(e).__name__, e)
                 self.app.metrics.handoffs["fallback"] += 1
@@ -859,7 +1130,7 @@ class ColdHandoff:
                 if not source_quarantined and progress.get("src_slot") is not None and "prefill_save" in stages:
                     # O /completion cancelado pode ainda ocupar o slot da origem; o caminho normal escolhe
                     # slot por LCP similarity e, com o slot ocupado, apaga o outro prefixo quente (rodada 3
-                    # de  refez 130k tokens frios). Espera limitada; nunca falha o pedido.
+                    # de refez 130k tokens frios). Espera limitada; nunca falha o pedido.
                     if await self.quiesce(source, progress.get("src_slot")):
                         log.info("handoff: slot %s da origem livre para o caminho normal", progress.get("src_slot"))
                 if isinstance(e, (asyncio.CancelledError, KeyboardInterrupt)):
@@ -894,9 +1165,17 @@ class ColdHandoff:
             if status.startswith("2"):
                 pool.record_affinity(info, target.cfg.name)
                 self.app.metrics.affinity_result(target.cfg.name, count - 1, cache_n)
+                if self.app.contention.eligible_request(body, info):
+                    contention_snapshot = True
+                    await self.app.contention.defer_owned(request, resp, target, info, slot, held, box)
+            from . import request_log
+            request_log.handoff_outcome(request, "ok")
             self.app.metrics.request(target.cfg.name, status, time.monotonic() - t0)
             return resp
         finally:
+            if contention_snapshot and not target_quarantined:
+                self.app.contention.retain_pending(target, held, box)
+                target_quarantined = self.is_quarantined_file(filename)
             if not target_quarantined:
                 for extra in list(box):
                     extra.release()
@@ -905,4 +1184,4 @@ class ColdHandoff:
             self._refresh_backend_busy(source)
             self._refresh_backend_busy(target)
             if not source_quarantined and not target_quarantined:
-                self.cleanup(filename)
+                await self.cleanup_async(filename)

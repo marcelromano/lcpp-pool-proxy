@@ -1,15 +1,15 @@
-"""SlotProbe real: afinidade de prefixo via telemetria slot-telemetry do llama-server.
+"""SlotProbe real: afinidade de prefixo via telemetria exp24 do llama-server.
 
 Fluxo por requisicao:
   1. /slots de cada backend (cache curto, timeout baixo; falha/timeout => backend ignorado no probe).
-  2. Tokenizacao do prompt renderizado em UM backend com slot-telemetry, via
+  2. Tokenizacao do prompt renderizado em UM backend com exp24, via
      POST /v1/chat/completions/input_tokens {return_ids:true} (1 chamada) ou, se o endpoint nao
      devolver prefix_hash, POST /apply-template + POST /tokenize {return_ids:true} (2 chamadas).
      O hash vem do servidor (FNV-1a 64 cumulativo por bloco de 256), igual ao do /slots.
      Resultado em LRU por hash do corpo (messages/tools/kwargs).
   3. Para cada slot: prefixo reaproveitavel (ver `usable_prefix`). Backend = melhor slot.
 
-Regra de prefixo utilizavel (modelo hibrido):
+Regra de prefixo utilizavel (modelo hibrido, doc 21 sec. 10.2):
   k      = blocos iniciais iguais entre prefix_hash do pedido e do slot; base = k * block.
   - Se o pedido ESTENDE todo o cache do slot (todos os blocos completos do slot iguais, o slot tem
     >= 1 bloco e n_prompt >= n_cached_tokens): usa n_cached_tokens (estado vivo; a cauda parcial
@@ -46,7 +46,7 @@ class Affinity:
 @dataclass
 class ProbeResult:
     prompt_tokens: int | None = None
-    backends: dict[str, Affinity] = field(default_factory=dict)   # so backends que responderam (slot-telemetry)
+    backends: dict[str, Affinity] = field(default_factory=dict)   # so backends que responderam (exp24)
 
 
 def usable_prefix(slot: dict, req_hash: list[str], n_prompt: int, block: int = 256) -> int:
@@ -73,7 +73,7 @@ class ServerSlotProbe:
         self.session: aiohttp.ClientSession | None = None
         self.auth: Callable[[Any], dict] = lambda st: {}
         self.metrics = None
-        self.caps: dict[str, bool] = {}            # nome -> tem slot-telemetry
+        self.caps: dict[str, bool] = {}            # nome -> tem exp24
         self._cap_checked: dict[str, float] = {}
         self._slots_cache: dict[str, tuple[float, list]] = {}
         self._slots_tasks: dict[str, asyncio.Task] = {}
@@ -143,10 +143,10 @@ class ServerSlotProbe:
 
     # ---- tokenizacao -----------------------------------------------------
     async def _tokenize(self, st, body: dict) -> dict | None:
-        """Contagem (e, se o engine expuser slot-telemetry, hash) do prompt renderizado.
+        """Contagem (e, se o engine expuser exp24, hash) do prompt renderizado.
 
         `n` volta sempre que o engine responde a contagem, MESMO SEM prefix_hash: e o numero exato de tokens
-        do prompt e substitui a estimativa chars/chars_per_token na admissao ( — nenhum dos dois engines
+ do prompt e substitui a estimativa chars/chars_per_token na admissao (— nenhum dos dois engines
         de producao expoe prefix_hash, entao a estimativa era usada em 100% dos pedidos).
         `hash` None => sem dado de reuso de prefixo; so a contagem e utilizavel.
         """
@@ -199,9 +199,9 @@ class ServerSlotProbe:
             return out
         got = await asyncio.gather(*(self.slots(st) for st in cands), return_exceptions=True)
         live = [(st, s) for st, s in zip(cands, got) if isinstance(s, list) and self.caps.get(st.cfg.name)]
-        # A contagem exata de tokens NAO depende de slot-telemetry: sem backend "live" (nenhum expoe prefix_hash)
+        # A contagem exata de tokens NAO depende de exp24: sem backend "live" (nenhum expoe prefix_hash)
         # ainda tokenizamos um candidato, senao a admissao fica presa na estimativa chars/chars_per_token
-        # (nenhum dos dois engines de producao expoe prefix_hash).
+        # (: nenhum dos dois engines de producao expoe prefix_hash).
         tok = None
         for st in ([st for st, _ in live] or cands):   # um backend basta (mesmo modelo/tokenizador)
             tok = await self._tokenize(st, body)
