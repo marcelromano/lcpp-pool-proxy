@@ -1,4 +1,4 @@
-""" — verify O(1) no caminho quente do restore e demotion fora do flock global.
+"""t1782 — verify O(1) no caminho quente do restore e demotion fora do flock global.
 
 Duas mudancas, as duas atras de flag (default OFF):
 
@@ -107,7 +107,7 @@ def test_publish_records_immutable_stat_snapshot(root):
     assert sorted(snap) == sorted(FILES)
     for name, ident in snap.items():
         st = (store.path(store.hot, gid) / name).stat()
-        #: a identidade ganhou ctime_ns (4 campos). Snapshots antigos de 3
+        # t1784: a identidade ganhou ctime_ns (4 campos). Snapshots antigos de 3
         # campos continuam validos (stat_matches compara so o prefixo gravado).
         assert len(ident) == 4, 't1784: tamanho+inode+mtime+ctime'
         size, ino, mtime_ns, ctime_ns = ident
@@ -161,7 +161,7 @@ def test_stat_mismatch_detected_immediately_and_quarantines(root, caplog):
 def test_async_digest_detects_same_size_corruption(root, caplog):
     """Mesmo tamanho/inode/mtime, conteudo trocado: quem pega e a prova de conteudo.
 
-: com ``ctime`` na identidade o stat deixa de ser cego a uma reescrita (o
+    t1784: com ``ctime`` na identidade o stat deixa de ser cego a uma reescrita (o
     ``os.utime`` restaura o mtime, mas o ctime nao e escrevivel por user space). Para
     exercitar a via ASSINCRONA - a que continua valendo quando o snapshot foi forjado
     junto com a troca - o snapshot e reescrito com a identidade nova: o stat casa e o
@@ -315,7 +315,7 @@ def test_pin_of_non_demoted_trio_does_not_wait_for_demotion(root):
 
 
 def test_flag_off_pin_still_waits_for_the_demotion_copy(root):
-    """Contraprova: com a flag off o lock global continua igual ao medido na."""
+    """Contraprova: com a flag off o lock global continua igual ao medido na t1780."""
     store, entered, release = _slow_copy_store(root)
     slow = save(store, 'sess-slow.bin', fill=b's')
     save(store, 'sess-fast.bin', fill=b'f')

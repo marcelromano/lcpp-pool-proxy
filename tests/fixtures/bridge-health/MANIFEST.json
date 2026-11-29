@@ -1,0 +1,38 @@
+{
+  "arquivos": {
+    "rtx3090-nvidia.json": {
+      "backends": [
+        "rtx3090-27b",
+        "rtx3090-35b",
+        "rtx3090-inkling"
+      ],
+      "engines": [
+        "nvidia-ik",
+        "nvidia-ik-35b",
+        "nvidia-ik-inkling"
+      ],
+      "schema": 1,
+      "sha256": "725c6262062bea88356c4a05483d536f2786927ab94575d7a2f966eab8febd6d",
+      "source": "rtx3090-health-bridge"
+    },
+    "rx-amd.json": {
+      "backends": [
+        "amd-block-27b",
+        "amd-block-35b",
+        "rx-27b",
+        "rx-flashnext"
+      ],
+      "engines": [
+        "u-hip-35b",
+        "u-rx-27b",
+        "u-rx-flashnext"
+      ],
+      "schema": 1,
+      "sha256": "96c693eddab0c989b50a04d0b2d74c48a3094ce4097fef7d30655f57a92159a8",
+      "source": "rx-health-bridge"
+    }
+  },
+  "gerado_por": "tests/fixtures/bridge-health/gen_fixtures.py",
+  "origem": "GET /health do handler real de cada ponte, hardware falso (sysfs/proc/systemd/nvidia-smi/journal injetados)",
+  "ts": 1700000500.0
+}

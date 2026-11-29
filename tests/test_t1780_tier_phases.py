@@ -1,4 +1,4 @@
-""" — P5 (fases do save/restore), P1 (copia em voo + orcamento) e P3 (prefixo quente).
+"""t1780 — P5 (fases do save/restore), P1 (copia em voo + orcamento) e P3 (prefixo quente).
 
 CPU puro, sem GPU e sem engine: mede o *pool* (ledger D2/corretor de espaco) e o
 transporte do numero que a engine ja devolve no envelope terminal.

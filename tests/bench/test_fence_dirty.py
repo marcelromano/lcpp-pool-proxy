@@ -1,4 +1,4 @@
-"""Cenário 3 — fence de KV sujo e save (TESTES §4.5 `fence`;).
+"""Cenário 3 — fence de KV sujo e save (TESTES §4.5 `fence`; t1856).
 
 Um backend direto (3090) com slot sujo marcado numa epoch antiga. O que se prova,
 pelo caminho HTTP real do `App`:
@@ -7,7 +7,7 @@ pelo caminho HTTP real do `App`:
   (`_release_lost_dirty`), o pedido é atendido e a métrica
   `pool_dirty_fence_release_total{reason=engine_epoch_changed}` conta 1;
 * **com a mesma epoch** (engine viva): o fence NÃO cai, o pedido espera
- `dirty_wait_s` (relógio virtual) e leva 503 — a decisão continua valendo;
+  `dirty_wait_s` (relógio virtual) e leva 503 — a decisão t1628 continua valendo;
 * **kill switch** `dirty_wait_s: 0`: 503 imediato, sem espera.
 """
 import time
@@ -59,7 +59,7 @@ async def test_same_epoch_keeps_the_fence_and_times_out(tmp_path):
         elapsed = time.monotonic() - started
         assert status == 503
         assert "dirty" in body or "indispon" in body
-        assert st.slot_dirty and st.dirty_fenced          # dirty preservado ()
+        assert st.slot_dirty and st.dirty_fenced          # dirty preservado (t1628)
         # a espera do fence ainda usa relogio real (fatia F9 migra para o Clock)
         assert elapsed >= 0.15
     finally:

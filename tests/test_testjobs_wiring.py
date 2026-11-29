@@ -1,4 +1,4 @@
-"""Fiacao de producao do escalonador de testes (): config, sinais reais, allowlist de
+"""Fiacao de producao do escalonador de testes (t1762): config, sinais reais, allowlist de
 comando, orcamento (D3), auth/kill switch (D7), execucao como subprocesso, preempcao/`--resume`
 e a escada de fallback da producao.
 
@@ -57,7 +57,7 @@ def _cfg(tmp_path: Path, *, boards=None, enabled=True, token_env="TJ_TOKEN", pol
                    "queue_short_s": 0.2, "drain_s": 2, "kill_grace_s": 2,
                    "require_engine_stopped": True, **(policy or {})},
         "boards": boards or {
-            #: job de GPU e opt-in por placa (`allow_gpu_jobs`). Aqui se testa o caminho
+            # t1767: job de GPU e opt-in por placa (`allow_gpu_jobs`). Aqui se testa o caminho
             # LOCAL do protótipo (pool co-localizado); o caminho de produção vai pelo executor.
             "mi50": {"backends": ["mi50-router"], "holds": "file",
                      "holds_dir": str(tmp_path / "holds"), "max_daily_s": 3600,

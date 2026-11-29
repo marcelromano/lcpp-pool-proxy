@@ -1,4 +1,4 @@
-"""Unit and integration tests for:
+"""Unit and integration tests for t1690:
 - Verification that generations derived from private sessions (x-no-kv-persist)
   are marked private at creation in TierStore across all paths.
 - Mode switch skips saving private resident KV (discard and reprocess).
@@ -53,7 +53,7 @@ def test_tierstore_reserve_and_publish_marks_private_generations(tmp_path):
 def test_demote_one_and_locked_refuse_fail_closed_on_slot_key(tmp_path, monkeypatch):
     monkeypatch.setenv('POOL_PROXY_STATE_DIR', str(tmp_path / 'state'))
     privacy = KVPrivacy()
-    # Mark slot wildcard for mi50-router (mimicking scenario)
+    # Mark slot wildcard for mi50-router (mimicking t1689 scenario)
     privacy.mark('slot', 'mi50-router:*')
 
     hot, cold = tmp_path / 'hot', tmp_path / 'cold'

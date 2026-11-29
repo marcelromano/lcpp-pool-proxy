@@ -53,7 +53,7 @@ def test_bounded_sse_discards_oversized_line():
 
 
 def test_thinking_knobs_are_logged_without_content():
-    """: prova de propagacao. Os knobs de raciocinio chegam ao pool e aparecem no log;
+    """t1524: prova de propagacao. Os knobs de raciocinio chegam ao pool e aparecem no log;
     prompt/mensagem/conteudo NUNCA aparecem."""
     request = {}
     rl.begin(request)

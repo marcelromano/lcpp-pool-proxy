@@ -1,7 +1,7 @@
-""": unidade da saida do fence de KV sujo por epoch da engine (decisao (c)).
+"""t1856: unidade da saida do fence de KV sujo por epoch da engine (decisao (c)).
 
 A reproducao do 503 imediato (decisao (a)) vive em `test_t1856_repro.py`, que so' usa interfaces
-que ja existiam antes da.
+que ja existiam antes da t1856.
 """
 import logging
 
@@ -46,7 +46,7 @@ async def test_fence_released_when_engine_epoch_changed_and_old_snapshot_kept(di
 async def test_fence_stays_when_the_engine_is_alive_same_epoch(direto, caplog):
     p, eng = direto
     st, info = fenced(p, eng, epoch="fake-epoch")
-    assert await p.app._release_lost_dirty(st) is False     #: engine viva, dirty preservado
+    assert await p.app._release_lost_dirty(st) is False     # t1628: engine viva, dirty preservado
     assert st.dirty_fenced and st.operation_blocked
     assert st.slot_dirty.get(0) is info
     assert not any("KV residente perdido" in r.getMessage() for r in caplog.records)

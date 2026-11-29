@@ -1,7 +1,7 @@
-"""Cenário P-05/D-02 () — afinidade de slot na faixa LOW (batch/27b, batch/35b).
+"""Cenário P-05/D-02 (t1890) — afinidade de slot na faixa LOW (batch/27b, batch/35b).
 
-Reprodução do gargalo medido na: a escolha de slot por conversa existia duas vezes
-(`ContentionHandoff.slot_hint` e `App._low_session_slot`) e a correção da mexeu só na
+Reprodução do gargalo medido na t1843: a escolha de slot por conversa existia duas vezes
+(`ContentionHandoff.slot_hint` e `App._low_session_slot`) e a correção da t1843 mexeu só na
 primeira. No caminho low o probe (`/slots` exp24) era descartado quando o prefixo reaproveitável
 era menor que `low_session_min_tokens` (8192) — e, junto com ele, o `slot_sid` — então o LRU
 alternava os slots (`id_slot 0,1,0,1,0`) e cada turno refazia o prefill do contexto inteiro
@@ -16,7 +16,7 @@ prefixo que o caminho low descartava. O que se cobra, na engine falsa:
 * `cache_n` do turno = tokens do turno anterior (só o delta é prefiliado);
 * prefill total = tamanho do último prompt (nenhum token refeito), não ~2× isso.
 
-Antes da unificação () este teste falha: turnos alternam 0,1,0,1 e `cache_n` volta a 0.
+Antes da unificação (t1890) este teste falha: turnos alternam 0,1,0,1 e `cache_n` volta a 0.
 """
 from bench import PROFILE_3090_27B, make_rig
 
@@ -55,7 +55,7 @@ async def test_conversa_low_fica_no_mesmo_slot_e_nao_repete_prefill(tmp_path):
         slots = [c["slot"] for c in chats]
         # uma conversa, um slot residente: o turno seguinte herda o slot do anterior
         assert set(slots) == {slots[0]}, slots
-        # só o delta do turno é prefiliado (o teste falha no código anterior à: cache_n=0)
+        # só o delta do turno é prefiliado (o teste falha no código anterior à t1890: cache_n=0)
         for i in range(1, TURNS):
             assert chats[i]["cache_n"] == chats[i - 1]["prompt_n"], chats
             assert chats[i]["prompt_n"] - chats[i]["cache_n"] == chats[i]["prompt_n"] - chats[i - 1]["prompt_n"]
@@ -70,7 +70,7 @@ async def test_conversa_low_fica_no_mesmo_slot_e_nao_repete_prefill(tmp_path):
 async def test_mesma_evidencia_mesma_decisao_nos_dois_caminhos(tmp_path):
     """O módulo único é a regra: probe com prefixo pequeno (>0) fixa o slot nos DOIS caminhos.
 
- Antes da `slot_hint` respondia o slot do probe e `_low_session_slot` o descartava
+    Antes da t1890 `slot_hint` respondia o slot do probe e `_low_session_slot` o descartava
     (`reuse >= 8192`) e caía no LRU — as duas cópias da mesma heurística discordavam.
     """
     from pool_proxy import slot_affinity

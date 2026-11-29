@@ -17,7 +17,7 @@ async def test_request_gates_and_denominator(gate, monkeypatch):
     p._started = gate != 'startup'
     monkeypatch.setenv('PP_TEST_KEY', 'secret')
     reads = []
-    class Request:
+    class Request(dict):
         path = ROUTE
         method = 'POST'
         headers = {}
@@ -54,7 +54,7 @@ async def test_request_gates_and_denominator(gate, monkeypatch):
 async def test_order_probe_no_body_io():
     p = App.__new__(App)
     p.metrics = Metrics()
-    class Request:
+    class Request(dict):
         path = ROUTE
         method = 'POST'
         async def read(self):
