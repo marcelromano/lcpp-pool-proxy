@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""prefill35-ctl — dono UNICO da troca 27B <-> 35B na RTX 3090 (rtx3090-host).
+"""prefill35-ctl — dono UNICO da troca 27B <-> 35B na RTX 3090 (LXC rtx3090-host).
 
 Motivo: o 35B nao coexiste com o 27B residente (22,3 GB + 18,5 GB > 24,5 GB). O handoff
 prefill-3090 -> decode-MI50 do 35B exige parar `nvidia-ik`, subir um engine 35B de prefill,
@@ -145,6 +145,27 @@ class Real:
         return time.monotonic()
 
 
+# ---- t2420 (F-078): atribuicao de 401 ------------------------------------
+# O journal do engine passou a dizer ip/metodo+path/sha256[:12] do token recebido; do lado
+# do ctl o que falta e dizer QUAL chave foi enviada e em que epoch. A chave NUNCA entra no
+# log: so o rotulo sha256[:12] e o comprimento.
+def _key_fingerprint(key):
+    if not key:
+        return "none"
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()[:12]
+
+
+def _log_field(value, limit=160):
+    """Bounded, sem caracteres de controle: um path/hostil nao forja linha de journal."""
+    out = []
+    for ch in str(value if value is not None else ""):
+        if len(out) >= limit:
+            out.append("...")
+            break
+        out.append(ch if " " <= ch <= "~" else "?")
+    return "".join(out)
+
+
 class Ledger:
     """Append-only, fsync por evento. Uma linha JSON por evento."""
 
@@ -214,6 +235,7 @@ class Control:
         self._lock_fd = None
         self._stop = threading.Event()
         self._recover_thread = None
+        self.engine_epoch = ""       # t2420: ultima epoch autenticada provada por /slot-operations
         self.tier_guard = self.cfg.get('kv_tiers_enabled', False)
         if self.tier_guard:
             db = self._guard_db()
@@ -316,13 +338,45 @@ class Control:
     def _auth(self, key):
         return {"Authorization": "Bearer " + key} if key else {}
 
+    def _note_401(self, backend, method, path, key, status, url):
+        """t2420 (F-078): 401 sai no journal e no ledger com a identidade da chave enviada."""
+        if status != 401:
+            return
+        line = ("401 atribuido: backend=%s path=%s key_sha256=%s key_len=%d engine_epoch=%s url=%s"
+                % (backend, _log_field(method + " " + path, 120), _key_fingerprint(key),
+                   len(key or ""), _log_field(self.engine_epoch or "desconhecida", 64),
+                   _log_field(url, 120)))
+        print(line, flush=True)
+        try:
+            self.ledger.append("unauthorized", backend=backend,
+                               path=_log_field(method + " " + path, 120),
+                               key_sha256=_key_fingerprint(key), key_len=len(key or ""),
+                               engine_epoch=self.engine_epoch or None)
+        except OSError:
+            pass
+
+    def _note_epoch(self, path, status, data):
+        """Guarda a epoch autenticada de `/slot-operations` para rotular o proximo 401."""
+        if (200 <= status < 300 and path.startswith("/slot-operations")
+                and isinstance(data, dict) and isinstance(data.get("engine_epoch"), str)
+                and data["engine_epoch"]):
+            self.engine_epoch = data["engine_epoch"]
+
     def prod(self, method, path, body=None, timeout=10.0):
-        return self.io.http(method, self.cfg["prod_url"] + path, body,
-                            self._auth(self.prod_key()), timeout)
+        key = self.prod_key()
+        status, data = self.io.http(method, self.cfg["prod_url"] + path, body,
+                                    self._auth(key), timeout)
+        self._note_401("prod-27b", method, path, key, status, self.cfg["prod_url"])
+        self._note_epoch(path, status, data)
+        return status, data
 
     def prefill(self, method, path, body=None, timeout=30.0):
-        return self.io.http(method, self.cfg["prefill_url"] + path, body,
-                            self._auth(self.cfg["prefill_key"]), timeout)
+        key = self.cfg["prefill_key"]
+        status, data = self.io.http(method, self.cfg["prefill_url"] + path, body,
+                                    self._auth(key), timeout)
+        self._note_401("prefill-35b", method, path, key, status, self.cfg["prefill_url"])
+        self._note_epoch(path, status, data)
+        return status, data
 
     def _active(self, unit):
         rc, out, _ = self.io.systemctl("is-active", unit)
@@ -355,7 +409,7 @@ class Control:
             raise SwapError("gpu_busy", "gpu-run: " + tickets[0]["id"])
         try:
             import fcntl
-        except ImportError:              # POSIX-only (producao no rtx3090-host); fora dele so o ticket serializa
+        except ImportError:              # POSIX-only (producao no LXC rtx3090-host); fora dele so o ticket serializa
             fcntl = None
         try:
             fd = os.open(self.cfg["gpu_lock"], os.O_RDWR | os.O_CREAT, 0o600)

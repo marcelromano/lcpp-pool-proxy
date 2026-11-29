@@ -1,0 +1,528 @@
+# R1-F2 — variante candidata de producao para o R1 (control-host) com scheduler global ativo (S-MIX).
+#
+# NAO e a config viva do control-host (essa continua `deploy/config-handoff-router.yaml`). Sem deploy nesta tarefa.
+#
+# Observacoes operacionais:
+#   * u-hip-35b (:8005, amd-block-35b) e u-rx-27b (:8002, rx-27b) sao mutuamente exclusivos na unidade `u-rx`.
+#   * M-sep fica fora do escopo do scheduler (`UnitRouter.step` desligado sob scheduler).
+#   * Ponte control-host -> rx-host: como o control-host nao monta o sysfs local do rx-host (/sys/bus/pci/devices/0000:85:00.0),
+#     antes do deploy habilitar endpoint HTTP de saude/termica exposto pelo rx-host (sem tocar o host the lab host)
+#     ou disponibilizar o caminho em read-only para o coletor do pool-proxy.
+host: 0.0.0.0
+port: 8100
+models:
+- local/pool
+- qwen3.8-27b
+- qwen3.6-35b
+# t2191/FN7: modelo do setup S-FN (Flash-Next Avalon MTP na RX solo, :8003).
+- qwen3.8-flashnext
+settings:
+  client_key_env: POOL_CLIENT_KEY
+  health_interval_s: 10
+  probe_enabled: true
+  queue_timeout_s: 120
+  contention_handoff: true
+  affinity_max_wait_s: 30
+  low_max_inflight: 2
+  low_session: true
+  low_session_min_tokens: 8192
+  low_session_save_from:
+  - rtx3090-27b
+  - rx-27b
+  - amd-block-27b
+  - amd-block-35b
+  - rtx3090-35b
+  handoff_enabled: false
+  handoff_min_tokens: 8192
+  handoff_timeout_s: 240
+  handoff_transport: shared
+  handoff_source_dir: /kvslots/handoff
+  handoff_target_dir: /kvslots/handoff
+  units:
+    enabled: true
+    # t2169: o S-MIX e o setup PADRAO (vencedor do bench agentico da t2168 e ativado a mao
+    # pelo coordenador em 22/11). Com ele declarado, o modo sobrevive a restart do pool e o
+    # `idle_return` volta para S-MIX em vez de derrubar a 35B; `pinned` deixa de ser necessario.
+    # O S-AG continua sendo o modo para carga so-27B (POST /pool/setup).
+    default_mode: S-MIX
+    units:
+      u-3090:
+        arch: cuda
+        vram_gib: 23.5
+        host: rtx3090
+      u-rx:
+        arch: hip
+        vram_gib: 19.2
+        host: rx
+        thermal_gate: true
+        thermal_power_cap_w: 238.0
+        thermal_sclk_mhz: 2075
+      u-mi50:
+        arch: hip
+        vram_gib: 15.4
+        host: mi50
+        shared: false
+    products:
+      "27b":
+        ctx_min: 131072
+        prefer: [u-3090, u-rx, u-mi50]
+        models: [local/pool, qwen3.8-27b]
+      "35b":
+        # t2240: `ctx_min`/`ctx` do pool sao **POR SLOT** (o `board_accepts` compara
+        # prompt+max_tokens com este numero e o `endpoint_facts` o usa como `ctx_slot`).
+        # 262144 = o novo ctx/slot do par AMD (u-hip-35b, -c 524288 -np 2, KV nao
+        # unificado). O piso de ctx TOTAL do parque (>=380000) continua no wrapper
+        # `/usr/local/lib/u-hip/exec-35b.sh` (U_HIP_CTX_MIN), nao aqui.
+        # t2269: 3090 e AMD agora tem 262144/slot (F6 t2265 na rtx3090-host: ctx 524288/np2),
+        # entao o piso compartilhado do produto sobe para 262144 (era 190208 pela 3090).
+        ctx_min: 262144
+        prefer: [u-rx, u-3090, u-mi50]
+        models: [qwen3.6-35b]
+      # t2191/FN7: produto do setup S-FN. A RX e a UNICA placa que serve o Flash-Next
+      # (33 shards + MTP no NVMe, ~36 GiB de arena anonima nao cabem em 24 GiB de VRAM);
+      # ctx_min 32768 e o piso medido do Avalon (t2181/t2191) — nunca abaixo disso.
+      flashnext:
+        ctx_min: 32768
+        prefer: [u-rx]
+        models: [qwen3.8-flashnext]
+    # t2160: atuador de engines da troca de setup. O `engine-ctl` de cada LXC de GPU
+    # e alcancado por SSH forced-command (o mesmo transporte de `scripts/lib/coord-exec.sh`),
+    # com allowlist de unit por LXC. So `start`/`stop`; nenhum shell no caminho.
+    # Kill switch: `enabled: false` volta ao comportamento pre-t2160 (so fence; o operador
+    # move os processos).
+    actuator:
+      enabled: true
+      start_timeout_s: 300
+      stop_timeout_s: 150
+      action_timeout_s: 90
+      # O pool roda como usuario `pool-proxy` (User= da unit), sem HOME e sem o
+      # /root/.ssh/config: a chave e o known_hosts sao caminhos ABSOLUTOS e proprios
+      # (`/etc/pool-proxy/actuator_key`, 0600 pool-proxy; autorizada como
+      # `restrict,command="/usr/local/sbin/engine-ctl"` nos dois LXCs de GPU).
+      command: ["ssh", "-i", "/etc/pool-proxy/actuator_key", "-o", "IdentitiesOnly=yes",
+                "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
+                "-o", "UserKnownHostsFile=/etc/pool-proxy/known_hosts",
+                "-o", "StrictHostKeyChecking=yes", "{host}", "unit", "{action}", "{unit}"]
+      engines:
+        rtx3090-27b: {host: root@rtx3090-host, unit: nvidia-ik}
+        rtx3090-35b: {host: root@rtx3090-host, unit: nvidia-ik-35b}
+        rx-27b: {host: root@rx-host, unit: u-rx-27b}
+        amd-block-35b: {host: root@rx-host, unit: u-hip-35b}
+        # t2191/FN7: engine do S-FN (a allowlist do engine-ctl do rx-host tem de casar).
+        rx-flashnext: {host: root@rx-host, unit: u-rx-flashnext}
+    # t2198/P1: troca automatica de setup por demanda — opt-in, sem deploy por este arquivo.
+    # Um pedido de `qwen3.8-flashnext` (produto `flashnext`, so do S-FN) em S-MIX nao leva
+    # 503: entra na fila global com prazo `wait_s`, o scheduler troca S-MIX -> S-FN pelo
+    # mesmo caminho do `POST /pool/setup` (drain -> migra/estaciona KV -> para a engine
+    # antiga -> sobe a nova -> readmite) e, depois de `idle_s` sem uso do Flash-Next, volta
+    # para `back_setup` — onde o KV das sessoes de 35B volta do cofre no restore.
+    # `defer_max_s` e o teto da espera por turno em voo no 35B antes de trocar de qualquer
+    # forma; `min_dwell_s` impede flap; `pin` manual (`POST /pool/setup`) continua mandando.
+    on_demand:
+      enabled: true
+      product: flashnext
+      setup: S-FN
+      back_setup: S-MIX
+      wait_s: 900          # > troca medida (~300 s, t2191 §4) e < request_timeout do LiteLLM (1200 s)
+      dwell_s: 0           # demanda ja pede a troca no ciclo seguinte
+      defer_max_s: 120     # nao corta prefill de 35B em voo por mais que isto
+      min_dwell_s: 60      # tempo minimo no S-FN antes de voltar
+      idle_s: 600          # volta ao S-MIX apos 10 min sem uso do Flash-Next
+    modes:
+      # M-sep: fora do escopo do scheduler (mantido apenas para declarar exclusao mutua de u-rx com :8002).
+      M-sep:
+        description: "Fallback fora do escopo do scheduler: 27B na RX solo (:8002), 3090 e par MI50"
+        placements:
+        - {product: "27b", backend: rtx3090-27b, units: [u-3090], model: mi50-27b, ctx: 131072}
+        - {product: "27b", backend: rx-27b, units: [u-rx], model: qwen3.8-27b-rx7900xt, ctx: 131072}
+      S-AG:
+        # R1 (t2154): duas replicas de 27B — a 3090 (producao, mainline) e a RX SOLO (:8002,
+        # `u-rx-27b` no fork multi-arch g4a + Swift 1.5). E o par cuja migracao v4 foi provada
+        # em GPU na t2152 (identidade de tokens nas duas direcoes). O 27B M-HIP (`amd-block-27b`, :8005)
+        # NAO entra: a unit `u-hip-27b` nao existe no rx-host e a MI50 fica reservada ao `u-hip-35b`.
+        description: "27B Swift na 3090 + 27B Swift na RX solo (:8002)"
+        block: true
+        placements:
+        - {product: "27b", backend: rtx3090-27b, units: [u-3090], model: mi50-27b, ctx: 131072}
+        - {product: "27b", backend: rx-27b, units: [u-rx], model: qwen3.8-27b-rx7900xt, ctx: 131072}
+      S-MIX:
+        description: "27B na 3090 + 35B M-HIP RX+MI50 (u-hip-35b :8005)"
+        block: true
+        placements:
+        - {product: "27b", backend: rtx3090-27b, units: [u-3090], model: mi50-27b, ctx: 131072}
+        # t2240: ctx POR SLOT do par AMD (era 380000 = ctx total; o slot real era 190208 e
+        # agora e 262144 com -c 524288). O pool admitia prompt de ate 380k num slot de 190k.
+        - {product: "35b", backend: amd-block-35b, units: [u-rx, u-mi50], model: qwen3.6-35b-mhip, ctx: 262144}
+      S-FN:
+        # t2191/FN7: o setup do Flash-Next. 27B na 3090 (como no S-MIX) e o Flash-Next
+        # (Avalon MTP, :8003, ctx 32768, `--cache-ram 0`, arena por margem) na RX SOLO;
+        # a MI50 fica ociosa (`u-hip-35b` para pelo `Conflicts=` da `u-rx-flashnext`).
+        # Nao ha migracao quente para dentro/fora deste modo: nenhum outro backend tem o
+        # MESMO GGUF/contrato (o `products.flashnext` e de uma placa so), entao sessao de
+        # 35B e drenada/salva e volta a frio na volta ao S-MIX — custo declarado no README.
+        description: "27B na 3090 + Flash-Next (Avalon MTP) na RX solo (:8003); MI50 ociosa"
+        block: true
+        placements:
+        - {product: "27b", backend: rtx3090-27b, units: [u-3090], model: mi50-27b, ctx: 131072}
+        # t2216: ctx POR SLOT da engine = 49 152 (`U_FN_CTX=98304` / `--parallel 2`; KV nao
+        # unificado). O np 2 do backend e a admissao (max_concurrency) — np 4/c196608 morreu
+        # por OOM em producao (t2213 §4.4).
+        - {product: flashnext, backend: rx-flashnext, units: [u-rx], model: qwen3.8-flashnext, ctx: 49152}
+      S-35N:
+        # t2160: 35B IQ3_S 3.06 sem offload na 3090 (gate t2158 confirmado na t2159) e o
+        # 27B Swift na RX solo (:8002). Uma placa, um produto: o 27B da 3090 migra quente
+        # para a RX na entrada; na volta, o 27B da RX migra quente para a 3090.
+        # t2172: o par AMD passou a servir o MESMO IQ3_S 3.06 (drop-in `iq3s.conf` na
+        # `u-hip-35b`), entao a sessao de 35B do S-MIX **migra** para o rtx3090-35b na entrada
+        # (parked_v4 -> warm_v4) e volta quente na saida — o `gguf_sha256_mismatch` que a t2163
+        # mediu caiu. Os dois backends 35B tem, por isso, o MESMO `handoff_model_path` e o
+        # mesmo `handoff_gguf_path` abaixo.
+        description: "35B IQ3_S na 3090 (sem offload) + 27B Swift na RX solo (:8002)"
+        block: true
+        placements:
+        - {product: "35b", backend: rtx3090-35b, units: [u-3090], model: qwen3.6-35b-iq3s, ctx: 262144}
+        - {product: "27b", backend: rx-27b, units: [u-rx], model: qwen3.8-27b-rx7900xt, ctx: 131072}
+    policy:
+      demand_window_s: 300
+      switch_min_dwell_s: 10
+      switch_min_requests: 1
+      min_mode_s: 300
+      busy_threshold_requests: 4
+      drain_timeout_s: 180
+      switch_timeout_s: 180
+      fail_backoff_s: 120
+      eval_interval_s: 5
+    admission:
+      enabled: false
+      mem_floor_mib: 6144
+      cpu_load_max: 0.85
+      sample_ttl_s: 1.0
+      fail_open: false
+      offload_backends: []
+    handoff:
+      enabled: true
+      min_tokens: 8192
+      family: mainline-v1.0.0+fork
+      kv_layout: upstream-v1.0.0-rotation
+      state_version: 4
+      cache_type_k: q8_0
+      cache_type_v: q4_0
+      timeout_s: 180
+      # t2165: o 35B tem contrato v4 **proprio** (K/V q8_0/q8_0 — igual ao preset do
+      # `u-hip-35b` e ao `handoff_preset` do `amd-block-35b`). Declarado aqui para o
+      # `contract_for("35b")` nao depender do default implicito do codigo: a migracao
+      # save/restore do par AMD (drain -> cofre -> volta) passa por este contrato.
+      per_product:
+        "35b":
+          family: mainline-v1.0.0+fork
+          kv_layout: upstream-v1.0.0-rotation
+          state_version: 4
+          cache_type_k: q8_0
+          cache_type_v: q8_0
+          allow_cold_fallback: true
+    scheduler:
+      enabled: true
+      # ---------------------------------------------------------------- t2275 ---
+      # Fila nativa do gpu-run por UNIDADE fisica -> placa executora de
+      # `settings.testjobs.boards` (o executor le /v1/queue do /run/gpu-queue do CT).
+      # Sem fonte = unidade DESCONHECIDA = cercada: por isso a validacao exige fonte
+      # para TODA unidade usada em placements (u-mi50 incluida, mesmo sem placement
+      # proprio no S-MIX, porque o par amd-block-35b a ocupa).
+      gpu_queue_sources:
+        u-3090: rtx3090          # rtx3090-host rtx3090-host:8110 (gpu-executor ativo)
+        u-rx: rx                 # rx-host rx-host:8110 (executor PRECISA ser instalado)
+        u-mi50: mi50             # mi50-host mi50-host:8110 (gpu-executor ativo)
+      # Hipotese de volta ao setup declarado: 30 s continuos sem ticket/erro. Nova
+      # janela zera a histerese; falha de troca usa `policy.fail_backoff_s`.
+      gpu_window_restore_s: 30
+      # Fila ilegivel: Retry-After honesto (nao infinito) e placa cercada.
+      gpu_window_unknown_retry_s: 60
+      # t2275: coalescencia das leituras nao forcadas (worker 250 ms + cada request).
+      # As portas que podem subir/descer engine (switch_setup, /pool/gpu-window) e o
+      # ACK da barreira leem sempre com force.
+      gpu_window_poll_s: 0.5
+      # Regra por produto (t2275; prioridades revistas pela DECISAO DO DONO de 26/11, t2293):
+      # 35B tem prioridade ESTRITAMENTE maior que o 27B (200 > 100). Com `allow_displace:
+      # true` no 35B, durante uma janela gpu-run na RX o 35B DESLOCA o 27B da 3090
+      # (S-MIX -> S-35N: `rtx3090-27b` sai, `rtx3090-35b` entra) e o 27B fica INDISPONIVEL
+      # ate' a janela terminar, respondendo 503 + Retry-After; ao fim (histerese de
+      # `gpu_window_restore_s`) o pool volta sozinho ao S-MIX.
+      # O deslocamento so' e' autorizado quando a perda e' CAUSADA pela janela: todo
+      # placement do produto perdido no setup candidato tem de estar recusado por
+      # `gpu_window` com ticket OBSERVADO (fila ilegivel/falha de engine/ctx/np NAO
+      # autorizam sacrificar produto). Janela na MI50 (RX livre): 35B -> 3090 e o 27B
+      # passa para a RX no mesmo setup, sem perda.
+      # `allow_displace: false` no 27B mantem o caminho inverso proibido: o 27B nunca
+      # desloca o 35B.
+      # np_floor (t2275): `declared` (PADRAO no codigo) exige slots >= os do setup
+      # declarado. O par AMD do 35B declara `-c 786432 -np 3` (3 slots de 262144) e a
+      # 3090 declara `-c 524288 -np 2`; com `declared` o 35B NUNCA caberia na 3090 e
+      # durante qualquer janela receberia 503 (o journal mostra
+      # "produto 35b sem placement alternativo (np)"). `configured` autoriza
+      # explicitamente o piso `min_np` da regra DESTE produto: aceita-se 2 slots na
+      # 3090 durante a janela (ctx/slot 262144 intacto, que e o contrato por request).
+      # Decisao consciente e reversivel: voltar a `declared` restaura o invariante
+      # "nunca menos np que o declarado" ao custo de o 35B so ter 503 em janela.
+      gpu_window_products:
+        "35b": {enabled: true, priority: 200, allow_displace: true, min_ctx: 262144,
+                min_np: 2, np_floor: configured}
+        "27b": {enabled: true, priority: 100, allow_displace: false, min_ctx: 131072, min_np: 2}
+      # t2169: 240 s = acima do MAIOR TTFT que terminou com 200 no bench da t2168 no setup
+      # padrao (S-MIX, N=8: p95 166,9 s / max 205,8 s). Com 120 s dois turnos legitimos do
+      # S-MIX morriam em `timeout na fila`. Nao mexe no 503 imediato de produto fora do
+      # setup (caminho anterior a fila, `Retry-After: 30`) nem na faixa low (`batch_timeout_s`),
+      # e fica bem abaixo do `request_timeout: 1200` do LiteLLM.
+      interactive_timeout_s: 240
+      # t2156/R1c: a prova "engine em GPU" voltou a ser exigida nas DUAS placas. A RX ja
+      # era fail-closed pela ponte :8010 (R1a/t2151); a 3090 agora tem ponte propria no
+      # rtx3090-host (`containers/nvidia/health-bridge/`, `nvidia-health-bridge.service`, :8011)
+      # com `nvidia-smi` + VRAM por processo + journal da `nvidia-ik`, o que fecha a
+      # PENDENCIA-2 da t2151 e revoga o D2=A da t2154.
+      require_engine_on_gpu: true
+      rx_thermal_gate: true
+      rx_thermal_power_cap_w: 238.0
+      rx_thermal_sclk_mhz: 2075
+      # t2160: o indice do topo de `pp_dpm_sclk` neste driver/host e **1** (t2143 mediu
+      # 2 169–2 174 MHz no nivel 1 = nominal 2 075). Aceitar so "2" fazia a RX cair para
+      # ABSENT em todo pico de clock (visto no journal como `thermal_sclk_level:1!=2`) e o
+      # scheduler migrava a sessao por `board_down` a frio. Nao afrouxa o gate: cap 238 W,
+      # `perf_level manual`, repouso "S" e MHz equivalente seguem exigidos.
+      rx_thermal_sclk_levels: ["1", "2"]
+      rx_thermal_units: [u-rx]
+      rx_sysfs_root: /sys/bus/pci/devices/0000:85:00.0
+      rx_expected_uuid: GPU-2d4056c3af2f7817
+      # R1a/R1c: uma ponte HTTP read-only por maquina de GPU, cada uma com o UUID da placa
+      # dela. O control-host le o sysfs da RX (edge/junction/mem, cap/media, perf level,
+      # pp_dpm_sclk, UUID) e o estado/VRAM das engines :8002/:8005 pela ponte do rx-host
+      # (:8010), e a telemetria da 3090 (nvidia-smi: temp, power, VRAM, link PCIe) +
+      # estado/VRAM da `nvidia-ik` :8001 pela ponte do rtx3090-host (:8011).
+      # `rx_sysfs_root` acima so vale quando o pool roda na propria maquina da RX.
+      # (A forma antiga `health_bridge_url`+`health_bridge_engines` continua valendo para
+      # uma unica ponte, mas as duas formas juntas sao recusadas na validacao.)
+      health_bridges:
+      - url: http://rx-host:8010/health
+        engines: {rx-27b: u-rx-27b, amd-block-27b: u-hip-35b, amd-block-35b: u-hip-35b,
+                  rx-flashnext: u-rx-flashnext}
+        timeout_s: 2.0
+        max_age_s: 10.0
+        expected_uuid: GPU-2d4056c3af2f7817
+      - url: http://rtx3090-host:8011/health
+        engines: {rtx3090-27b: nvidia-ik, rtx3090-35b: nvidia-ik-35b}
+        timeout_s: 2.0
+        max_age_s: 10.0
+        expected_uuid: GPU-63063a5a-39b7-6276-8837-53730aefc19d
+      gpu_log_paths:
+        rtx3090-27b: /var/log/llama/rtx3090-27b.log
+        rtx3090-35b: /var/log/llama/rtx3090-35b.log
+        rx-27b: /var/log/llama/u-rx-27b.log
+        rx-flashnext: /var/log/llama/u-rx-flashnext.log
+        amd-block-27b: /var/log/llama/u-hip-27b.log
+        amd-block-35b: /var/log/llama/u-hip-35b.log
+      # t2155/R1d: cofre de snapshots v4. Cada sessao guarda um arquivo `unit-*.bin` (~1,2 GB)
+      # no tmpfs de 32 GB compartilhado com o handoff legado; sem teto/TTL o tmpfs enchia.
+      # Teto 20 GiB (folga de 2 GiB exigida pelo handoff em `/kvslots`, ver pool-proxy-fluxos),
+      # TTL de 6 h desde o ultimo acesso (turno, checkpoint ou restore) e despejo LRU sob
+      # pressao; sessao em migracao ativa nunca e despejada. Kill switch: ttl_s/max_bytes = 0.
+      vault:
+        max_bytes: 21474836480   # 20 GiB
+        ttl_s: 21600             # 6 h
+        sweep_s: 30
+    mode_min_s: 300
+    mode_dwell_s: 30
+    mode_switch_timeout_s: 180
+    drain_timeout_s: 180
+    mode_fail_backoff_s: 120
+    eval_interval_s: 5
+  # -------------------------------------------------------------------- t2275 ---
+  # Leitura da fila nativa do gpu-run. `enabled: false` = NAO admite nem executa
+  # job nenhum (o `/pool/testjobs` continua recusando); o que fica ligado e' so a
+  # observacao read-only: `GET /v1/queue` de cada executor e o ACK autenticado de
+  # `POST /pool/gpu-window` (a barreira do gpu-run). Promover para `true` e' outra
+  # decisao (orcamento de bancada), fora desta entrega.
+  testjobs:
+    enabled: false
+    disable_file: /var/lib/pool-proxy/testjobs.disable
+    header: x-pool-test-token
+    # O pool roda com DynamicUser: a chave vem de LoadCredential=testjob (arquivo
+    # /etc/pool-proxy.testjob.key, 0600 root) — ja configurado na unit atual.
+    token_credential: testjob
+    job_root: /var/lib/pool-proxy/testjobs
+    boards:
+      # holds/holds_dir identicos nas tres placas: o Scheduler usa UM ledger.
+      rx:
+        backends: [rx-27b, rx-flashnext]
+        holds: file
+        holds_dir: /var/lib/pool-proxy/testjobs/holds
+        allow_gpu_jobs: false          # observacao apenas; nada e' submetido
+        executor_url: http://rx-host:8110
+        executor_job_root: /var/lib/gpu-executor/jobs
+        executor_timeout_s: 10
+        executor_probe_s: 3
+      rtx3090:
+        backends: [rtx3090-27b, rtx3090-35b]
+        holds: file
+        holds_dir: /var/lib/pool-proxy/testjobs/holds
+        allow_gpu_jobs: false
+        executor_url: http://rtx3090-host:8110
+        executor_job_root: /var/lib/gpu-executor/jobs
+        executor_timeout_s: 10
+        executor_probe_s: 3
+      mi50:
+        backends: [amd-block-35b]
+        holds: file
+        holds_dir: /var/lib/pool-proxy/testjobs/holds
+        allow_gpu_jobs: false
+        executor_url: http://mi50-host:8110
+        executor_job_root: /var/lib/gpu-executor/jobs
+        executor_timeout_s: 10
+        executor_probe_s: 3
+
+backends:
+- name: rx-flashnext
+  # t2191/FN7: Flash-Next Avalon MTP na RX solo (`u-rx-flashnext`, :8003). Numeros de
+  # `prefill_tps`/`decode_tps` = medidos na t2191 §1/§3 (chunked `-ub 4096`) e na t2195 §1/§4
+  # (com `--cache-ram 6144` e np 2 o decode concorrente fica em 5-21 t/s; single-stream
+  # 20-45 t/s). O Avalon NAO tem par de contrato v4 no parque (GGUF/arquitetura proprios),
+  # entao nao declara handoff.
+  #
+  # t2195/FN8 + t2196/FN8b: `ctx_max` = ctx POR SLOT da engine (49 152; KV nao unificado) e
+  # `np` = concorrencia da ponta = a **max_concurrency** do backend no scheduler (o
+  # `BackendState.sem` e um `Semaphore(np)`: o pool nunca admite mais que isto). O piso
+  # contratual do projeto (32768) virou teto de 1 sessao de chat: o prefixo de 32k do bench
+  # agentico tokeniza para ~46,3k tokens e em 32k o servidor responde 400.
+  # t2216: np 2 (era 4) — o np4/c196608 da t2196 morreu por OOM do cgroup do rx-host com 2
+  # sessoes pelo pool (t2213 §4.4). Com np 2 e `U_FN_CTX=98304` o ctx/KV POR SLOT nao muda
+  # (49 152) e o KV total cai de 4 735 para ~2 397 MiB; `--cache-ram` 4096 e margem de arena
+  # 22 528 MiB fecham o orcamento de RAM (ver containers/amd/rx-flashnext/flashnext.env).
+  url: http://rx-host:8003
+  key_env: POOL_KEY_RX
+  vision: false
+  ctx_max: 49152
+  np: 2
+  prefill_tps: 220
+  decode_tps: 15
+  models: [qwen3.8-flashnext]
+  model_aliases:
+    qwen3.8-flashnext: qwen3.8-flashnext
+  engine_id: rx-flashnext
+  engine_owner: proxy
+  slotops_ledger_dir: /var/lib/pool-proxy/slot-operations
+  # t2196/FN8b: backend sem slot-ops/cofre => o engine escolhe o slot quando o proxy nao tem
+  # prova de prefixo (hit 66,5 % no direto contra 46,5 % fixando o slot) e a espera pelo permit
+  # usa o prazo da fila global em vez de 120 s proprios. S-MIX/handoff seguem no default.
+  # t2216: `slot_pick: proxy` neste backend. O modo `engine` (t2196) deixa o 1o turno sem
+  # `id_slot` e o engine escolhe por LRU; como o proxy nao aprende o slot real, no 2o turno
+  # ele FIXA o slot do seu proprio mapa e erra (medido na t2216: 1 turno quente com
+  # `cache_n=0`, s1 de 23k caindo no slot do estado de 11k). Com `proxy` o slot e' fixado
+  # desde o 1o turno: 2 sessoes em 2 slots, cada uma no seu — o reuso fica estavel.
+  # `0`/`1` slots sao poucos para LCP ganhar do mapa; o modo `engine` continua disponivel
+  # no codigo (`slot_payload`) e e' o default dos backends sem slot-ops.
+  slot_pick: proxy
+  permit_wait: deadline
+- name: rtx3090-27b
+  url: http://rtx3090-host:8001
+  key_env: POOL_KEY_RTX3090
+  vision: true
+  ctx_max: 131072
+  kv_unified_ctx: 131072
+  np: 2
+  prefill_tps: 630
+  decode_tps: 65
+  models: [local/pool, qwen3.8-27b]
+  model_aliases:
+    local/pool: mi50-27b
+    qwen3.8-27b: mi50-27b
+  engine_id: rtx3090-27b
+  engine_owner: proxy
+  handoff_model_path: /models/swift15-27b-gsqrco-iq3s-mtp/Swift-1.5-Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf
+  handoff_gguf_path: /models/swift15-27b-gsqrco-iq3s-mtp/Swift-1.5-Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf
+  handoff_preset: {cache-type-k: q8_0, cache-type-v: q4_0, kv-unified: 'true'}
+  slotops_ledger_dir: /var/lib/pool-proxy/slot-operations
+- name: rtx3090-35b
+  # t2160/S-35N: o MESMO processo :8001 do rtx3090-host, com a unit `nvidia-ik-35b`
+  # (Qwen3.6-35B-A3B IQ3_S 3.06, sem offload — gate t2158 confirmado na t2159). As duas
+  # units se excluem (`Conflicts=`), entao o atuador nunca as tem de pe ao mesmo tempo.
+  url: http://rtx3090-host:8001
+  key_env: POOL_KEY_RTX3090
+  vision: true
+  ctx_max: 262144  # t2269: ctx por slot, total efetivo 524288 / np 2
+  np: 2
+  prefill_tps: 3340
+  decode_tps: 235
+  models: [qwen3.6-35b]
+  model_aliases:
+    qwen3.6-35b: qwen3.6-35b-iq3s
+  engine_id: rtx3090-35b
+  engine_owner: proxy
+  handoff_model_path: /models/qwen3.6-35b-a3b-iq3s/Qwen3.6-35B-A3B-IQ3_S-3.06bpw.gguf
+  handoff_gguf_path: /models/qwen3.6-35b-a3b-iq3s/Qwen3.6-35B-A3B-IQ3_S-3.06bpw.gguf
+  handoff_preset: {cache-type-k: q8_0, cache-type-v: q8_0, kv-unified: 'false'}
+  slotops_ledger_dir: /var/lib/pool-proxy/slot-operations
+- name: rx-27b
+  url: http://rx-host:8002
+  key_env: POOL_KEY_RX
+  vision: true
+  ctx_max: 131072
+  kv_unified_ctx: 131072
+  np: 2
+  prefill_tps: 700
+  decode_tps: 56
+  models: [local/pool, qwen3.8-27b]
+  model_aliases:
+    local/pool: qwen3.8-27b-rx7900xt
+    qwen3.8-27b: qwen3.8-27b-rx7900xt
+  engine_id: rx-27b
+  engine_owner: proxy
+  # R1 (t2154): a RX roda o MESMO GGUF da 3090 (Swift 1.5). O contrato v4 exige sha256 E
+  # caminho iguais nas duas pontas; com Qwen3.8 aqui o scheduler caia em `gguf_sha256_mismatch`.
+  handoff_model_path: /models/swift15-27b-gsqrco-iq3s-mtp/Swift-1.5-Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf
+  handoff_gguf_path: /models/swift15-27b-gsqrco-iq3s-mtp/Swift-1.5-Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf
+  handoff_preset: {cache-type-k: q8_0, cache-type-v: q4_0, kv-unified: 'true'}
+  slotops_ledger_dir: /var/lib/pool-proxy/slot-operations
+- name: amd-block-27b
+  url: http://rx-host:8005
+  key_env: POOL_KEY_AMD_BLOCK
+  vision: true
+  ctx_max: 131072
+  kv_unified_ctx: 131072
+  np: 2
+  prefill_tps: 700
+  decode_tps: 56
+  models: [local/pool, qwen3.8-27b]
+  model_aliases:
+    local/pool: qwen3.8-27b-mhip
+    qwen3.8-27b: qwen3.8-27b-mhip
+  engine_id: amd-block-27b
+  engine_owner: proxy
+  handoff_model_path: /models/qwen3.8-27b-gsqrco-iq3s-mtp/Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf
+  handoff_gguf_path: /models/qwen3.8-27b-gsqrco-iq3s-mtp/Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf
+  handoff_preset: {cache-type-k: q8_0, cache-type-v: q4_0, kv-unified: 'true'}
+  slotops_ledger_dir: /var/lib/pool-proxy/slot-operations
+- name: amd-block-35b
+  # t2165: ponta AMD do 35B no contrato de estado v4 (depois do drop-in de
+  # slot-operations na `u-hip-35b`: `/kvslots/handoff` + owner `proxy` + engine-id
+  # `amd-block-35b`). O `engine_id` abaixo tem de ser o MESMO
+  # `--slot-operation-engine-id` da engine, e o `handoff_preset` abaixo (q8_0/q8_0,
+  # `kv-unified: false`) e o contrato que o pool cobra dos dois lados.
+  url: http://rx-host:8005
+  key_env: POOL_KEY_AMD_BLOCK
+  vision: true
+  # t2240: `ctx_max` e o ctx POR SLOT (o mesmo numero do placement acima): com
+  # `-c 786432 -np 3` nao unificado o slot e 262144. Antes era 380000 (ctx total) e o
+  # pool admitia prompt+max_tokens de ate 380k num slot de 190208 (HTTP 400 na engine).
+  ctx_max: 262144
+  np: 3
+  prefill_tps: 1270
+  decode_tps: 108
+  models: [qwen3.6-35b]
+  model_aliases:
+    qwen3.6-35b: qwen3.6-35b-mhip
+  engine_id: amd-block-35b
+  engine_owner: proxy
+  # t2172: quant unico das duas pontas do 35B (migracao v4 S-MIX <-> S-35N). Tem de ser
+  # BYTE A BYTE o mesmo `handoff_model_path`/`handoff_gguf_path` do `rtx3090-35b`: o
+  # `check_v4_compatibility` recusa `gguf_sha256_mismatch` E `model_path_mismatch`.
+  handoff_model_path: /models/qwen3.6-35b-a3b-iq3s/Qwen3.6-35B-A3B-IQ3_S-3.06bpw.gguf
+  handoff_gguf_path: /models/qwen3.6-35b-a3b-iq3s/Qwen3.6-35B-A3B-IQ3_S-3.06bpw.gguf
+  handoff_preset: {cache-type-k: q8_0, cache-type-v: q8_0, kv-unified: 'false'}
+  slotops_ledger_dir: /var/lib/pool-proxy/slot-operations

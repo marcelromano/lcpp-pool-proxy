@@ -1,6 +1,6 @@
 # PP-AUTH-V3 — candidato offline, sem deploy
 
-Não houve acesso a Proxmox/CT nem leitura de segredos reais. Cópias de/out e mon; monitor não alterado. Não iniciar nova rodada de review: evidência local é o harness existente adaptado, mais testes negativos.
+Não houve acesso a the lab host/CT nem leitura de segredos reais. Cópias de t312/out e mon; monitor não alterado. Não iniciar nova rodada de review: evidência local é o harness existente adaptado, mais testes negativos.
 
 ## Contrato de configuração e segurança
 
@@ -19,18 +19,18 @@ Config <=16384 bytes, corpo <=262144 bytes, linha <=4096 bytes. Curl max-filesiz
 ## Gates locais
 
 ```sh
-TMPDIR=/tmp python /tmp/out/test_fix.py
-TMPDIR=/tmp python /tmp/out/test_auth.py
-TMPDIR=/tmp python /tmp/mon/test_monitor.py
-bash /tmp/review.sh
-/tmp/venv/Scripts/shellcheck.exe -s sh /tmp/out/pp-metrics-fetch.sh
+TMPDIR=.wt/t315/tmp python .wt/t315/out/test_fix.py
+TMPDIR=.wt/t315/tmp python .wt/t315/out/test_auth.py
+TMPDIR=.wt/t315/tmp python .wt/t315/mon/test_monitor.py
+bash .wt/t315/review.sh
+.wt/t314/venv/Scripts/shellcheck.exe -s sh .wt/t315/out/pp-metrics-fetch.sh
 ```
 
 Windows Git Bash: uid/modos simulados por stub stat nos harnesses, inclusive casos negativos; tamanho real. Isso NÃO comprova metadados Linux: validar stat/ownership em ambiente Linux antes de instalar. Chaves aleatórias runtime, fixtures apagadas, grep em stdout/stderr/xtrace/argv/env dos filhos/tmp. Testes não fazem rede. ShellCheck instalado em venv via shellcheck-py; logs adjacentes. Harness reviewer mantém todos os payloads/casos; troca caminhos e stat simulado. Assertions atualizadas: linha de 1 MB agora deve falhar; os três marcadores agora devem estar AUSENTES (o original exigia execução e portanto não pode literalmente passar após a correção).
 
 ## Instalação somente pelo supervisor autorizado
 
-Preservar backup/destino atual do monitor antes de qualquer mudança. Validar contrato por ferramenta segura, sem exibir/copiar chave. Instalar artefato como `/usr/local/sbin/pp-metrics-fetch`, root:root 0750, no pool-host. Manter monitor/sandbox; único argv novo permitido `/usr/sbin/pct exec 223 -- /usr/local/sbin/pp-metrics-fetch`. Não ampliar capacidades/shell genérico. Nada disto foi executado.
+Preservar backup/destino atual do monitor antes de qualquer mudança. Validar contrato por ferramenta segura, sem exibir/copiar chave. Instalar artefato como `/usr/local/sbin/pp-metrics-fetch`, root:root 0750, no control-host. Manter monitor/sandbox; único argv novo permitido `/usr/sbin/pct exec 223 -- /usr/local/sbin/pp-metrics-fetch`. Não ampliar capacidades/shell genérico. Nada disto foi executado.
 
 ## Smoke autenticado único, após autorização
 
