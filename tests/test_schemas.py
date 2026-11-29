@@ -1,4 +1,4 @@
-""" — reparo dos JSON Schemas de ferramentas do caminho unico (pool-proxy)."""
+"""t1526 — reparo dos JSON Schemas de ferramentas do caminho unico (pool-proxy)."""
 
 import json
 

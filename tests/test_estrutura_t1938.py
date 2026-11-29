@@ -1,4 +1,4 @@
-"""Estrutura da fatia F2+F4+P-09 () — guarda de regressao barata.
+"""Estrutura da fatia F2+F4+P-09 (t1938) — guarda de regressao barata.
 
 Nao testa fluxo (isso e a suite inteira): fixa **onde as coisas moram** e que a
 superficie externa nao mudou.

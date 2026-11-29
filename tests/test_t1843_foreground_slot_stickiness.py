@@ -1,10 +1,10 @@
-""": o slot do pedido de primeiro plano tem de ficar preso a conversa.
+"""t1843: o slot do pedido de primeiro plano tem de ficar preso a conversa.
 
 Reproducao do incidente de 2026-11-12 03:54-04:01Z no `mi50-router` (np=2, kv-unified,
 `contention_handoff: true`):
 
 * o `/slots` do motor nao expoe `prefix_hash` (nem `n_cached_tokens`/`n_checkpoints`), entao o
- SlotProbe nao sabe onde o prefixo esta e `info.reuse`/`info.slot` ficam vazios ();
+  SlotProbe nao sabe onde o prefixo esta e `info.reuse`/`info.slot` ficam vazios (t1393);
 * `contention.reserve_slot` precisa fixar o slot ANTES do pedido (e' o que permite salvar o KV
   depois), e sem dado do probe caia em `min(candidates, key=slot_used)` = LRU;
 * com np=2 e UMA conversa ativa o LRU alterna 0,1,0,1,0 -> o journal do router mostra

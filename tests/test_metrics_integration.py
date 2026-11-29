@@ -23,7 +23,8 @@ RAW = ('{"n":2,"messages":[{"content":"' + SECRET + '"}]}').encode()
 
 
 @asynccontextmanager
-async def harness(status=200, body=b'\x00opaque\xff', stream=False, enabled=True):
+async def harness(status=200, body=b'\x00opaque\xff', stream=False, enabled=True,
+                  after_forward=None):
     started, finish, completed = asyncio.Event(), asyncio.Event(), asyncio.Event()
     seen = []
 
@@ -63,6 +64,9 @@ async def harness(status=200, body=b'\x00opaque\xff', stream=False, enabled=True
             try:
                 try:
                     response, _, _ = await proxy._forward(request, state, 'integration', raw)
+                    if after_forward is not None:
+                        # Model cancellation/failure in session-save after SSE EOF.
+                        raise after_forward()
                     return response
                 except KvCapacity as exc:
                     return exc.resp
@@ -136,6 +140,27 @@ async def test_stream_duration_only_after_eof_and_byte_identity():
                     assert dict(h.metrics.http_requests) == {(ROUTE, '200'): 1}
     assert snapshots[0] == snapshots[1]
     assert snapshots[0][2] == b'data: first\n\ndata: [DONE]\n\n'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('status', [200, 503])
+@pytest.mark.parametrize('failure', [asyncio.CancelledError, RuntimeError])
+async def test_stream_status_survives_failure_after_eof(monkeypatch, status, failure):
+    import queue
+    from pool_proxy import request_log
+
+    records = queue.Queue()
+    monkeypatch.setattr(request_log, '_queue', records)
+    async with harness(status=status, stream=True, after_forward=failure) as h:
+        async with h.client.post(ROUTE, data=RAW) as response:
+            h.finish.set()
+            assert response.status == status
+            assert await response.read() == b'data: first\n\ndata: [DONE]\n\n'
+        await asyncio.wait_for(h.completed.wait(), 2)
+        assert records.get_nowait()['status'] == status
+        assert records.empty()
+        assert dict(h.metrics.http_requests) == {(ROUTE, str(status)): 1}
+        assert dict(h.metrics.duration_count) == {ROUTE: 1}
 
 
 @pytest.mark.asyncio

@@ -1,6 +1,6 @@
-"""Fiacao do executor de GPU co-localizado no pool ().
+"""Fiacao do executor de GPU co-localizado no pool (t1767).
 
-O executor de verdade fica no mi50-host/rtx3090-host; aqui ele e um servico aiohttp em processo que reproduz o
+O executor de verdade fica no mi50-host/221; aqui ele e um servico aiohttp em processo que reproduz o
 contrato (`/health`, `/v1/jobs`, log, abort). Nada toca rede externa nem `/opt`: o que se prova e
 que o pool (a) so admite job de GPU com executor de pe e fila do `gpu-run` livre, (b) manda o
 comando/budget/resume certos, (c) streama o log, (d) preempta pelo executor e retoma com
@@ -213,7 +213,7 @@ RESUME_CMD = [f"{REMOTE_ROOT}/f2/run.sh", "--resume"]
 
 # --------------------------------------------------------------------------- config
 def test_config_allow_gpu_jobs_sem_executor_fica_no_caminho_local(tmp_path):
-    """Sem `executor_url` o pool executa localmente (prototipo); em producao, executor."""
+    """Sem `executor_url` o pool executa localmente (prototipo t1762); em producao, executor."""
     cfg = _cfg(tmp_path, boards={"mi50": {"backends": ["mi50-router"], "allow_gpu_jobs": True}})
     assert cfg.boards["mi50"].allow_gpu_jobs is True and cfg.boards["mi50"].executor_url == ""
 

@@ -634,7 +634,7 @@ async def test_low_request_for_parked_model_fails_fast(rig):
 
 
 async def test_demanda_que_ainda_espera_sobrevive_a_purga_da_troca(rig):
-    """: a purga pos-troca ('demanda velha dos modelos que sairam') nao pode descartar
+    """t1523: a purga pos-troca ('demanda velha dos modelos que sairam') nao pode descartar
     quem AINDA esta esperando no portao. Sem a demanda, decide() nunca pedia a volta e o
     pedido expirava em switch_timeout_s devolvendo 503 na borda (27B com handoff seguido de
     35B imediato reproduzia isso com switch_timeout_s 120 e tambem com 180)."""

@@ -1,4 +1,4 @@
-"""Testes do escalonador de jobs de teste () com engines falsas.
+"""Testes do escalonador de jobs de teste (t1760/t1761) com engines falsas.
 
 A engine falsa registra o que rodou, exige a janela (producao parada) para job de GPU e recusa
 coexistencia — as mesmas invariantes que o ``gpu-run`` + ``/opt`` de producao impoem de verdade.
