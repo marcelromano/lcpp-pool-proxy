@@ -1,0 +1,278 @@
+# S-35N — setup 35B-na-3090 (t2136/G1): 35B na 3090 (experts em RAM) + 27B M-HIP RX+MI50.
+#
+# NÃO é a config viva do control-host. Arquivo **preparado** para a Fase B/R1, validado pelo parser
+# real (`config.load`) em `tests/test_t2136_setups.py`. Sem deploy nesta tarefa.
+#
+# Ocupação por placa neste modo:
+#   * u-3090 (rtx3090-host :8001) = 35B IQ4_XS + mmproj, 524 288 np2 (262 144/slot), K/V q8_0, **experts em RAM**
+#                            (`-ncmoe`, working set 6 GiB) — o contrato cheio sem offload não
+#                            cabe em 23,5 GiB (9,08 fixos + 16,24 de experts = 25,3 GiB,
+#                            t2100); G3 mede o IQ4_XS com offload e o IQ3 candidato inteiro;
+#   * u-rx + u-mi50        = 27B M-HIP (131 072 np2, `-sm layer -ts 0.58,0.42`, :8005);
+#   * M-sep (fallback)     = 3 processos (27B na 3090, 27B na RX solo, 27B/35B no par MI50).
+#
+# Regras de troca (drain -> save do KV -> deactivate -> activate -> restore):
+#   S-35N -> S-AG  : só a 3090 troca 35B -> 27B (load ~5-10 s, `est.`); o bloco AMD fica no
+#                    27B (nenhum restart nas AMD). Total **~15-25 s** (`est.`).
+#   S-35N -> S-MIX : 3090 35B -> 27B e bloco AMD 27B -> 35B em paralelo. Total **~30-50 s**
+#                    (`est.`), teto de dreno 180 s.
+#   S-35N -> M-sep : drena o bloco AMD (KV salvo) e sobe o par MI50 `m35`; a 3090 fica no
+#                    35B e o par MI50 entra no mesmo produto (duas réplicas de 35B, uma com
+#                    experts em RAM e outra residente) — migração de sessão 35B só com o
+#                    contrato v4 por produto (R0/G4).
+#   Admissão: o placement de 35B na 3090 é `offload: true` e passa pelo portão de RAM/CPU
+#   (`MemAvailable >= 6144 MiB + piso`, `load1/ncpu <= 0,85`, fail-closed sem amostra).
+host: 0.0.0.0
+port: 8100
+models:
+- local/pool
+- qwen3.8-27b
+- qwen3.6-35b
+settings:
+  health_interval_s: 10
+  queue_timeout_s: 120
+  contention_handoff: true
+  affinity_max_wait_s: 30
+  low_max_inflight: 2
+  low_session: true
+  low_session_min_tokens: 8192
+  low_session_save_from:
+  - rtx3090-27b
+  - rx-27b
+  - mi50-router
+  - amd-block-27b
+  - amd-block-35b
+  - rtx3090-35b
+  # Handoff legado de par fixo (source/target declarados) fica desligado; a migração entre
+  # unidades é a `units.handoff` (v4) abaixo — e hoje só o par de 27B casa (ver o desenho).
+  handoff_enabled: false
+  handoff_min_tokens: 8192
+  handoff_timeout_s: 240
+  handoff_transport: shared
+  units:
+    enabled: true
+    default_mode: S-35N
+    units:
+      u-3090:
+        arch: cuda
+        vram_gib: 23.5
+        host: rtx3090
+      u-rx:
+        arch: hip
+        vram_gib: 19.2
+        host: rx
+      u-mi50:
+        arch: hip
+        vram_gib: 15.4
+        host: mi50
+        # 27B/35B alternam por modo nesta unidade (S2): a troca drena e salva o KV.
+        shared: true
+    products:
+      "27b":
+        ctx_min: 131072
+        # 3090 primeiro (decode de produção); RX como réplica de prefill/decode; MI50 só
+        # como fallback do par (ctx 41 984 medido — não cobre o contrato: ver o desenho).
+        prefer: [u-3090, u-rx, u-mi50]
+      "35b":
+        ctx_min: 262144  # t2269: 3090 e AMD em 262144/slot (F6 t2265); piso do produto
+        prefer: [u-rx, u-3090, u-mi50]
+    modes:
+      M-sep:
+        description: "3 processos: 27B na 3090, 27B na RX solo, 27B/35B no par MI50 por troca"
+        placements:
+        - {product: "27b", backend: rtx3090-27b, units: [u-3090], model: mi50-27b, ctx: 131072}
+        - {product: "27b", backend: rx-27b, units: [u-rx], model: qwen3.8-27b-rx7900xt, ctx: 131072}
+        - {product: "27b", backend: mi50-router, units: [u-mi50], model: mi50-27b, ctx: 131072}
+        - {product: "35b", backend: mi50-router, units: [u-mi50], model: mi50-35b, ctx: 380000}
+      S-AG:
+        description: "27B na 3090 + 27B M-HIP RX+MI50 (prefill/decode nas duas pontas)"
+        block: true
+        placements:
+        - {product: "27b", backend: rtx3090-27b, units: [u-3090], model: mi50-27b, ctx: 131072}
+        - {product: "27b", backend: amd-block-27b, units: [u-rx, u-mi50], model: qwen3.8-27b-mhip, ctx: 131072}
+      S-MIX:
+        description: "27B na 3090 + 35B M-HIP RX+MI50 (os dois produtos simultâneos)"
+        block: true
+        placements:
+        - {product: "27b", backend: rtx3090-27b, units: [u-3090], model: mi50-27b, ctx: 131072}
+        - {product: "35b", backend: amd-block-35b, units: [u-rx, u-mi50], model: qwen3.6-35b-mhip, ctx: 262144}
+      S-35N:
+        description: "35B na 3090 (experts em RAM) + 27B M-HIP RX+MI50"
+        block: true
+        placements:
+        - {product: "35b", backend: rtx3090-35b, units: [u-3090], model: qwen3.6-35b-3090, ctx: 262144, offload: true, working_set_mib: 6144}
+        - {product: "27b", backend: amd-block-27b, units: [u-rx, u-mi50], model: qwen3.8-27b-mhip, ctx: 131072}
+    policy:
+      demand_window_s: 300
+      switch_min_dwell_s: 10
+      switch_min_requests: 1
+      min_mode_s: 300
+      busy_threshold_requests: 4
+      drain_timeout_s: 180
+      switch_timeout_s: 180
+      fail_backoff_s: 120
+      eval_interval_s: 5
+    admission:
+      # Só o 35B na 3090 (S-35N) faz offload de experts: os outros placements são residentes.
+      enabled: true
+      mem_floor_mib: 6144
+      cpu_load_max: 0.85
+      sample_ttl_s: 1.0
+      fail_open: false
+      offload_backends: [rtx3090-35b]
+    handoff:
+      # Contrato v4 (t2041): o par de 27B casa *quando* a ponta AMD falar v4 (hoje o fork
+      # multi-arch é v2 — o handoff v4 é recusado e a sessão cai em prefill frio, sem erro).
+      # O cache-type aqui é o do 27B; o 35B (q8_0/q8_0) exige contrato por produto (R0/G4).
+      enabled: true
+      min_tokens: 8192
+      family: mainline-v1.0.0+fork
+      kv_layout: upstream-v1.0.0-rotation
+      state_version: 4
+      cache_type_k: q8_0
+      cache_type_v: q4_0
+      timeout_s: 180
+    mode_min_s: 300
+    mode_dwell_s: 30
+    mode_switch_timeout_s: 180
+    drain_timeout_s: 180
+    mode_fail_backoff_s: 120
+    eval_interval_s: 5
+backends:
+- name: rtx3090-27b
+  url: http://rtx3090-host:8001
+  key_env: POOL_KEY_RTX3090
+  vision: true
+  ctx_max: 131072
+  kv_unified_ctx: 131072
+  np: 2
+  prefill_tps: 630
+  decode_tps: 65
+  models: [local/pool, qwen3.8-27b]
+  model_aliases:
+    local/pool: mi50-27b
+    qwen3.8-27b: mi50-27b
+  engine_id: rtx3090-27b
+  engine_owner: proxy
+  handoff_model_path: /models/swift15-27b-gsqrco-iq3s-mtp/Swift-1.5-Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf
+  handoff_gguf_path: /models/swift15-27b-gsqrco-iq3s-mtp/Swift-1.5-Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf
+  handoff_preset: {cache-type-k: q8_0, cache-type-v: q4_0, kv-unified: 'true'}
+  slotops_ledger_dir: /var/lib/pool-proxy/slot-operations
+- name: rtx3090-35b
+  # Mesma engine física da 3090; o modo ativo decide qual processo está de pé (`allow_backend`
+  # só oferece o backend do modo). Troca de modelo exige restart do engine (unit do rtx3090-host).
+  url: http://rtx3090-host:8001
+  key_env: POOL_KEY_RTX3090
+  vision: true
+  ctx_max: 262144  # t2269: ctx por slot, total efetivo 524288 / np 2
+  np: 2
+  prefill_tps: 900       # est.: 35B IQ4_XS na 3090 — substituir pela medição de G3/N2
+  decode_tps: 45         # est.: idem
+  models: [qwen3.6-35b]
+  model_aliases:
+    qwen3.6-35b: qwen3.6-35b-3090
+  engine_id: rtx3090-35b
+  engine_owner: proxy
+  handoff_model_path: /models/qwen3.6-35b-a3b-iq4xs/Qwen3.6-35B-A3B-IQ4_XS-4.19bpw.gguf
+  handoff_gguf_path: /models/qwen3.6-35b-a3b-iq4xs/Qwen3.6-35B-A3B-IQ4_XS-4.19bpw.gguf
+  handoff_preset: {cache-type-k: q8_0, cache-type-v: q8_0, kv-unified: 'false'}
+  slotops_ledger_dir: /var/lib/pool-proxy/slot-operations
+- name: rx-27b
+  # rx-host em DHCP (rx-host em 21/11): fixar/reservar antes da Fase B.
+  url: http://rx-host:8002
+  key_env: POOL_KEY_RX
+  vision: true
+  ctx_max: 131072
+  kv_unified_ctx: 131072
+  np: 2
+  prefill_tps: 700        # t2112 no regime térmico obrigatório
+  decode_tps: 56
+  models: [local/pool, qwen3.8-27b]
+  model_aliases:
+    local/pool: qwen3.8-27b-rx7900xt
+    qwen3.8-27b: qwen3.8-27b-rx7900xt
+  engine_id: rx-27b
+  engine_owner: proxy
+  handoff_model_path: /models/qwen3.8-27b-gsqrco-iq3s-mtp/Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf
+  handoff_gguf_path: /models/qwen3.8-27b-gsqrco-iq3s-mtp/Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf
+  handoff_preset: {cache-type-k: q8_0, cache-type-v: q4_0, kv-unified: 'true'}
+  slotops_ledger_dir: /var/lib/pool-proxy/slot-operations
+- name: amd-block-27b
+  # Processo único HIP RX+MI50 (fork multi-arch t2112, rota no rx-host). `-sm layer -ts 0.58,0.42`.
+  url: http://rx-host:8005
+  key_env: POOL_KEY_AMD_BLOCK
+  vision: true
+  ctx_max: 131072
+  kv_unified_ctx: 131072
+  np: 2
+  prefill_tps: 700        # piso = RX solo (t2112); G2 mede o M-HIP do 27B
+  decode_tps: 56          # idem
+  models: [local/pool, qwen3.8-27b]
+  model_aliases:
+    local/pool: qwen3.8-27b-mhip
+    qwen3.8-27b: qwen3.8-27b-mhip
+  engine_id: amd-block-27b
+  engine_owner: proxy
+  handoff_model_path: /models/qwen3.8-27b-gsqrco-iq3s-mtp/Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf
+  handoff_gguf_path: /models/qwen3.8-27b-gsqrco-iq3s-mtp/Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf
+  handoff_preset: {cache-type-k: q8_0, cache-type-v: q4_0, kv-unified: 'true'}
+  slotops_ledger_dir: /var/lib/pool-proxy/slot-operations
+- name: amd-block-35b
+  # Mesmo processo/bloco do `amd-block-27b`, com o 35B carregado (`-ncmoe 0`, t2118).
+  url: http://rx-host:8005
+  key_env: POOL_KEY_AMD_BLOCK
+  vision: true
+  ctx_max: 262144  # por slot: 786432 / 3, KV nao unificado
+  np: 3
+  prefill_tps: 1256       # t2118 mediana (pp32k)
+  decode_tps: 108         # t2118 mediana (dec32k_warm)
+  models: [qwen3.6-35b]
+  model_aliases:
+    qwen3.6-35b: qwen3.6-35b-mhip
+  engine_id: amd-block-35b
+  engine_owner: proxy
+  handoff_model_path: /models/qwen3.6-35b-a3b-iq4xs/Qwen3.6-35B-A3B-IQ4_XS-4.19bpw.gguf
+  handoff_gguf_path: /models/qwen3.6-35b-a3b-iq4xs/Qwen3.6-35B-A3B-IQ4_XS-4.19bpw.gguf
+  handoff_preset: {cache-type-k: q8_0, cache-type-v: q8_0, kv-unified: 'false'}
+  slotops_ledger_dir: /var/lib/pool-proxy/slot-operations
+- name: mi50-router
+  url: http://mi50-host:8004
+  key_env: POOL_KEY_MI50
+  router: true
+  vision: true
+  np: 2
+  kv_unified_ctx: 262144
+  ctx_max: 131072
+  prefill_tps: 220
+  decode_tps: 30
+  default_mode: m35
+  default_model: mi50-27b
+  model_aliases:
+    local/pool: mi50-27b
+    qwen3.8-27b: mi50-27b
+    qwen3.6-35b: mi50-35b
+  modes:
+    m27: [mi50-27b]
+    m35: [mi50-35b]
+  model_engine_ids: {mi50-27b: mi50-engine-27b, mi50-35b: mi50-engine-35b}
+  model_engine_owners: {mi50-27b: proxy, mi50-35b: proxy}
+  mode_policy:
+    demand_window_s: 300
+    switch_min_dwell_s: 10
+    switch_min_requests: 1
+    min_mode_s: 120
+    busy_threshold_requests: 4
+    drain_timeout_s: 180
+    switch_timeout_s: 180
+    load_timeout_s: 300
+    unload_timeout_s: 180
+    op_timeout_s: 60
+    fail_backoff_s: 120
+    recover_interval_s: 60
+    save_slots: true
+    save_min_tokens: 256
+  handoff_model: mi50-27b
+  handoff_model_path: /models/qwen3.8-27b-gsqrco-iq3s-mtp/Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf
+  handoff_gguf_path: /models/qwen3.8-27b-gsqrco-iq3s-mtp/Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf
+  handoff_preset: {cache-type-k: q8_0, cache-type-v: q4_0, kv-unified: 'true'}
+  slotops_ledger_dir: /var/lib/pool-proxy/slot-operations
