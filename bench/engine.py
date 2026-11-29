@@ -15,6 +15,17 @@ Fala o contrato que o pool-proxy usa de verdade contra a engine, com o custo do
 | `GET /slot-operations` (+`/{op}`, `POST .../ack`) | capability + envelope terminal |
 | `GET /metrics` | Prometheus mínimo (`prompt_tokens_total`, `n_busy_slots`, ...) |
 
+Opções que reproduzem o `/slots` real das engines do parque (t2395/t2405/t2409):
+
+* `kv_capacity = True` — cada linha de `/slots` leva o bloco `kv_capacity` (ocupação real do
+  KV, publicado mesmo sem tarefa), como o 35B faz;
+* `restored_taskless = True` — slot restaurado (`POST /slots/{n}?action=restore`) fica **sem
+  os contadores de tarefa** (`prompt_n`/`cache_n`/`n_cached_tokens`) até servir um turno: é o
+  caso "sessão restaurada e ainda não servida" do BUG-1 da t2393. A lista `taskless` é
+  pública (o teste pode inspecionar/forçar);
+* `wire_contract = {...}` ou `state_layout = "ss-…"` — contrato de estado anunciado em
+  `/props` e `/slot-operations` (F-055: identificador derivado do layout do blob).
+
 O `SlotEngine` que vivia em `tests/test_handoff.py:16` foi movido para cá; aquela
 classe passa a ser um alias (`from bench.engine import FakeEngine as SlotEngine`)
 para os testes existentes não mudarem.
@@ -81,6 +92,25 @@ def lcp(a: list[int], b: list[int]) -> int:
 BLOCK = 256
 
 
+def make_contract(layout: str = "", *, version: int = 4,
+                  base: str = "upstream-v1.0.0-rotation",
+                  family: str = "mainline-v1.0.0+fork",
+                  name: str = "mainline-v1.0.0+fork-build") -> dict:
+    """Contrato de estado como o engine real publica (t2405/F-055).
+
+    Com `layout` (`"ss-<16 hex>"`) o identificador entra explícito em `state_layout` **e** como
+    sufixo do `kv_layout` (`<base>+ss-…`) — exatamente o formato do fork. Sem ele, é o contrato
+    da mainline (v4) sem identificador de layout (blob legado do ponto de vista do F-055).
+    """
+    kv = base + ("+" + layout if layout else "")
+    out = {"contract": name, "family": family, "state_version": version,
+           "read_versions": [version], "write_versions": [version], "kv_layout": kv}
+    if layout:
+        out["state_layout"] = layout
+        out["state_layout_descriptor"] = f"container={version}"
+    return out
+
+
 def block_hashes(tokens: list[int], block: int = BLOCK) -> list[str]:
     """Hash por bloco de `block` tokens (contrato do `prefix_hash` do engine exp24)."""
     return [hashlib.sha256(repr(tokens[i:i + block]).encode()).hexdigest()[:16]
@@ -91,7 +121,8 @@ class FakeEngine:
     """llama-server falso com KV por slot, custo modelado e falhas injetáveis.
 
     Falhas (`engine.fail = <nome>`): `prefill`, `save`, `restore`, `partial`, `busy`,
-    `decode`, `decode_body`, `refuse`, `gguf`, `tokens`, `hash`, `cache`, `restart`.
+    `decode`, `decode_body`, `slots`, `refuse`, `gguf`, `tokens`, `hash`, `cache`, `restart`.
+    `slots` = engine subindo: `/slots` responde 500 sem sair da lista de saude.
     """
 
     def __init__(self, name: str, directory, profile: CostModel = PROFILE_3090_27B, *,
@@ -118,6 +149,8 @@ class FakeEngine:
         self.total_saved_bytes = 0
         # contrato/injeção
         self.fail = ""
+        # t2446: quantas leituras de `/slots` ficaram penduradas (`fail="slots_hang"`).
+        self.slots_hung = 0
         self.tokens = list(range(16))
         # tokenizador do /tokenize e dos prompts de /chat: "messages" (hash do texto) ou
         # "tokenize" (usa `self.tokens`, como os testes de contrato do handoff esperam)
@@ -133,11 +166,20 @@ class FakeEngine:
         self.engine_epoch = "fake-epoch"   # mesma epoch default do SlotEngine original
         self.engine_id = f"engine-{name}"
         # contrato exp24 (probe): /slots com `prefix_hash` em blocos + `n_cached_tokens` e
-        # /v1/chat/completions/input_tokens. Sem isso o probe apenas tokeniza ().
+        # /v1/chat/completions/input_tokens. Sem isso o probe apenas tokeniza (t1393).
         self.exp24 = False
         self.last_acked = 0
         self.operations: dict[str, dict] = {}
         self.restarts = 0
+        # t2409: `/slots` fiel ao parque — bloco `kv_capacity` (ocupação real do KV, mesmo sem
+        # tarefa) e a opção "slot restaurado sem tarefa" (o caso do BUG-1 da t2393).
+        self.kv_capacity = False
+        self.restored_taskless = False
+        self.taskless: set[int] = set()
+        # t2409 (t2405 sug. 3): contrato de estado anunciado em `/props` e `/slot-operations`.
+        # `wire_contract` = contrato completo; `state_layout` = atalho só com o identificador.
+        self.wire_contract: dict | None = None
+        self.state_layout = ""
         # KV residente por slot
         self.slot_tokens: dict[int, list[int]] = {i: [] for i in range(np)}
         self.slot_last_used: dict[int, int] = {i: 0 for i in range(np)}
@@ -161,6 +203,8 @@ class FakeEngine:
                 setattr(self, name, {i: table.get(i, [] if name == "slot_tokens" else 0) for i in range(value)})
         if isinstance(getattr(self, "busy", None), set):
             self.busy = {i for i in self.busy if i < value}
+        if isinstance(getattr(self, "taskless", None), set):
+            self.taskless = {i for i in self.taskless if i < value}
 
     # ---- ciclo de vida -----------------------------------------------------------
     async def start(self) -> "FakeEngine":
@@ -199,6 +243,7 @@ class FakeEngine:
         self.slot_last_used = {i: 0 for i in range(self.np)}
         self.operations.clear()
         self.last_acked = 0
+        self.taskless.clear()
         return self.engine_epoch
 
     # ---- custo -------------------------------------------------------------------
@@ -223,23 +268,55 @@ class FakeEngine:
         status = 500 if self.fail == "health" else 200
         return web.json_response({"status": "ok" if status == 200 else "error"}, status=status)
 
+    def announced_contract(self) -> dict | None:
+        """Contrato de estado publicado nas duas rotas (`None` = engine sem anúncio)."""
+        if self.wire_contract is not None:
+            return self.wire_contract
+        if self.state_layout:
+            return make_contract(self.state_layout)
+        return None
+
     async def props(self, request):
-        return web.json_response({"model_path": self.gguf, "total_slots": self.np, "n_ctx": self.n_ctx,
-                                  "model_alias": self.name})
+        payload = {"model_path": self.gguf, "total_slots": self.np, "n_ctx": self.n_ctx,
+                   "model_alias": self.name}
+        contract = self.announced_contract()
+        if contract is not None:
+            payload["state_contract"] = contract
+        return web.json_response(payload)
 
     async def slots(self, request):
+        if self.fail == "slots":
+            # engine subindo/carregando: `/slots` ainda nao responde (o /health responde)
+            return web.json_response({"error": "loading"}, status=500)
+        if self.fail == "slots_hang":
+            # t2446/F-148: engine que aceita a conexao e NUNCA responde o `/slots` (o caso
+            # do LXC parado sem RST). Sem prazo no chamador o `await` fica preso para sempre.
+            self.slots_hung += 1
+            await asyncio.Event().wait()
         out = []
         for i in range(self.np):
             tokens = list(self.slot_tokens.get(i, []))
+            taskless = i in self.taskless
             slot = {"id": i, "id_task": -1, "n_ctx": self.n_ctx,
                     "is_processing": self.fail == "busy" or i in self.busy,
                     "has_media": False,
                     "prompt_n": len(tokens), "cache_n": len(tokens)}
+            if self.kv_capacity:
+                # o engine publica a ocupação do KV mesmo sem tarefa (slot restaurado)
+                slot["kv_capacity"] = {
+                    "known": True, "scope": "attention_kv_stream", "unit": "cells",
+                    "stream_id": i, "stream_count": self.np,
+                    "capacity_cells": self.n_ctx, "used_cells": len(tokens),
+                    "seq_cells": len(tokens), "seq_exclusive_cells": len(tokens)}
             if self.exp24:
                 slot.update(prefix_hash=block_hashes(tokens), prefix_hash_block=BLOCK,
                             n_cached_tokens=len(tokens), n_checkpoints=0, ckpt_pos_max=-1)
             else:
                 slot["prefix_hash"] = hashlib.sha256(repr(tokens[:32]).encode()).hexdigest()[:16]
+            if taskless:
+                # restaurado e ainda não servido: só o `kv_capacity` fala da ocupação
+                for key in ("prompt_n", "cache_n", "n_cached_tokens", "n_prompt_tokens"):
+                    slot.pop(key, None)
             out.append(slot)
         return web.json_response(out)
 
@@ -335,6 +412,7 @@ class FakeEngine:
             self.busy.discard(slot)
             self.active -= 1
             self.slot_tokens[slot] = prompt + [0] * predicted
+            self.taskless.discard(int(slot))     # serviu turno: volta a publicar a tarefa
 
     async def _stream(self, request, timings):
         resp = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
@@ -348,9 +426,13 @@ class FakeEngine:
 
     # ---- protocolo de operação de slot (slotops.py) ------------------------------
     async def capability(self, request):
-        return web.json_response({"capability": "op_id-terminal-v1", "engine_epoch": self.engine_epoch,
-                                  "engine_id": self.engine_id, "owner": "pool-proxy",
-                                  "next_seq": self.last_acked + 1})
+        payload = {"capability": "op_id-terminal-v1", "engine_epoch": self.engine_epoch,
+                   "engine_id": self.engine_id, "owner": "pool-proxy",
+                   "next_seq": self.last_acked + 1}
+        contract = self.announced_contract()
+        if contract is not None:
+            payload["state_contract"] = contract
+        return web.json_response(payload)
 
     async def operation(self, request):
         op_id = request.match_info["op_id"]
@@ -457,6 +539,9 @@ class FakeEngine:
             ms = round(self.cost.restore_s(nbytes) * 1000, 3)
             await self._spend(ms / 1000)
             self.slot_tokens[slot] = list(ids)
+            if self.restored_taskless and tokens:
+                # t2393 §3: restaurado e ainda não servido — `/slots` sem contadores de tarefa
+                self.taskless.add(int(slot))
             self.restores[b["filename"]] = {"tokens": tokens, "bytes": nbytes, "ms": ms, "slot": slot}
             return {"n_restored": tokens, "timings": {"restore_ms": ms}}
         return {}

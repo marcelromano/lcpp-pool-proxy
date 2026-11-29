@@ -1,4 +1,4 @@
-# Backend maintenance ()
+# Backend maintenance (t1988)
 
 `POST /pool/drain` and `/pool/resume` require `Authorization: Bearer <POOL_DRAIN_KEY>`.
 The key is a dedicated environment variable on the pool service, **not** the client key
@@ -38,15 +38,24 @@ fenced. Engine health remains distinct from an intentional maintenance pause.
 
 ## window_guard integration
 
-The MI50/RTX3090 `Board.drain_cmd` invokes `python3 -m parkpipe.window pool-drain <backend>`;
+The MI50/RTX3090 `Board.drain_cmd` invokes
+`python3 /usr/local/lib/parkpipe/parkpipe/window.py pool-drain <backend> --until-drained`;
 `resume_cmd` invokes `pool-resume`. It uses root-only `/etc/parkpipe-pool.env` containing
 `POOL_URL=http://pool-host:8100` and the dedicated `POOL_DRAIN_KEY` (plain unquoted
 values, no shell expansion). Provision through the secret-management procedure, never
-in this repository. The helper sends TTL 7200 and waits 45 seconds (HTTP budget 50s).
-If the pool refuses or returns malformed JSON, the window refuses before stopping
-anything. A longer in-flight turn may require retrying the window after it finishes.
+in this repository.
 
-After the pool barrier, the local `/slots` proof still runs (two idle samples).
+`--until-drained` (t2314) makes the hook **patient**: it sends `ttl_s=7200` (long lease, so
+the fence never reopens between attempts) with a short `wait_s=5` per POST and retries on
+**409** until the backend reports `drained:true` or the window deadline expires
+(`--timeout-s`, which the harness sets to its own drain budget minus one sample interval).
+Before, a single POST with `wait_s=45` under a 60 s subprocess timeout turned every
+in-flight turn into a refused window (two tickets in t2311, 2m52s and 11m06s, both without
+touching production). 400/401/500/malformed JSON is still an immediate fail-closed refusal
+and is **not** retried; missing credential, network failure/timeout or old server 404 keep
+the degraded legacy fallback below.
+
+After the pool barrier, the t1985 local `/slots` proof still runs (two idle samples).
 Healthy restore resumes routing; a pre-stop drain refusal also resumes. Failed restore
 keeps the backend paused until repair/TTL. Missing credential, network failure/timeout
 or old server 404 logs a **degraded** fallback to the legacy local slots guard. This
@@ -59,7 +68,7 @@ proof after a successful pool barrier. Resume failures are also reported nonzero
 never unpause an unhealthy engine just to satisfy the hook. HTTP 400/401/409/500 is
 not silently degraded in either mode.
 
-Install the pool endpoint/key first, then window.py on mi50-host/rtx3090-host via the deploy slices.
+Install the pool endpoint/key first, then window.py on mi50-host/221 via the deploy slices.
 Ensure the installed canonical parkpipe is on PYTHONPATH for the hook subprocess too.
 No extra Python package/module needs installation. Task-local window.py copies are not
 updated by canonical deploy. Never test these verbs against production without an

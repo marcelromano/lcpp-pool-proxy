@@ -14,7 +14,7 @@ cd containers/pool-proxy && python -m pytest -q --continue-on-collection-errors 
   `test_state_dir` 1); 4 erros de coleta = `import fcntl`
   (`test_t1690_privacy_kvtier`, `test_t1780_tier_phases`,
   `test_t1782_stat_verify_demote_lock`, `test_t1784_handoff_tier_prefetch`).
- Em Linux a suíte está verde (423 testes, `decisions/log.md` §).
+  Em Linux a suíte está verde (423 testes, `decisions/log.md` §t1848).
 - **Achado de instalação:** a suíte não *coleta* com `aiohttp 3.10.5`
   (`AttributeError: module 'aiohttp.web' has no attribute 'RequestKey'` em
   `request_log.py:17`), mas `requirements.txt` declara `aiohttp>=3.9,<4`. O piso real
@@ -227,7 +227,7 @@ config do proxy (`prefill_tps: 630/220`, `decode_tps: 65/30`) e no runbook
 | `fence` | turno low com save adiado + engine `busy` no save | 503 vs espera (`dirty_wait_s`), estado de `slot_dirty` |
 | `restart` | engine morre com slot sujo e volta com epoch nova | liberação do fence, WARNING, snapshot preservado |
 | `handoff` | prompt 40k/79k/127k, 3090→MI50 (e 35B com janela) | fail stages, `lease_wait`, `n_restored`, fallback |
-| `switch` | demanda m35→m27→m35 com low no meio | drenagem, save/restore, demanda que espera sobrevive () |
+| `switch` | demanda m35→m27→m35 com low no meio | drenagem, save/restore, demanda que espera sobrevive (t1523) |
 | `trace-pi` | trace real de um turno de agente (60–130k) | custo total vs medição de produção |
 
 Cada cenário fixa a **seed** e assere sobre um resumo determinístico
