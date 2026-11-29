@@ -2,12 +2,12 @@
 
 Inventário de responsabilidades, fluxos, estado, dependências, duplicações e código
 morto. **Somente leitura do código**: nenhuma alteração funcional, nenhum acesso a
-produção (pool-host) nem a engine. Escrita restrita a este diretório.
+produção (control-host) nem a engine. Escrita restrita a este diretório.
 
 ## 0. Escopo, fontes e medições
 
-- Repo alvo: `the project tree`, árvore `containers/pool-proxy/`.
- HEAD da coleta: `67c9fc1b` (snapshot + já na árvore).
+- Repo alvo: `D:/work/llama-coordinator`, árvore `containers/pool-proxy/`.
+  HEAD da coleta: `67c9fc1b t1856` (snapshot t1844 + t1856 já na árvore).
 - Medições (contagem de linhas, 2026-11-13): **14 096 linhas em 32 módulos**
   (`pool_proxy/*.py`), **8 000 linhas em 29 arquivos de teste** (`tests/`),
   **992 linhas** em `deploy/prefill35_ctl.py` (componente externo copiado para cá).
@@ -16,12 +16,12 @@ produção (pool-host) nem a engine. Escrita restrita a este diretório.
   **334 passed, 32 failed, 4 erros de coleta, 211,78 s** (§TESTES). As 32 falhas são
   POSIX-only (`test_testjobs_*`, `test_state_dir`, `test_t1754_tier_isolation`); os 4
   erros são `import fcntl`. Em Linux a suíte está verde (423 testes em 2026-11-12,
- `the project design notes` §).
+  `ai_docs/decisions/log.md` §t1848).
 - Fora de escopo: `park/`, `containers/litellm/`, engines. `deploy/`, `real/`,
   `patches/` só foram lidos como inventário.
 - Documentos usados como referência de fluxo (não de código):
-  `the project design notes`, `the project design notes`,
-  `the project design notes`.
+  `ai_docs/reference/pool-proxy-fluxos.md`, `ai_docs/reference/mapa-codigo.md`,
+  `ai_docs/decisions/log.md`.
 
 ## 1. Visão de 30 segundos
 
@@ -64,7 +64,7 @@ Três "surpresas" que custam tempo a quem chega:
 | `app.py` (1 605) | composição do serviço + loop de requisição + faixa low + dirty/fence + forward | ver §2.2 |
 | `router.py` (326) | `RequestInfo` (estimativa de tokens, hash em cadeia), `BackendState` (slots, sessão, dirty, epoch, contadores), `Pool` (elegibilidade, custo, afinidade, fila, saúde) | `RequestInfo` 33–64; `BackendState` 65–103; `mark_dirty`/`forget_dirty` 105–120; `Pool` 122; `route` 174; `_decide` 189; `_decide_probed` 210; `spill_target` 230; `dirty_blocked` 237; `acquire` 243; `release` 263; `low_reuse` 274; `low_candidate` 291; `mark_failure` 313 |
 | `probe.py` (228) | `ServerSlotProbe` (exp24: `/slots`, `/tokenize`), afinidade real por backend, cache LRU | `usable_prefix` 52; `ServerSlotProbe` 70–228 |
-| `schemas.py` (264) | normaliza JSON Schema de tools/response_format antes do forward () | `normalize_body` 221 |
+| `schemas.py` (264) | normaliza JSON Schema de tools/response_format antes do forward (t1526) | `normalize_body` 221 |
 | `hooks.py` (31) | `Protocol` de probe/handoff | `NullSlotProbe` 23; `NullHandoff` 29 (morto, §6) |
 
 ### 2.2 `app.py` por faixa de linhas
@@ -80,10 +80,10 @@ Três "surpresas" que custam tempo a quem chega:
 | 816–999 | faixa low: `_chat_low`, `_note_low_demand`, `_chat_low_loop` (vãos, retry, deadline), `_low_release` |
 | 1000–1172 | `_low_session_slot` (qual slot guarda a sessão), `_low_handoff` (prefill na 3090 + restore no destino) |
 | 1173–1258 | `_need_tokens`, `_fit_unified` (KV unificado), `_flush_dirty` (save adiado com teto) |
-| 1259–1403 |: `_dirty_wait`, `_dirty_poll_s`, `_wait_writer`, `_wait_free_slot`, `_engine_epoch`, `_release_lost_dirty`, `_release_dirty_fences`, `_route_dirty_backpressure` |
+| 1259–1403 | t1856: `_dirty_wait`, `_dirty_poll_s`, `_wait_writer`, `_wait_free_slot`, `_engine_epoch`, `_release_lost_dirty`, `_release_dirty_fences`, `_route_dirty_backpressure` |
 | 1404–1502 | `_low_session_save`, `_low_model_parked`, `_normalize_schemas`, `_probe`, `_note_affinity`, `_with_slot`, `_with_model` |
 | 1503–1583 | `_forward` (repasse cru + headers `X-Pool-*`, SSE, `cache_n`, 503/502, kv_capacity) |
-| 1584–1605 | `_LowRetry`, `run_app_kwargs`, `main` (argparse + `web.run_app`) — **movidos na/F2** para `cli.py` |
+| 1584–1605 | `_LowRetry`, `run_app_kwargs`, `main` (argparse + `web.run_app`) — **movidos na t1938/F2** para `cli.py` |
 
 ### 2.3 Handoff e slot operations
 
@@ -128,8 +128,8 @@ Três "surpresas" que custam tempo a quem chega:
 | `metrics.py` (263) | métricas de texto do Prometheus (decisions, request, handoff, mode, probe, affinity, ttft, dirty) | `Metrics` 13; `render` 156 |
 | `request_log.py` (305) | `request-log.jsonl` por pedido (knobs de thinking, backend/handoff, timings, schema events), `SSE` | `begin` 167; `body` 177; `backend` 194; `schema` 221; `response` 231; `finish` 295 |
 | `config.py` (536) | 99 chaves de `Settings` + `BackendCfg`/`ModePolicy`/`Handoff35`/`TestJobs*` e **toda a validação** (`from_dict`) | `Settings` 184–327; `_build` 336; `_backend` 344; `_executor_url` 378; `_testjobs` 399; `from_dict` 461; `load` 534 |
-| `paths.py` (17) | `POOL_PROXY_STATE_DIR` → `/var/lib/pool-proxy` (F4/: único dono do literal) | 12–17 |
-| `__main__.py` (3) + `cli.py` (35) | `python -m pool_proxy` → `cli.main` (/F2) | 1–3 |
+| `paths.py` (17) | `POOL_PROXY_STATE_DIR` → `/var/lib/pool-proxy` (F4/t1938: único dono do literal) | 12–17 |
+| `__main__.py` (3) + `cli.py` (35) | `python -m pool_proxy` → `cli.main` (t1938/F2) | 1–3 |
 
 ## 3. Fluxos
 
@@ -161,7 +161,7 @@ spill_after_s` (60) manda para o backend `overflow`, se existir.
   `switch_timeout_s` são os cinco tetos que compõem a latência de borda (ver
   `pool-proxy-fluxos.md` §2 para o orçamento de 180 s da troca de modo).
 
-### 3.3 Fence de KV sujo (→)
+### 3.3 Fence de KV sujo (t1628 → t1856)
 
 1. Turno termina com save adiado (`low_session_save_every_tokens`) ⇒
    `mark_dirty(st, slot, info)` (router.py:105) grava `slot_dirty` + `dirty_epoch[slot]`
@@ -170,7 +170,7 @@ spill_after_s` (60) manda para o backend `overflow`, se existir.
    por `_flush_dirty` (1201): salva, e se o save for recusado mantém a obrigação.
 3. Falha de saúde com slot sujo ⇒ `dirty_fenced` + `operation_blocked`
    (`Pool.mark_failure`, 313) ⇒ backend sai do roteamento.
-4.: (a) `_route_dirty_backpressure` (1384) **espera** até `dirty_wait_s` antes
+4. t1856: (a) `_route_dirty_backpressure` (1384) **espera** até `dirty_wait_s` antes
    do 503; (b) `_wait_free_slot` (1285) espera slot exclusivo sair; (c)
    `_release_lost_dirty` (1324) libera o fence **só** com prova de reinício
    (`_engine_epoch`, 1294, via `/slot-operations`), com WARNING e sem tocar no
@@ -192,7 +192,7 @@ restart e é reconciliada no boot (184).
 ### 3.5 Handoff "quente"/contention, `contention.py`
 
 `reserve_slot` escolhe o slot que provavelmente tem o prefixo da conversa
-(`slot_hint`: probe → `slot_sid` → índice de sessões;) e o marca em
+(`slot_hint`: probe → `slot_sid` → índice de sessões; t1843) e o marca em
 `slot_busy`; ao fim do turno, `defer_owned` agenda o save pós-resposta e mantém
 **um** permit (o do slot salvo) até o writer terminar. `retain_pending` transfere a
 posse para a quarentena do tier quando o save é publicado.
@@ -307,7 +307,7 @@ divisão atual não é a final.
 | id | Regra | Onde aparece 1 | Onde aparece 2 | Risco |
 |---|---|---|---|---|
 | D-01 | **Composição por injeção de atributo** (não por contrato) | `app._make_modes` (123–143): `manager.block_switch`, `manager.before_unload`, `manager.nontext_enabled` | `app._start_tiers` (323): `tiers.worker = …`, `tier_worker = …` | qualquer mudança de política exige saber quem escreve o atributo |
-| D-02 | **Escolha de slot por conversa** | `ContentionHandoff.slot_hint` (contention.py:91–159): probe → `slot_sid` → índice | `App._low_session_slot` (app.py:1000–1086): mesma ordem, feita de novo | duas implementações da mesma heurística; corrigiu só a primeira |
+| D-02 | **Escolha de slot por conversa** | `ContentionHandoff.slot_hint` (contention.py:91–159): probe → `slot_sid` → índice | `App._low_session_slot` (app.py:1000–1086): mesma ordem, feita de novo | duas implementações da mesma heurística; t1843 corrigiu só a primeira |
 | D-03 | **Escrita de snapshot de slot** | `handoff._source_leg` (457) + `transfer` (609) | `sessions.save` (578) + `_low_session_save` (1404) | regras de nome, `.ckpt`, folga de disco e privacidade duplicadas |
 | D-04 | **Espera por writer/save pendente** | `postsave.PriorityTicket.wait` (postsave.py:42) | `App._wait_writer` (1271) e `_flush_dirty` (1201) | dois mecanismos de espera sobre o mesmo `snapshot_done` |
 | D-05 | **Cliente HTTP da engine** | `handoff._raw_req` (351) | `swap35._engine_request` (339), `probe` (92), `routerctl` (171), `nontext` (68), `gpu_executor_client` (32) | 6 clientes, timeouts e cabeçalhos diferentes |
@@ -325,9 +325,9 @@ divisão atual não é a final.
 |---|---|---|
 | `hooks.HandoffPlanner` + `NullHandoff` | só usados em `app.py:98` (default) e `tests/test_pool.py:238–247` | a abstração foi substituída por `ColdHandoff`; o gancho ficou |
 | Métodos sem chamador (9) | `kvprivacy.mark_slot` (77), `kvprivacy.get_created_at` (101), `kvtier_prefetch.cancel_now` (140), `kvtiers.pending_reclaim` (661), `kvtiers.release_prefetch` (827), `kvtiers.record_stats` (849), `kvtiers.mark_private` (1076), `modes.models_now` (108), `testjobs.slots_used` (239) | nenhum é usado por código nem por teste (varredura AST + grep) |
-| `kvtier_import.py` | nunca importado pelo runtime; só `python -m pool_proxy.kvtier_import` | ferramenta offline vivendo dentro do pacote de produção — **removida na/P-09** (o único teste que a exercitava, `test_t1782::test_import_records_cold_snapshot_for_the_stat_path`, saiu junto; o caminho `stat` do tier frio segue coberto por `test_demote_outside_lock_commits_atomically`) |
-| `patches/kv503.diff` | diff de 2026-10-19 já aplicado (`KvCapacity` está em app.py:53) | artefato histórico; **removido na/P-09**, cópia no relatório `data-diag//` |
-| `real/` (`ckpt.sh`, `drive-switch.py`, `rt3090.sh`, `config-3090-router.yaml`, `rtmi50.ini`) | scripts de bancada manual | não entram em deploy; risco de serem copiados como código — **movidos na/P-09** para `bench/real/` |
+| `kvtier_import.py` | nunca importado pelo runtime; só `python -m pool_proxy.kvtier_import` | ferramenta offline vivendo dentro do pacote de produção — **removida na t1938/P-09** (o único teste que a exercitava, `test_t1782::test_import_records_cold_snapshot_for_the_stat_path`, saiu junto; o caminho `stat` do tier frio segue coberto por `test_demote_outside_lock_commits_atomically`) |
+| `patches/kv503.diff` | diff de 2026-10-19 já aplicado (`KvCapacity` está em app.py:53) | artefato histórico; **removido na t1938/P-09**, cópia no relatório `data-diag/t1938/` |
+| `real/` (`ckpt.sh`, `drive-switch.py`, `rt3090.sh`, `config-3090-router.yaml`, `rtmi50.ini`) | scripts de bancada manual | não entram em deploy; risco de serem copiados como código — **movidos na t1938/P-09** para `bench/real/` |
 | `deploy/prefill35_ctl.py` (992) | componente do rtx3090-host copiado para dentro de `pool-proxy/deploy/` | não é deploy do pool; fonte canônica ausente (mapa-codigo) |
 | `README.md` (261) vs `IMPORT.md` (114) | README descreve rotas e fluxo; IMPORT descreve a importação do lcpp-study | README é a única especificação de comportamento; desatualiza a cada tarefa |
 | `_low_session_slot` com `dirty_wait` inline (1012–1020) | laço de espera próprio | duplica `_wait_free_slot`/`_wait_writer` |

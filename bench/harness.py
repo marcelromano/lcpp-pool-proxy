@@ -105,6 +105,9 @@ async def make_rig(tmp_path, specs, *, settings: dict | None = None, clock: Virt
         snapshot_bytes = bool(spec.pop("snapshot_bytes", False))
         chat_tokens = spec.pop("chat_tokens", "messages")
         exp24 = bool(spec.pop("exp24", False))
+        # t2409: falha injetada antes da subida do App (ex. `fail="slots"` = engine subindo
+        # com o pool e `/slots` ainda mudo durante o reconcile do boot).
+        fail = spec.pop("fail", "")
         slot_dir = tmp_path / name
         slot_dir.mkdir(parents=True, exist_ok=True)
         engine = FakeEngine(name, slot_dir, profile, clock=clock, np=np, gguf=gguf,
@@ -112,6 +115,7 @@ async def make_rig(tmp_path, specs, *, settings: dict | None = None, clock: Virt
         engine.snapshot_bytes = snapshot_bytes
         engine.chat_tokens = chat_tokens
         engine.exp24 = exp24
+        engine.fail = fail
         await engine.start()
         engines[name] = engine
         backend = {"name": name, "url": engine.url, "np": np,
