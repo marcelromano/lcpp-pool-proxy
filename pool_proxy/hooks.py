@@ -3,7 +3,7 @@
 SlotProbe (implementado em probe.py): consulta o `prefix_hash` do /slots (patch exp24 do
 llama-server) para saber qual backend ja tem o prefixo da conversa em cache.
 
-O antigo `HandoffPlanner`/`NullHandoff` foi removido na F1 (): o ponto de chamada
+O antigo `HandoffPlanner`/`NullHandoff` foi removido na F1 (t1937): o ponto de chamada
 `before_forward` nunca teve implementacao (era um no-op) e o handoff real e o
 `ColdHandoff` (`handoff.py`), chamado direto pelo `App`.
 """

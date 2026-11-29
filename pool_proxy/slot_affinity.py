@@ -1,12 +1,12 @@
 """Regra unica de escolha de slot por conversa (P-05/D-02).
 
 Antes desta unificacao a heuristica existia duas vezes — `ContentionHandoff.slot_hint`
-(`contention.py`, corrigida na) e `App._low_session_slot` (`app.py`) — com respostas
+(`contention.py`, corrigida na t1843) e `App._low_session_slot` (`app.py`) — com respostas
 diferentes para a mesma evidencia: o primeiro caminho aceitava qualquer `reuse > 0` do probe,
 o segundo exigia `reuse >= low_session_min_tokens` (8192) e, quando o probe lia os slots e o
 prefixo era menor que isso, descartava o probe E o registro interno (`slot_sid`) e caia no
 LRU: `id_slot 0,1,0,1,0` e prefill completo do contexto a cada turno (o `prompt_n` de ~10,7k
-tokens/turno medido nas MI50,).
+tokens/turno medido nas MI50, t1843).
 
 O modulo e' puro (sem I/O, sem config): recebe o que o chamador ja' leu e devolve a decisao
 com a evidencia que a sustentou. Contrato:

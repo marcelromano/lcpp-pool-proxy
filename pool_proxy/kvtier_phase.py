@@ -1,6 +1,6 @@
-"""Instrumentacao de fases do save/restore de slot no D2 (/P5).
+"""Instrumentacao de fases do save/restore de slot no D2 (t1780/P5).
 
-Porta o P5 do ``the project design notes`` §6: o fork
+Porta o P5 do ``ai_docs/reports/data-diag/t1779-ninfer-kvmem-async.md`` §6: o fork
 instrumentou o restore por pagina (``copy/tail/dev/submitted``) e descobriu que a
 cauda do restore e ~9x a do demote e que o *submit* por pagina custa tanto quanto a
 transferencia. Do nosso lado o restore era **um numero so** (3,4-4,7 s no handoff 27B),
@@ -15,7 +15,7 @@ Duas metades, com donos diferentes:
   (e ``t_ms`` no save). Este modulo apenas *transporta* o numero da engine para a mesma
   linha estruturada, para que a decomposicao seja ``pool + engine`` no mesmo lugar.
   As fases internas da engine (abertura de FD, leitura, aplicacao no slot) precisam do
- patch C++ de ``tools/server/server-context.cpp`` (ver ``/engine-phases.patch``);
+  patch C++ de ``tools/server/server-context.cpp`` (ver ``t1780/engine-phases.patch``);
   quando a engine as reportar em ``result.timings.phases``, elas entram aqui sem mudar
   o formato da linha.
 
@@ -214,7 +214,7 @@ def _json(value) -> str:
 def engine_timings(terminal) -> tuple:
     """Extrai (engine_ms, n_bytes, engine_phases) do envelope terminal da engine.
 
- Formato atual (contrato): ``result.timings.restore_ms`` no restore e
+    Formato atual (contrato t1627): ``result.timings.restore_ms`` no restore e
     ``result.t_ms``/``result.n_written`` no save. ``result.timings.phases`` e o campo
     novo que o patch C++ passa a preencher; ausente = engine antiga (nao inventar).
     """

@@ -75,8 +75,19 @@ class DrainMixin:
             return web.json_response({'error': 'invalid drain request'}, status=400)
         if request.path.endswith('/resume'):
             st.drain_until = 0.0  # idempotent; never releases a writer fence
+            # t2154: devolve a placa ao scheduler na hora (sem esperar o tick de saude).
+            # t2168: coleta saude antes de abrir a placa para detectar troca de epoch (restart).
+            scheduler = getattr(self, 'scheduler', None)
+            if scheduler is not None:
+                await scheduler.collect_board_health(st.cfg.name, http_ok=st.healthy)
+                scheduler.sync_drain_fence(st.cfg.name, False)
             return web.json_response({'backend': st.cfg.name, **status(st)})
         st.drain_until = time.monotonic() + ttl  # synchronous admission fence
+        # t2154: o scheduler passa a ver a placa como `draining`, entao a sessao residente
+        # migra (trigger DRAIN) em vez de levar 503 do `pool.acquire` no proximo pedido.
+        scheduler = getattr(self, 'scheduler', None)
+        if scheduler is not None:
+            scheduler.sync_drain_fence(st.cfg.name, True)
         jobs = getattr(self, '_drain_jobs', None)
         if jobs is None:
             jobs = self._drain_jobs = {}

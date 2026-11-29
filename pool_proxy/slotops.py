@@ -250,7 +250,7 @@ class SlotOperations:
             db.execute("""CREATE TABLE IF NOT EXISTS identity_history (
                 op_id TEXT PRIMARY KEY, endpoint TEXT NOT NULL, model TEXT NOT NULL,
                 engine_id TEXT NOT NULL, engine_owner TEXT NOT NULL, seq INTEGER NOT NULL)""")
-            #'s unnamespaced table is retained as unknown legacy evidence. New
+            # t151's unnamespaced table is retained as unknown legacy evidence. New
             # code never treats it as releasable proof or deletes it by inference.
             db.execute("""CREATE TABLE IF NOT EXISTS caller_ack_proofs_ns (
                 namespace_key TEXT NOT NULL, op_id TEXT NOT NULL,
@@ -508,7 +508,7 @@ class SlotOperations:
         Both resource reservation and operation reference precede engine submit.
         Existing metadata must use the tier key, not infer flat-path existence.
 
-/P5: a operacao inteira e medida por fase (``kvtier_phase``); a linha
+        t1780/P5: a operacao inteira e medida por fase (``kvtier_phase``); a linha
         estruturada sai no fim, com sucesso ou falha, e alimenta ``/stats``/``/metrics``.
         A instrumentacao nao decide nada: se ela quebrar, a operacao segue igual.
         """
@@ -532,7 +532,7 @@ class SlotOperations:
         try:
             engine_ms, n_bytes, engine_phases = engine_timings(getattr(clock, 'terminal', None))
             phases = clock.snapshot()
-            if engine_phases:  # fases internas da engine (patch), se ela as anunciar
+            if engine_phases:  # fases internas da engine (patch t1780), se ela as anunciar
                 for name, value in engine_phases.items():
                     phases['engine_' + str(name)] = round(float(value), 3)
             recorder.record(action, outcome, phases, backend=backend, key=key,

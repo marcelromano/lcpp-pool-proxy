@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 import hashlib
 import json
@@ -8,6 +9,8 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 
 from .config import BackendCfg, Config, Settings
+
+log = logging.getLogger(__name__)
 
 
 class QueueTimeout(Exception):
@@ -86,8 +89,8 @@ class BackendState:
         self.slot_epoch = 0                  # epoca do router quando slot_sid foi escrito
         self.slot_tokens: dict[int, int] = {}   # tokens estimados residentes por slot (faixa low)
         self.slot_dirty: dict[int, object] = {}  # slot -> RequestInfo do ultimo turno ainda nao salvo
-        self.dirty_epoch: dict[int, str | None] = {}  #: slot sujo -> epoch da engine vista ao sujar
-        self.engine_epoch: str | None = None      #: ultima epoch autenticada observada da engine
+        self.dirty_epoch: dict[int, str | None] = {}  # t1856: slot sujo -> epoch da engine vista ao sujar
+        self.engine_epoch: str | None = None      # t1856: ultima epoch autenticada observada da engine
         self.slot_busy: set[int] = set()     # slots reservados por pedidos low em curso
 
     @property
@@ -108,7 +111,7 @@ class BackendState:
 
 
 def mark_dirty(st, slot: int, info) -> None:
-    """: registra o slot sujo junto da epoch da engine vista no momento (prova de reinicio).
+    """t1856: registra o slot sujo junto da epoch da engine vista no momento (prova de reinicio).
     Tolera estados sem `dirty_epoch` (fakes de teste)."""
     st.slot_dirty[slot] = info
     epochs = getattr(st, "dirty_epoch", None)
@@ -133,10 +136,15 @@ class Pool:
         }
         self.overflow = next((st for st in self.states.values() if st.cfg.overflow), None)
         self.affinity: OrderedDict[str, str] = OrderedDict()
-        #/R7: filtro opcional do router de unidade (None = sem router de unidade).
+        # t2098/R7: filtro opcional do router de unidade (None = sem router de unidade).
         # Callable(nome do backend) -> bool: False tira o backend da elegibilidade (unidade
         # com outro dono). O `App` liga isto so com `settings.units.enabled`.
         self.unit_filter = None
+        # t2416/F-088: histerese do caminho DIRETO de saude (`mark_failure`/`check_all`, sem
+        # ponte) — mesma maquina de estados do coletor da ponte (t2413/F-086).
+        self.clock = time.monotonic          # injetavel nos testes
+        self.last_ok_at: dict[str, float] = {}      # backend -> quando a ultima amostra boa foi vista
+        self.health_transition: dict[str, dict] = {}  # backend -> retrato da ultima transicao
 
     # ---- afinidade -------------------------------------------------------
     def _affinity_lookup(self, info: RequestInfo) -> str | None:
@@ -246,20 +254,26 @@ class Pool:
         return ov[0], "spill_timeout"
 
     def dirty_blocked(self, info: RequestInfo, exclude=frozenset()) -> list[BackendState]:
-        """: backends que so estao fora do roteamento pelo fence de KV sujo (writer/epoch).
+        """t1856: backends que so estao fora do roteamento pelo fence de KV sujo (writer/epoch).
         Um backend fora do ar nao entra aqui: nao ha o que esperar dele."""
         return [st for st in self._eligible(info, set(exclude), blocked_ok=True) if st.operation_blocked]
 
     # ---- concorrencia / fila ---------------------------------------------
-    async def acquire(self, st: BackendState, priority=None) -> None:
-        """Consome a reserva `queued` e espera um slot (limite np), com timeout."""
+    async def acquire(self, st: BackendState, priority=None, timeout_s: float | None = None) -> None:
+        """Consome a reserva `queued` e espera um slot (limite np), com timeout.
+
+        `timeout_s` (t2196) sobrepoe `queue_timeout_s`: o chamador passa o prazo *restante* do
+        pedido na fila global quando o backend declara `permit_wait: deadline`.
+        """
+        limit = self.s.queue_timeout_s if timeout_s is None else max(0.001, float(timeout_s))
+
         async def admit():
             current = st.snapshot_done
             if current is not None:
                 await asyncio.shield(current)  # cancellation must not cancel the engine writer
             await st.sem.acquire()
         try:
-            await asyncio.wait_for(admit(), self.s.queue_timeout_s)
+            await asyncio.wait_for(admit(), limit)
             if st.operation_blocked or st.paused:
                 st.sem.release()
                 raise QueueTimeout(st.cfg.name)
@@ -321,17 +335,104 @@ class Pool:
         return max(free, key=lambda st: (eff.get(st.cfg.name, 0), -st.cost(info, eff.get(st.cfg.name, 0))))
 
     # ---- saude -----------------------------------------------------------
-    def mark_failure(self, st: BackendState, hard: bool = False) -> None:
-        st.fails += 1
-        if hard or st.fails >= self.s.health_failures:
-            st.healthy = False
-            st.slot_sid.clear()          # engine caiu/reiniciou: o conteudo dos slots nao e mais conhecido
-            if st.slot_dirty:
-                # A health timeout is not a persisted snapshot or epoch proof.
-                st.dirty_fenced = True
-                st.operation_blocked = True
-            st.slot_tokens.clear()
+    def _health_transition(self, st: BackendState, state: str, reason: str, streak: int) -> str:
+        """t2416/F-088: registra (e loga, uma vez por mudanca) a transicao de saude.
 
-    def mark_ok(self, st: BackendState) -> None:
+        `ok` = amostra boa; `held` = sem saude, mas dentro do streak e da janela da ultima
+        amostra boa (a placa continua elegivel); `absent` = fail-closed. O mesmo vocabulario do
+        coletor da ponte (t2413/F-086) para o journal e o `/stats` falarem a mesma lingua.
+        """
+        name = st.cfg.name
+        prev_tr = self.health_transition.get(name) or {}
+        prev = prev_tr.get("state")
+        prev_streak = int(prev_tr.get("streak") or 0)
+        now = self.clock()
+        hold = float(getattr(self.s, "health_absent_hold_s", 0.0) or 0.0)
+        last_ok = self.last_ok_at.get(name)
+        self.health_transition[name] = {
+            "state": state,
+            "reason": reason,
+            "streak": int(streak),
+            "absent_after": int(self.s.health_failures),
+            "absent_hold_s": hold,
+            "last_ok_s": (None if last_ok is None else round(max(0.0, now - last_ok), 1)),
+            "at": round(now, 3),
+        }
+        if prev == state:
+            return state
+        if state == "held":
+            log.warning(
+                "backend %s sem saude (%s; %d/%d amostra(s) ruim(ns) seguida(s)); mantendo a "
+                "ultima amostra boa de %.1fs atras (teto %.0fs)",
+                name, reason, streak, int(self.s.health_failures),
+                0.0 if last_ok is None else max(0.0, now - last_ok), hold)
+        elif state == "absent":
+            log.warning(
+                "backend %s removido (%s; %d amostra(s) sem saude seguida(s), limiar %d, "
+                "ultima amostra boa ha %s)",
+                name, reason, streak, int(self.s.health_failures),
+                "nunca" if last_ok is None else f"{max(0.0, now - last_ok):.1f}s")
+        elif prev is not None:      # `ok` so loga a VOLTA (o App ja loga a primeira amostra boa)
+            log.info("backend %s de volta (%s) depois de %d amostra(s) sem saude",
+                     name, reason, prev_streak)
+        return state
+
+    def mark_failure(self, st: BackendState, hard: bool = False, reason: str = "health") -> str:
+        """Marca uma amostra de saude ruim. Devolve `held` ou `absent` (t2416/F-088).
+
+        Histerese (a mesma do `HttpHealthCollector` da t2413): a placa so cai quando
+        `fails >= health_failures` **ou** a ultima amostra boa saiu da janela
+        `health_absent_hold_s` (ou nao existe). Antes disso ela fica `held`: continua
+        elegivel, com a prova de 1 amostra atras — cobre o restart/deploy de 1-3 s da engine.
+
+        `hard=True` e' **evidencia** (engine recusou/invalido no caminho do pedido, modem
+        quebrado, `/pool/drain`), nunca duvida: derruba na hora e **invalida** a ultima amostra
+        boa, senao a proxima falha de leitura ressuscitaria uma prova que ja caiu.
+        """
+        name = st.cfg.name
+        st.fails += 1
+        hold = float(getattr(self.s, "health_absent_hold_s", 0.0) or 0.0)
+        last_ok = self.last_ok_at.get(name)
+        fresh = hold > 0 and last_ok is not None and (self.clock() - last_ok) <= hold
+        if not hard and st.fails < max(1, int(self.s.health_failures)) and fresh:
+            return self._health_transition(st, "held", reason, st.fails)
+        st.healthy = False
+        st.slot_sid.clear()          # engine caiu/reiniciou: o conteudo dos slots nao e mais conhecido
+        if st.slot_dirty:
+            # A health timeout is not a persisted snapshot or epoch proof.
+            st.dirty_fenced = True
+            st.operation_blocked = True
+        st.slot_tokens.clear()
+        if hard:
+            self.last_ok_at.pop(name, None)   # evidencia invalida a prova antiga
+        return self._health_transition(st, "absent", reason, st.fails)
+
+    def mark_ok(self, st: BackendState, reason: str = "ok") -> None:
+        name = st.cfg.name
+        was_down = not st.healthy
         st.fails = 0
         st.healthy = True
+        self.last_ok_at[name] = self.clock()
+        if was_down or name in self.health_transition:
+            self._health_transition(st, "ok", reason, 0)
+
+    def health_snapshot(self) -> dict[str, dict]:
+        """Leitura por backend do estado de saude do caminho direto (t2416/F-088).
+
+        Aditivo e sem chave de conteudo: `state`/`reason`/`streak`/`absent_after`/
+        `absent_hold_s`/`last_ok_s`, exatamente como o `/stats` publica o `last_transition`
+        do coletor da ponte.
+        """
+        now = self.clock()
+        out: dict[str, dict] = {}
+        for name, st in self.states.items():
+            tr = dict(self.health_transition.get(name) or {})
+            last_ok = self.last_ok_at.get(name)
+            tr.setdefault("state", "ok" if st.healthy else "absent")
+            tr["healthy"] = bool(st.healthy)
+            tr["streak"] = int(st.fails)
+            tr["absent_after"] = int(self.s.health_failures)
+            tr["absent_hold_s"] = float(getattr(self.s, "health_absent_hold_s", 0.0) or 0.0)
+            tr["last_ok_s"] = None if last_ok is None else round(max(0.0, now - last_ok), 1)
+            out[name] = tr
+        return out

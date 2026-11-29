@@ -146,7 +146,7 @@ class ServerSlotProbe:
         """Contagem (e, se o engine expuser exp24, hash) do prompt renderizado.
 
         `n` volta sempre que o engine responde a contagem, MESMO SEM prefix_hash: e o numero exato de tokens
- do prompt e substitui a estimativa chars/chars_per_token na admissao (— nenhum dos dois engines
+        do prompt e substitui a estimativa chars/chars_per_token na admissao (t1393 — nenhum dos dois engines
         de producao expoe prefix_hash, entao a estimativa era usada em 100% dos pedidos).
         `hash` None => sem dado de reuso de prefixo; so a contagem e utilizavel.
         """
@@ -201,7 +201,7 @@ class ServerSlotProbe:
         live = [(st, s) for st, s in zip(cands, got) if isinstance(s, list) and self.caps.get(st.cfg.name)]
         # A contagem exata de tokens NAO depende de exp24: sem backend "live" (nenhum expoe prefix_hash)
         # ainda tokenizamos um candidato, senao a admissao fica presa na estimativa chars/chars_per_token
-        # (: nenhum dos dois engines de producao expoe prefix_hash).
+        # (t1393: nenhum dos dois engines de producao expoe prefix_hash).
         tok = None
         for st in ([st for st, _ in live] or cands):   # um backend basta (mesmo modelo/tokenizador)
             tok = await self._tokenize(st, body)

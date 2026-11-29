@@ -1,6 +1,6 @@
 """Event-driven LRU demoter; no polling, no engine actions, no cold eviction.
 
-``retention_s`` () e o prazo entre dois passes de retencao; ``interval_s`` antigo
+``retention_s`` (t1780) e o prazo entre dois passes de retencao; ``interval_s`` antigo
 continua valendo como fallback.
 """
 import asyncio
@@ -15,7 +15,7 @@ class TierWorker:
             raise ValueError('low water must be below hot cap')
         self.store, self.low_water = store, low_water_bytes
         self.collector = collector
-        self.recorder = recorder  # PhaseRecorder do adapter (/P5), opcional
+        self.recorder = recorder  # PhaseRecorder do adapter (t1780/P5), opcional
         self.interval_s = interval_s
         self.event = asyncio.Event()
         self.idle = asyncio.Event()
@@ -71,7 +71,7 @@ class TierWorker:
                     target = min(self.low_water, max(0, self.store.cap-required-stats['reserved_bytes']))
                     if stats['hot_bytes'] <= target:
                         break
-                    #/P1: nao pedir MAIS demotion enquanto uma copia em voo ja
+                    # t1780/P1: nao pedir MAIS demotion enquanto uma copia em voo ja
                     # vai liberar espaco. Sem isto o worker ve menos espaco livre do
                     # que vera depois e amplifica o trafego (modo de falha medido no
                     # fork: prefill 1,4k -> 34-77 tok/s).

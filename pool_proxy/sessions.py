@@ -665,7 +665,7 @@ class LowSessions:
                 # A restart between discovery and save must not publish guessed bytes.
                 raise ValueError('state epoch changed during session save')
             if isinstance(epoch, str) and epoch:
-                st.engine_epoch = epoch      #: epoch observada (prova de reinicio da engine)
+                st.engine_epoch = epoch      # t1856: epoch observada (prova de reinicio da engine)
             published_metadata = {**metadata,
                                   "model_engine_id": envelope.get("engine_id", metadata["model_engine_id"]),
                                   "model_engine_epoch": envelope.get("engine_epoch")}
@@ -739,20 +739,70 @@ class LowSessions:
             entry["last_used"] = float(mtime)
         return entry
 
-    async def restore_into(self, st, e: dict, slot: int) -> bool:
-        """Restaura o estado salvo da sessao no slot (reservado pelo chamador)."""
+    async def restore_into(self, st, e: dict, slot: int, *, refusal: dict | None = None) -> bool:
+        """Restaura o estado salvo da sessao no slot (reservado pelo chamador).
+
+        `refusal` (opcional) recebe `refusal['restore_refused'] = <motivo>` quando a restore e
+        recusada ANTES de qualquer POST ao engine (F-055: `state_layout_mismatch` /
+        `state_layout_unknown`); o chamador publica o motivo em `X-Pool-Reason`.
+        """
+        def _refuse(reason: str) -> bool:
+            if refusal is not None:
+                refusal['restore_refused'] = reason
+            return False
+
         if self._discard_missing(e):
             return False
         alias = e.get("model_alias", e.get("model", "")) or ""
         identity = self._identity(st, alias)
-        from .state_contract import select
+        from .state_contract import check_layout, check_version, layout_of, select
         try:
             state = await self.app.cold_handoff.state_contract(
                 st, identity['canonical'] if st.cfg.router else None)
-            if select(e.get('state_contract'), state['state_contract']) is None:
-                return False
-        except Exception:
+            # t2415: a versao nativa do container e recusada ANTES de tudo (e o primeiro campo
+            # que o loader do engine compara), com o mesmo texto do engine
+            # (`state version mismatch (blob 4 != engine 5)`) em vez do generico `state_contract`
+            # que nao dizia qual das duas pontas estava errada. Vem antes do layout porque um blob
+            # v4 nao publica `state_layout` e cairia em `state_layout_unknown` — motivo menos
+            # preciso do que "o container e de outra versao".
+            version_ok, version_why = check_version(e.get('state_contract'), state['state_contract'])
+            if not version_ok:
+                log.warning(
+                    "sessao: restore recusado por versao de estado backend=%s motivo=%s "
+                    "(turno segue em cold prefill)", st.cfg.name, version_why)
+                metrics = getattr(self.app, 'metrics', None)
+                if metrics is not None:
+                    try:
+                        metrics.state_layout_refusal(st.cfg.name, "state_version_mismatch")
+                    except Exception:      # noqa: BLE001 - metrica nunca derruba o restore
+                        pass
+                return _refuse(version_why)
+            # F-055/t2405: compara o identificador do layout do BLOB com o do engine e recusa
+            # antes de tentar. O incidente da t2391 (`mismatched layer count`) chegava ao engine
+            # e virava HandoffError + cold prefill silencioso.
+            allow_legacy = not bool(getattr(self.s, "state_layout_legacy_refuse", True))
+            layout_ok, layout_why = check_layout(e.get('state_contract'), state['state_contract'],
+                                                 allow_legacy=allow_legacy)
+            if not layout_ok:
+                log.warning(
+                    "sessao: restore recusado por layout de estado backend=%s blob=%s engine=%s "
+                    "motivo=%s (turno segue em cold prefill)",
+                    st.cfg.name, layout_of(e.get('state_contract')) or '(sem id)',
+                    layout_of(state['state_contract']) or '(sem id)', layout_why)
+                metrics = getattr(self.app, 'metrics', None)
+                if metrics is not None:
+                    try:
+                        metrics.state_layout_refusal(st.cfg.name, layout_why)
+                    except Exception:      # noqa: BLE001 - metrica nunca derruba o restore
+                        pass
+                return _refuse(layout_why)
+            if select(e.get('state_contract'), state['state_contract'],
+                      allow_legacy_layout=allow_legacy) is None:
+                return _refuse("state_contract")
+        except Exception as exc:      # noqa: BLE001
             # Discovery failure is not permission to touch dirty/private residents.
+            log.warning("sessao: restore sem descoberta do contrato do engine; fail-closed (%s)",
+                        type(exc).__name__)
             return False
         if not identity.get('format') or identity['format'] != e['fmt']:
             return False
@@ -806,7 +856,7 @@ class LowSessions:
                 log.warning("sessao: restore engine epoch mismatch; fail-closed")
                 return False
             if isinstance(capability.get("engine_epoch"), str) and capability["engine_epoch"]:
-                st.engine_epoch = capability["engine_epoch"]   #: epoch viva observada
+                st.engine_epoch = capability["engine_epoch"]   # t1856: epoch viva observada
         else:
             if not self._cross_restore_allowed(e, st, identity):
                 log.warning("sessao: restore cross-engine fora da allowlist configurada; fail-closed")
