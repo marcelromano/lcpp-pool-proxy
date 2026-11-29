@@ -1,7 +1,7 @@
 """Handoff do Qwen3.6-35B-A3B: prefill na RTX 3090 (engine de troca) -> decode nas MI50.
 
 O 35B (22,3 GB de pesos+KV na 3090) NAO coexiste com o 27B residente (18,5 GB). Por isso o
-caminho tem uma janela: o `prefill35-ctl` (rtx3090-host) para o `nvidia-ik` COM DRENO, sobe o engine
+caminho tem uma janela: o `prefill35-ctl` (LXC rtx3090-host) para o `nvidia-ik` COM DRENO, sobe o engine
 35B de prefill, e o pool-proxy faz prefill+save, restaura o slot no `mi50-35b` do router e
 decodifica nas MI50. Em QUALQUER falha o pedido segue para o 35B direto nas MI50 e o 27B volta
 para a 3090 (garantia do ctl: finally + TTL + ledger/reconcile no boot e no startup do proxy).
@@ -49,7 +49,7 @@ class Handoff35Error(Exception):
 
 
 class CtlClient:
-    """Cliente HTTP do prefill35-ctl (rtx3090-host) + passthrough para o engine de prefill."""
+    """Cliente HTTP do prefill35-ctl (LXC rtx3090-host) + passthrough para o engine de prefill."""
 
     def __init__(self, app, settings):
         self.app = app
@@ -265,14 +265,32 @@ class Swap35:
         return best
 
     async def _state_pair(self, mgr):
-        from .state_contract import discover, select
+        from .authdiag import env_key, observer as auth_observer, sent_key_of
+        from .state_contract import check_layout, discover, select
+        # t2421 (F-092): as duas pernas do par rotulam o proprio 401. Origem = o ctl do
+        # prefill (a chave que o pool manda a ele; a do engine e' do ctl, ver t2420 no ctl);
+        # destino = o router (a chave que o RouterCtl manda) + epoch conhecida do backend.
+        source_observe = auth_observer(backend=getattr(self.s, "engine_id", "prefill35-3090") + "/prefill-ctl",
+                                       key=env_key(getattr(self.s, "ctl_key_env", "") or ""))
+        target_observe = auth_observer(backend=getattr(mgr, "name", None) or getattr(self.s, "target", "router"),
+                                       key=sent_key_of(getattr(mgr, "ctl", None)),
+                                       engine_epoch=getattr(mgr, "engine_epoch", None))
         try:
-            source = await discover(self._engine_request, self._source_operations())
+            source = await discover(self._engine_request, self._source_operations(),
+                                    observe=source_observe)
             target = await discover(mgr.ctl.slotop_request(self.s.router_model),
-                                    mgr.ctl.slot_operations_for(self.s.router_model))
+                                    mgr.ctl.slot_operations_for(self.s.router_model),
+                                    observe=target_observe)
+            # t2405/F-055: o identificador derivado do layout de estado tem de casar nas duas
+            # pontas; sem isso o swap do 35B cairia num restore condenado.
+            layout_ok, layout_why = check_layout(source['state_contract'], target['state_contract'])
+            if not layout_ok:
+                raise Handoff35Error(layout_why)
             if select(source['state_contract'], target['state_contract']) is None:
                 raise ValueError('incompatible wire state')
             return source, target
+        except Handoff35Error:
+            raise
         except Exception as exc:
             raise Handoff35Error('state_contract', type(exc).__name__) from None
 

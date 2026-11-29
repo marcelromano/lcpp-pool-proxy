@@ -1,6 +1,6 @@
-"""/P2: leitura antecipada do trio (page cache ou tmpfs) enquanto o pedido espera.
+"""t1784/P2: leitura antecipada do trio (page cache ou tmpfs) enquanto o pedido espera.
 
-O restore do handoff 27B custa 3,4-4,7 s e a decompos 3,5 GB em ~1,5 s de
+O restore do handoff 27B custa 3,4-4,7 s e a t1780 decompos 3,5 GB em ~1,5 s de
 leitura + ~1,9-3,2 s de aplicacao no slot (que muta o KV e continua sincrona). So a
 leitura e movivel: este modulo le o trio ANTES de a engine pedir o restore, para que
 o ``read_raw`` da engine encontre as paginas no page cache (ou, no modo ``tmpfs``,

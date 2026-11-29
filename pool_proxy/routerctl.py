@@ -141,6 +141,14 @@ class RouterCtl:
             raise RouterError(f"{method} {path}: {type(e).__name__}") from None
 
     # ---- estado ------------------------------------------------------------
+    def sent_key(self) -> str:
+        """Chave que este cliente manda no `Authorization` (t2420: so para rotular 401)."""
+        from .authdiag import key_from_headers
+        try:
+            return key_from_headers(self._headers())
+        except Exception:                 # noqa: BLE001 - diagnostico nunca quebra o request
+            return ""
+
     async def props(self) -> dict:
         """GET /props sem `model`: {role:"router", max_instances, models_autoload}."""
         return await self._req("GET", "/props")

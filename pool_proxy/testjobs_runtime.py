@@ -1,4 +1,4 @@
-"""Runtime do escalonador de jobs de teste dentro do pool-proxy (, decisoes D1-D7).
+"""Runtime do escalonador de jobs de teste dentro do pool-proxy (t1762, decisoes D1-D7).
 
 O modulo ``testjobs`` e a politica (pura, testada com engines falsas). Este modulo e a fiacao de
 producao: sinais reais do pool, endpoints com auth propria, execucao do comando do job como
@@ -15,7 +15,7 @@ Regras que valem mais que a feature
 * o job recebe um ambiente minimo (PATH/HOME/TMPDIR): as chaves do pool em ``/etc/pool-proxy.env``
   nunca chegam ao comando;
 * job de GPU exige a placa **cedida com a engine de producao parada** (``require_engine_stopped``);
-  o pool nao para engine de outro container, entao aqui um job de GPU fica na fila com ``engine-up``.
+  o pool nao para engine de outro LXC, entao aqui um job de GPU fica na fila com ``engine-up``.
 """
 
 from __future__ import annotations
@@ -65,7 +65,7 @@ class _Running:
     started: float
     resumed: bool = False
     watcher: asyncio.Task | None = None
-    remote: bool = False              #: rodando no executor do CT da placa (gpu-run)
+    remote: bool = False              # t1767: rodando no executor do CT da placa (gpu-run)
     board: str = ""
     log_offset: int = 0
     meta: dict = field(default_factory=dict)
@@ -198,7 +198,7 @@ def validate_command(cmd: tuple[str, ...] | list[str], job_root: str) -> list[st
 def validate_remote_command(cmd: tuple[str, ...] | list[str], job_root: str) -> list[str]:
     """Allowlist de comando para job de GPU: caminho sob o job_root **do CT da placa**.
 
-    O pool nao ve o filesystem do mi50-host/rtx3090-host: aqui se valida o formato (absoluto, normalizado e
+    O pool nao ve o filesystem do mi50-host/221: aqui se valida o formato (absoluto, normalizado e
     dentro da raiz); existencia, dono e bits sao conferidos pelo proprio executor, no CT, com a
     mesma regra (`validate_command` la). Duas conferencias, uma regra.
     """
@@ -243,7 +243,7 @@ class TestJobsRuntime:
         self._kill_seen = False
         self._started = False
         self._cgroup_ok: bool | None = None   # None = nao sondado
-        #: um cliente por placa com executor (mi50-host/rtx3090-host). A chave e a MESMA do testjob.
+        # t1767: um cliente por placa com executor (mi50-host/rtx3090-host). A chave e a MESMA do testjob.
         self.executors: dict[str, ExecutorClient] = {
             name: ExecutorClient(b.executor_url, self.token, cfg.header, b.executor_timeout_s)
             for name, b in cfg.boards.items() if b.executor_url}
@@ -344,7 +344,7 @@ class TestJobsRuntime:
                 contention=contention, prefill35=prefill35,
                 vram_free_mb=await self._vram_free(board),
                 ttft_window_n=self.cfg.policy.ttft_window_n)
-        #: com executor, "a placa esta cedivel" e o executor estar de pe — a engine de
+        # t1767: com executor, "a placa esta cedivel" e o executor estar de pe — a engine de
         # producao PARADA e exatamente a condicao da janela (require_engine_stopped), nao um
         # defeito da placa. Sem executor, o sinal antigo fica valendo.
         for board in out:
@@ -473,7 +473,7 @@ class TestJobsRuntime:
         }
 
     async def _loop(self) -> None:
-        #: `tick_s` mora no CFG (Policy e a politica de admissao) e o loop nao pode
+        # t1762: `tick_s` mora no CFG (Policy e a politica de admissao) e o loop nao pode
         # morrer por um atributo errado: o sleep fica dentro do guard e o erro vira log.
         delay = max(0.2, float(getattr(self.cfg.policy, "tick_s", 2.0)))
         while True:
@@ -826,9 +826,70 @@ class TestJobsRuntime:
 
     # -- endpoints ---------------------------------------------------------
     def add_routes(self, app: web.Application) -> None:
+        app.router.add_post("/pool/gpu-window", self.ep_gpu_window)
+        # t2318 (t2298 sug. 6): leitura autenticada pelo MESMO token de executor/testjob,
+        # para o `gpu-run status --pool` do CT da placa nao precisar da chave de cliente.
+        app.router.add_get("/pool/stats", self.ep_pool_stats)
         app.router.add_get("/pool/testjobs", self.ep_status)
         app.router.add_post("/pool/testjobs", self.ep_submit)
         app.router.add_delete("/pool/testjobs/{job_id}", self.ep_abort)
+
+    async def ep_pool_stats(self, request: web.Request) -> web.Response:
+        """Recorte read-only do `/stats` para quem tem o token de executor (t2318).
+
+        Devolve exatamente as chaves que o `gpu-run status --pool` consome
+        (`scheduler.gpu_windows`, `units.placements`, `drain`) — nenhuma rota existente
+        muda de contrato, e nada aqui executa acao: e' a mesma leitura agregada do
+        `/stats` sem o caminho que exige a chave de cliente do pool.
+        """
+        if not self.auth_ok(request):
+            return self._unauthorized()
+        scheduler = getattr(self.app, "scheduler", None)
+        body: dict = {"readonly": True, "source": "/pool/stats"}
+        if scheduler is not None:
+            body["scheduler"] = scheduler.snapshot()
+        units = getattr(self.app, "units", None)
+        if units is not None:
+            body["units"] = units.snapshot()
+        pool = getattr(self.app, "pool", None)
+        if pool is not None:
+            from .http.drain import status as drain_status
+            body["drain"] = {name: drain_status(st)
+                             for name, st in pool.states.items()}
+        return web.json_response(body)
+
+    async def ep_gpu_window(self, request: web.Request) -> web.Response:
+        """Synchronous pre-command fence for a native running gpu-run ticket.
+
+        Never admits a testjob or moves an LLM. Fences the optional STT sidecar
+        before acknowledging the ticket. Authentication remains mandatory.
+        """
+        if not self.auth_ok(request):
+            return self._unauthorized()
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        scheduler = getattr(self.app, "scheduler", None)
+        windows = getattr(scheduler, "gpu_windows", None)
+        if (not isinstance(body, dict) or windows is None
+                or body.get("unit") not in windows.rows):
+            return web.json_response({"error": "unidade/fila nao configurada"}, status=409)
+        # ACK gates the window command (and its stop): always a forced read, never
+        # the coalesced snapshot used by the periodic tick (t2275).
+        await windows.refresh(force=True)
+        rows = windows.rows[body["unit"]]
+        if rows is None:
+            return web.json_response({"error": "fila gpu-run desconhecida"}, status=503)
+        ticket = next((r for r in rows if r.get("id") == body.get("ticket")
+                       and r.get("state") in ("running", "reserved")), None)
+        if ticket is None:
+            return web.json_response({"error": "ticket nao possui a placa"}, status=409)
+        stt = getattr(self.app, "stt", None)
+        if stt is not None and not await stt.fence(None if ticket.get("kind") == "fine" else body["unit"]):
+            return web.json_response({"error": "STT CUDA ainda não cercado"}, status=503)
+        return web.json_response({"fenced": True, "unit": body["unit"],
+                                  "ticket": body["ticket"]})
 
     def _unauthorized(self) -> web.Response:
         return web.json_response({"error": {"message": "unauthorized"}}, status=401)
@@ -960,7 +1021,7 @@ class TestJobsRuntime:
         resume_cmd = _cmd("resume_cmd", remote=bool(gpu_cmd))
         allow_cpu = bool(payload.get("allow_cpu", False))
         if gpu_cmd and not bcfg.allow_gpu_jobs:
-            # D1 sem executor: o pool no pool-host nao para/inicia engine de outro container. Admitir a
+            # D1 sem executor: o pool no control-host nao para/inicia engine de outro LXC. Admitir a
             # janela seria mentira (o job morreria com a placa em producao).
             raise JobRejected("job de GPU desabilitado nesta placa (sem executor remoto)")
         if not gpu_cmd and not (cpu_cmd and testjobs.cpu_allowed(kind, claim, allow_cpu)):

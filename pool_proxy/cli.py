@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 
 from aiohttp import web
 
@@ -32,4 +33,9 @@ def main() -> None:
     a = build_parser().parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     cfg = cfgmod.load(a.config)
-    web.run_app(App(cfg).build(), host=a.host or cfg.host, port=a.port or cfg.port, **run_app_kwargs())
+    # t2401 item 2: o processo real persiste os contadores (`<estado>/counters.json`) para
+    # que `pool_unit_state_ops_total` e o bloco `virtual_slots` sobrevivam ao restart.
+    # `POOL_COUNTERS=0` desliga (rollback sem trocar o binario).
+    persist = os.environ.get("POOL_COUNTERS", "1").strip() != "0"
+    web.run_app(App(cfg, persist_counters=persist).build(),
+                host=a.host or cfg.host, port=a.port or cfg.port, **run_app_kwargs())

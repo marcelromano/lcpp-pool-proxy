@@ -3,7 +3,7 @@
 Immutable generation directories make a bin/ckpt/dft a single publication unit.
 All participants must share the same cold root and cooperate with its flock.
 Engine writers must enforce the reservation BEFORE allocating/writing; this
-module's post-write check is not an engine byte quota (see).
+module's post-write check is not an engine byte quota (see t1609).
 """
 from __future__ import annotations
 
@@ -61,11 +61,11 @@ def digest(path):
 def stat_snapshot(directory, names=FILES):
     """Identidade BARATA de cada membro do trio: (tamanho, inode, mtime_ns, ctime_ns).
 
-: e o que o caminho quente do restore passa a checar contra o snapshot
+    t1782: e o que o caminho quente do restore passa a checar contra o snapshot
     gravado no ``publish`` (imutavel, por tier). Le zero byte; o sha256 completo
     continua sendo calculado - sempre - mas na auditoria assincrona, fora do flock.
 
-: o ``ctime_ns`` entrou na identidade (divida da). ``mtime`` pode ser
+    t1784: o ``ctime_ns`` entrou na identidade (divida da t1782). ``mtime`` pode ser
     restaurado por quem adultera (``os.utime``); ``ctime`` so muda pelo kernel e nao
     pode ser reescrito por ``utime``/``utimensat``, entao uma troca de conteudo com
     mtime preservado passa a ser pega tambem no stat, e nao so na auditoria.
@@ -87,7 +87,7 @@ def stat_snapshot(directory, names=FILES):
 def stat_matches(directory, stored):
     """Compara o snapshot de identidade (O(1) por membro). Devolve (ok, motivo).
 
- Compara apenas os campos GRAVADOS: um snapshot de 3 campos (, sem ctime)
+    Compara apenas os campos GRAVADOS: um snapshot de 3 campos (t1782, sem ctime)
     continua valendo e e atualizado para 4 no proximo publish/pin de baseline; um de
     4 campos exige tamanho+inode+mtime+ctime iguais.
     """
@@ -119,7 +119,7 @@ def usage(root):
 
 
 class AsyncVerifier:
-    """sha256 completo do trio FORA do flock, para auditoria ().
+    """sha256 completo do trio FORA do flock, para auditoria (t1782).
 
     O pin quente paga so ``stat_snapshot`` (tamanho/inode/mtime) contra o snapshot
     imutavel gravado no publish; o hash completo continua sendo calculado - sempre -
@@ -140,7 +140,7 @@ class AsyncVerifier:
         self.counts = {'queued': 0, 'ok': 0, 'mismatch': 0, 'skipped': 0, 'absent': 0,
                        'error': 0, 'dropped': 0, 'retried': 0, 'swept': 0}
         self.recent = deque(maxlen=self.capacity)
-        #: a fila deixou de ser 'dispare e esqueca'. Todo job fica em ``pending``
+        # t1784: a fila deixou de ser 'dispare e esqueca'. Todo job fica em ``pending``
         # ate um veredito definitivo (ok/mismatch/skipped); erro/ausencia/fila cheia
         # voltam com backoff e a varredura periodica reaudita o que ja foi aprovado.
         self.retry_s = max(0.0, float(retry_s))
@@ -230,7 +230,7 @@ class AsyncVerifier:
             log.warning('tier_audit_error %s', _jd({'error': type(exc).__name__}))
 
     def _sweep(self):
-        """Reenfileira o que falhou/caiu e reaudita o que ficou velho ().
+        """Reenfileira o que falhou/caiu e reaudita o que ficou velho (t1784).
 
         Rodada no maximo uma vez por ``tick`` (o ``get`` com timeout e o relogio);
         sem polling agressivo e sem tocar o flock de quem esta lendo.
@@ -343,7 +343,7 @@ class AsyncVerifier:
                                 generation=generation, key=key)
         self._forget(generation, directory, tier)
 
-    # -- estado do pending (: retry + varredura periodica) -----------
+    # -- estado do pending (t1784: retry + varredura periodica) -----------
     def _approved(self, generation, directory, tier):
         ident = self._ident(generation, directory, tier)
         with self._mu:
@@ -412,22 +412,22 @@ class TierStore:
         self.hot_ttl_s = hot_ttl_s
         self.cold_ttl_s = cold_ttl_s
         self.privacy = privacy
-        #/P1: 'copia em voo' entra na DEMANDA, nunca no veredito duro.
+        # t1780/P1: 'copia em voo' entra na DEMANDA, nunca no veredito duro.
         self.inflight_accounting = bool(inflight_accounting)
-        #/P3: primeiro passo da demotion poupa o prefixo quente (segundo
+        # t1780/P3: primeiro passo da demotion poupa o prefixo quente (segundo
         # passo mantem a garantia de espaco, como o spare_prefix_pages do fork).
         self.prefix_protect = bool(prefix_protect)
         self.prefix_spare_age_s = prefix_spare_age_s
         self.budget_log = budget_log
-        #: caminho quente do restore verifica tamanho/inode/mtime contra o
+        # t1782: caminho quente do restore verifica tamanho/inode/mtime contra o
         # snapshot imutavel e manda o sha256 completo para auditoria assincrona.
         self.stat_verify = bool(stat_verify)
-        #: copia+fsync da demotion fora do flock global, com commit atomico.
+        # t1782: copia+fsync da demotion fora do flock global, com commit atomico.
         self.demote_outside_lock = bool(demote_outside_lock)
         self.audit = (AsyncVerifier(self, max_queue=audit_queue, retry_s=audit_retry_s,
                                     sweep_s=audit_sweep_s)
                       if self.stat_verify else None)
-        #/P2: pre-busca do trio (page cache/tmpfs) enquanto o pedido espera.
+        # t1784/P2: pre-busca do trio (page cache/tmpfs) enquanto o pedido espera.
         # Desligada por default; advisory, nunca decide espaco nem veredito.
         self.prefetch = None
         if prefetch:
@@ -626,7 +626,7 @@ class TierStore:
             with phase('usage'):
                 hot_used = usage(self.hot)
             if hot_used + reserved + bound > self.cap:
-                # Veredito DURO: so free real, nunca a copia em voo (/P1).
+                # Veredito DURO: so free real, nunca a copia em voo (t1780/P1).
                 # 'settlar' antes de falhar e do chamador (ver demand_bytes).
                 self.note_budget(db, reason='reserve_refused', hot_used=hot_used, reserved=reserved)
                 raise HotBudgetRefused('hot budget; schedule demotion and retry, preserve dirty KV')
@@ -645,7 +645,7 @@ class TierStore:
             syncdir(self.hot)
         return gid, self.path(self.hot, gid, True)
 
-    # ------------------------------------------------------------------
+    # ------------------------------------------------------------------ t1780
     def inflight_locked(self, db):
         """Bytes de geracoes com copia/publicacao em voo (fonte do credito na demanda).
 
@@ -659,7 +659,7 @@ class TierStore:
         return sum(int(r['used'] or r['reserved'] or 0) for r in rows)
 
     def settle_inflight(self, timeout_s=2.0, *, poll_s=0.05):
-        """Espera a copia em voo pousar antes de decidir espaco (/P1).
+        """Espera a copia em voo pousar antes de decidir espaco (t1780/P1).
 
         Receita do fork (``context.cpp:2830-2850``): 'settlar' os lotes em voo antes
         do veredito duro, em vez de demover mais por ver menos espaco livre.
@@ -689,7 +689,7 @@ class TierStore:
         return max(0, shortfall), inflight
 
     def budget(self, reason='query'):
-        """Linha de orcamento auditavel: S+E+R+F == pool, por geracao (/P1).
+        """Linha de orcamento auditavel: S+E+R+F == pool, por geracao (t1780/P1).
 
         Termos calculados de forma independente no ledger, para que uma contagem
         dupla (o bug que o fork mediu como auto-amplificacao de demotion) quebre a
@@ -771,7 +771,7 @@ class TierStore:
         self.last_budget = line
         return line
 
-    # --------------------------------------------------------------
+    # -------------------------------------------------------------- t1782
     def attach_recorder(self, recorder):
         """Anel de fases do adapter; a auditoria assincrona reporta no mesmo lugar."""
         self.recorder = recorder
@@ -792,7 +792,7 @@ class TierStore:
     def stop_audit(self, timeout=5.0):
         return True if self.audit is None else self.audit.stop(timeout)
 
-    # --------------------------------------------------------------
+    # -------------------------------------------------------------- t1784
     def prefetch_trio(self, key, *, directory=None, members=None, tier='hot', generation=None):
         """Agenda a leitura antecipada do trio de ``key`` (P2). Devolve um job ou None.
 
@@ -827,7 +827,7 @@ class TierStore:
         return None if self.prefetch is None else self.prefetch.stats()
 
     def record_stats_locked(self, db, gid, tier, directory, manifest):
-        """Grava o snapshot de identidade do trio para o pin O(1) ()."""
+        """Grava o snapshot de identidade do trio para o pin O(1) (t1782)."""
         try:
             snap = stat_snapshot(directory, sorted(json.loads(manifest)))
         except (OSError, Refused) as exc:
@@ -972,7 +972,7 @@ class TierStore:
             db.execute('DELETE FROM publish_intents WHERE generation=?', (gid,))
             if is_private or self.is_private(db, gid):
                 db.execute('INSERT OR IGNORE INTO private_generations VALUES (?)', (gid,))
-            #: snapshot de identidade do trio quente, atrelado a ESTE manifesto.
+            # t1782: snapshot de identidade do trio quente, atrelado a ESTE manifesto.
             # Rename no mesmo fs preserva inode/mtime, entao o snapshot vale para o
             # diretorio final e o pin passa a pagar O(1) por membro.
             self._ensure_stats_locked(db, gid, 'hot', self.path(self.hot, gid), manifest)
@@ -982,8 +982,8 @@ class TierStore:
     def pin(self, key):
         """Resolve + verifica + pin duravel.
 
- media o sha256 do trio inteiro (1543 ms para 384 MiB) DENTRO do flock
- global no caminho quente do restore. muda isso atras de ``stat_verify``:
+        t1780 media o sha256 do trio inteiro (1543 ms para 384 MiB) DENTRO do flock
+        global no caminho quente do restore. t1782 muda isso atras de ``stat_verify``:
 
         * caminho quente = ``stat_snapshot`` (tamanho/inode/mtime) por membro contra o
           snapshot imutavel gravado no publish -> O(1), sem ler um byte;
@@ -1023,7 +1023,7 @@ class TierStore:
                     mode = 'stat'
                     audit_job = (row['id'], directory, row['manifest'], tier, key)
                     if any(len(ident) < 4 for ident in stored.values()):
-                        #: snapshot legado (sem ctime) vale para este pin, mas e
+                        # t1784: snapshot legado (sem ctime) vale para este pin, mas e
                         # regravado com a identidade nova (O(1), sem hash).
                         with phase('stat_snapshot'):
                             self.record_stats_locked(db, row['id'], tier, directory, row['manifest'])
@@ -1147,7 +1147,7 @@ class TierStore:
     def _prefix_spared(self, db, row, now_ns):
         """Prefixo quente: head de chave com uso recente (o que a retomada vai querer).
 
- Analogo do ``spare_prefix_pages`` do fork (/B8): a demotion corre do mais
+        Analogo do ``spare_prefix_pages`` do fork (t1779/B8): a demotion corre do mais
         antigo para o mais novo e, sem isto, come exatamente o prefixo que a captura
         ia publicar. Aqui a unidade e a geracao-head de uma chave, nao a pagina.
         """
@@ -1164,14 +1164,14 @@ class TierStore:
         No pin can race the copy. Cold originals remain for direct restores;
         no promotion/cold GC required by this policy.
 
- Com ``prefix_protect`` (/P3) a selecao e em dois passos: o primeiro
+        Com ``prefix_protect`` (t1780/P3) a selecao e em dois passos: o primeiro
         poupa o prefixo quente, o segundo (``pressure`` ou sem candidato) ignora a
         protecao para NAO quebrar a garantia de espaco - o mesmo desenho do fork.
 
- Com ``demote_outside_lock`` () a selecao+claim acontecem no flock (curto),
+        Com ``demote_outside_lock`` (t1782) a selecao+claim acontecem no flock (curto),
         a COPIA e o FSYNC rodam fora dele (``copy_lock``, so entre copiadores) e o
         commit no ledger e atomico. Consequencia medida: um pin de trio que NAO esta
- sendo demovido deixa de esperar a copia (2 246 ms -> ~50 ms na).
+        sendo demovido deixa de esperar a copia (2 246 ms -> ~50 ms na t1780).
         """
         claim = None
         with self.lock() as db:
@@ -1290,11 +1290,11 @@ class TierStore:
         """Demote hot objects older than hot_ttl_s to cold (or expire if private),
         and delete cold objects older than cold_ttl_s along with head/index.
 
- (divida da): com ``demote_outside_lock`` a demotion de TTL usa o
+        t1784 (divida da t1782): com ``demote_outside_lock`` a demotion de TTL usa o
         MESMO fluxo da demotion sob demanda - claim no flock (curto), copia+fsync fora
         dele (``copy_lock``) e commit atomico. O ``fault('copy_fsynced')`` de um trio
         de 1,4 GiB a 80% de fsync deixava de custar 26-33 s com o ledger travado para
- qualquer pin. Sem a flag o caminho e byte-identico ao da.
+        qualquer pin. Sem a flag o caminho e byte-identico ao da t1780/t1782.
         """
         now_ns = time.time_ns() if now is None else int(now * 1e9 if now < 1e12 else now)
         actions = {'demoted_hot': [], 'expired_hot_private': [], 'expired_cold': []}

@@ -6,15 +6,23 @@ de `config.py` (movidas verbatim).
 from __future__ import annotations
 
 import ipaddress
+import math
+import re
 from dataclasses import fields
 from typing import Any
 from urllib.parse import urlsplit
 
 import yaml
 
-from .schema import (AdmissionCfg, BackendCfg, Config, Handoff35, HandoffV4Cfg, ModePolicy,
-                     ParkModeCfg, PlacementCfg, ProductCfg, Settings, TestJobsBoard,
-                     TestJobsCfg, TestJobsPolicy, UnitCfg, UnitModePolicy, UnitsCfg)
+from .schema import (ActuatorCfg, ActuatorEngineCfg, AdmissionCfg, BackendCfg, Config,
+                     Handoff35, HandoffV4Cfg, ModePolicy, OnDemandCfg, OnDemandSetupCfg,
+                     ParkModeCfg, PlacementCfg, ProductCfg, ProductContractCfg, SchedulerCfg,
+                     Settings, SttCfg, SttOnDemandCfg, TestJobsBoard, TestJobsCfg, TestJobsPolicy, UnitCfg,
+                     UnitModePolicy, UnitsCfg, VaultCfg, VirtSlotsCfg, HealthBridgeCfg)
+
+#: Nome seguro para host/unit do atuador (forced-command do engine-ctl, sem shell).
+_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9@._-]{0,127}$")
+
 
 def _build(cls, data: dict[str, Any]):
     allowed = {f.name for f in fields(cls)}
@@ -24,10 +32,30 @@ def _build(cls, data: dict[str, Any]):
     return cls(**data)
 
 
+def _validate_versions(raw: Any, label: str) -> None:
+    """t2415: `state_versions_aceitos` e lista de inteiros >= 1 (vazia = so a nativa).
+
+    A lista vazia e o default e significa "vale `state_version`": a config antiga continua
+    valida byte a byte; a lista so serve para a janela de transicao (ex.: `[4, 5]`).
+    """
+    if raw is None:
+        return
+    if not isinstance(raw, (list, tuple)):
+        raise ValueError(f"{label}: deve ser lista de versoes")
+    if any(type(v) is not int or v < 1 for v in raw):
+        raise ValueError(f"{label}: versoes inteiras >= 1")
+
+
 def _backend(d: dict[str, Any]) -> BackendCfg:
     d = dict(d)
     pol = d.pop("mode_policy", None) or {}
     b = _build(BackendCfg, d)
+    if b.slot_pick not in ("proxy", "engine"):
+        raise ValueError(f"backend {b.name}: slot_pick deve ser 'proxy' ou 'engine'")
+    if b.permit_wait not in ("legacy", "deadline"):
+        raise ValueError(f"backend {b.name}: permit_wait deve ser 'legacy' ou 'deadline'")
+    if b.slot_pick == "engine" and b.router:
+        raise ValueError(f"backend {b.name}: slot_pick='engine' exige backend direto (router depende do slot reservado)")
     b.mode_policy = _build(ModePolicy, pol)
     if b.router:
         if not b.modes or any(not v for v in b.modes.values()):
@@ -59,7 +87,7 @@ def _backend(d: dict[str, Any]) -> BackendCfg:
 
 
 def _executor_url(url: str, board: str) -> None:
-    """URL do executor so faz sentido dentro da rede interna, sem credencial embutida ()."""
+    """URL do executor so faz sentido dentro da rede interna, sem credencial embutida (t1767)."""
     parts = urlsplit(url)
     if parts.scheme not in ("http", "https"):
         raise ValueError(f"testjobs: placa {board} executor_url deve ser http(s)")
@@ -108,7 +136,7 @@ def _testjobs(raw: dict[str, Any], names: set[str]) -> TestJobsCfg:
             _executor_url(board.executor_url, name)
             if not board.executor_job_root:
                 raise ValueError(f"testjobs: placa {name} com executor_url exige executor_job_root")
-        #: `allow_gpu_jobs` sem `executor_url` continua sendo o caminho local do protótipo
+        # t1767: `allow_gpu_jobs` sem `executor_url` continua sendo o caminho local do protótipo
         # (pool co-localizado com a GPU). Em produção o job de GPU vai pelo executor do CT da
         # placa; sem um dos dois, admitir GPU seria abrir uma janela que não existe.
         built[name] = board
@@ -159,9 +187,103 @@ def _placement(raw: dict[str, Any], mode: str, units: dict[str, UnitCfg]) -> Pla
     return p
 
 
-def _units(raw: dict[str, Any], backends: set[str]) -> UnitsCfg:
-    """Bloco `settings.units` (/R7). Chave desconhecida reprova, como no resto da config.
+def _health_bridges(raw: Any, backends: set[str]) -> list[HealthBridgeCfg]:
+    """Parseia/valida `units.scheduler.health_bridges` (lista de pontes, R1c/t2156).
 
+    Cada ponte cobre um conjunto de backends (uma maquina de GPU) e tem o UUID da placa
+    dela. Regras: URL http(s), timeout > 0, `max_age_s` >= 0, `engines` nao vazio com
+    backend existente na config e unit nao vazia, e **nenhum backend em duas pontes**
+    (o pool nao saberia qual UUID/prova vale).
+    """
+    if raw is None or raw == []:
+        return []
+    if not isinstance(raw, list):
+        raise ValueError("units.scheduler.health_bridges: deve ser uma lista")
+    out: list[HealthBridgeCfg] = []
+    owner: dict[str, str] = {}
+    for idx, item in enumerate(raw):
+        where = f"units.scheduler.health_bridges[{idx}]"
+        if not isinstance(item, dict):
+            raise ValueError(f"{where}: deve ser um mapa")
+        cfg = _build(HealthBridgeCfg, dict(item))
+        cfg.url = str(cfg.url or "").strip()
+        if not cfg.url.startswith(("http://", "https://")):
+            raise ValueError(f"{where}.url deve ser http(s)://")
+        if cfg.timeout_s <= 0:
+            raise ValueError(f"{where}.timeout_s deve ser positivo")
+        if cfg.max_age_s < 0:
+            raise ValueError(f"{where}.max_age_s negativo")
+        if cfg.min_vram_gib < 0:
+            raise ValueError(f"{where}.min_vram_gib negativo")
+        # t2413/F-086: histerese do coletor (0/negativo nao faz sentido; 1 = fail-closed de
+        # uma amostra, comportamento antigo).
+        if type(cfg.absent_after) is not int or cfg.absent_after < 1:
+            raise ValueError(f"{where}.absent_after deve ser inteiro >= 1")
+        if cfg.absent_hold_s < 0:
+            raise ValueError(f"{where}.absent_hold_s negativo")
+        if not cfg.engines:
+            raise ValueError(f"{where}.engines: ponte sem nenhum backend")
+        unknown = set(cfg.engines) - backends
+        if unknown:
+            raise ValueError(f"{where}.engines: backend desconhecido {sorted(unknown)}")
+        if any(not str(v).strip() for v in cfg.engines.values()):
+            raise ValueError(f"{where}.engines: unit vazia")
+        for backend in cfg.engines:
+            if backend in owner:
+                raise ValueError(
+                    f"{where}.engines: backend {backend} ja pertence a {owner[backend]}")
+            owner[backend] = where
+        if any(prev.url == cfg.url for prev in out):
+            raise ValueError(f"{where}.url duplicada: {cfg.url}")
+        cfg.expected_uuid = str(cfg.expected_uuid or "").strip()
+        cfg.engines = {str(k): str(v).strip() for k, v in cfg.engines.items()}
+        out.append(cfg)
+    return out
+
+
+def _actuator(raw: dict[str, Any], backends: set[str]) -> ActuatorCfg:
+    """Parseia/valida `units.actuator` (t2160): o pool sobe/desce a engine do backend.
+
+    O comando e **argv** (nunca shell) e so aceita `{host}`/`{action}`/`{unit}`; `host`
+    e `unit` precisam casar com um padrao estrito de nome (sem espaco, barra ou `;`) para
+    que a config nao vire injecao de linha de comando no forced-command do `engine-ctl`.
+    """
+    if not isinstance(raw, dict):
+        raise ValueError("units.actuator: deve ser um mapa")
+    raw = dict(raw)
+    raw_engines = raw.pop("engines", None) or {}
+    if not isinstance(raw_engines, dict):
+        raise ValueError("units.actuator.engines: deve ser um mapa")
+    cfg = _build(ActuatorCfg, raw)
+    cfg.engines = {}
+    for name, eng in raw_engines.items():
+        if name not in backends:
+            raise ValueError(f"units.actuator.engines: backend inexistente {name}")
+        if not isinstance(eng, dict):
+            raise ValueError(f"units.actuator.engines.{name}: deve ser um mapa")
+        item = _build(ActuatorEngineCfg, dict(eng))
+        item.host = str(item.host or "").strip()
+        item.unit = str(item.unit or "").strip()
+        for label, value in (("host", item.host), ("unit", item.unit)):
+            if not _NAME_RE.match(value):
+                raise ValueError(f"units.actuator.engines.{name}.{label} invalido: {value!r}")
+        cfg.engines[name] = item
+    if cfg.start_timeout_s <= 0 or cfg.stop_timeout_s <= 0 or cfg.action_timeout_s <= 0:
+        raise ValueError("units.actuator: timeouts devem ser > 0")
+    if not isinstance(cfg.command, list) or not cfg.command \
+            or any(not isinstance(tok, str) or not tok for tok in cfg.command):
+        raise ValueError("units.actuator.command: lista de tokens nao vazios")
+    joined = " ".join(cfg.command)
+    for token in ("{host}", "{action}", "{unit}"):
+        if token not in joined:
+            raise ValueError(f"units.actuator.command: sem {token}")
+    if cfg.enabled and not cfg.engines:
+        raise ValueError("units.actuator: enabled sem engines")
+    return cfg
+
+
+def _units(raw: dict[str, Any], backends: set[str]) -> UnitsCfg:
+    """Bloco `settings.units` (t2098/R7). Chave desconhecida reprova, como no resto da config.
     Inerte quando `enabled` e falso, mas continua validado: a config viva nao pode ganhar
     um bloco que so quebra quando alguem liga a flag.
     """
@@ -173,11 +295,67 @@ def _units(raw: dict[str, Any], backends: set[str]) -> UnitsCfg:
     raw_products = raw.pop("products", None) or {}
     raw_policy = raw.pop("policy", None) or {}
     admission = raw.pop("admission", None) or {}
-    handoff = raw.pop("handoff", None) or {}
+    handoff = dict(raw.pop("handoff", None) or {})
+    raw_per_product = handoff.pop("per_product", None) or {}
+    raw_scheduler = dict(raw.pop("scheduler", None) or {})
+    # t2160: `units.actuator` e bloco proprio (backend -> host/unit que o pool sobe/desce).
+    raw_actuator = dict(raw.pop("actuator", None) or {})
+    # t2198/P1: `units.on_demand` e bloco proprio (troca automatica de setup por demanda).
+    raw_on_demand = dict(raw.pop("on_demand", None) or {})
+    # t2155/R1d: `units.scheduler.vault` e bloco proprio (max_bytes/ttl_s de TTL+LRU do
+    # cofre de snapshots v4). `_build` reprova chave desconhecida, entao o pop vem antes.
+    raw_vault = dict(raw_scheduler.pop("vault", None) or {})
+    # G4b/t2299: `units.scheduler.virtual_slots` e bloco proprio (sessoes acima de np,
+    # flag OFF). Mesmo motivo do vault: `_build` reprova chave desconhecida.
+    raw_virt = dict(raw_scheduler.pop("virtual_slots", None) or {})
+    # t2156/R1c: `units.scheduler.health_bridges` e lista de pontes (uma por maquina de
+    # GPU). Tambem tem de sair antes do `_build` (que reprova chave desconhecida).
+    raw_bridges = raw_scheduler.pop("health_bridges", None) or []
     cfg = _build(UnitsCfg, raw)
     cfg.policy = _build(UnitModePolicy, raw_policy)
     cfg.admission = _build(AdmissionCfg, admission)
+    cfg.actuator = _actuator(raw_actuator, backends)
+    cfg.on_demand = _on_demand_block(raw_on_demand)
     cfg.handoff = _build(HandoffV4Cfg, handoff)
+    cfg.scheduler = _build(SchedulerCfg, raw_scheduler)
+    cfg.scheduler.vault = _build(VaultCfg, raw_vault)
+    cfg.scheduler.virtual_slots = _build(VirtSlotsCfg, raw_virt)
+    cfg.scheduler.health_bridges = _health_bridges(raw_bridges, backends)
+    if cfg.scheduler.vault.max_bytes < 0 or cfg.scheduler.vault.ttl_s < 0:
+        raise ValueError("units.scheduler.vault: max_bytes/ttl_s nao podem ser negativos")
+    if cfg.scheduler.vault.sweep_s <= 0:
+        raise ValueError("units.scheduler.vault: sweep_s deve ser > 0")
+    virt = cfg.scheduler.virtual_slots
+    if virt.host_cap_bytes < 0 or virt.restore_mbps < 0 or virt.save_mbps < 0:
+        raise ValueError("units.scheduler.virtual_slots: host_cap_bytes/MBps nao podem ser negativos")
+    if virt.max_park_bytes < 0:
+        raise ValueError("units.scheduler.virtual_slots: max_park_bytes nao pode ser negativo")
+    if virt.kv_bytes_per_token < 0:
+        raise ValueError("units.scheduler.virtual_slots: kv_bytes_per_token nao pode ser negativo")
+    # t2446/F-148: os prazos da reconciliacao do boot (0 = desligado).
+    for campo in ("reconcile_timeout_s", "boot_timeout_s"):
+        valor = getattr(virt, campo)
+        if type(valor) not in (int, float) or not math.isfinite(valor) or valor < 0:
+            raise ValueError(f"units.scheduler.virtual_slots.{campo} deve ser >= 0 e finito")
+    # t2460/F-151: paralelismo da reconciliacao (rollback do lote: `false` = laco antigo).
+    if type(virt.reconcile_parallel) is not bool:
+        raise ValueError("units.scheduler.virtual_slots.reconcile_parallel deve ser booleano")
+    if virt.profile and virt.profile not in ("amd_pair", "3090", "mi50", "cross"):
+        raise ValueError("units.scheduler.virtual_slots: profile deve ser amd_pair|3090|mi50|cross")
+    # t2314: escopo do canario (so estas placas/produtos). Lista vazia = todas.
+    for campo in ("backends", "products"):
+        valor = getattr(virt, campo, None)
+        if not isinstance(valor, list) or any(not isinstance(v, str) or not v for v in valor):
+            raise ValueError(f"units.scheduler.virtual_slots.{campo}: deve ser lista de nomes")
+    fora = sorted(set(virt.backends) - set(backends)) if virt.backends else []
+    if fora:
+        raise ValueError(f"units.scheduler.virtual_slots.backends: placa desconhecida {fora}")
+    if not isinstance(raw_per_product, dict):
+        raise ValueError("units.handoff.per_product: deve ser um mapa")
+    cfg.handoff.per_product = {
+        prod: _build(ProductContractCfg, dict(pc or {}))
+        for prod, pc in raw_per_product.items()
+    }
     if not isinstance(raw_units, dict) or not isinstance(raw_modes, dict) \
             or not isinstance(raw_products, dict):
         raise ValueError("units: units/modes/products devem ser mapas")
@@ -189,6 +367,8 @@ def _units(raw: dict[str, Any], backends: set[str]) -> UnitsCfg:
             raise ValueError(f"units: unidade {name} com arch fora de cuda/hip")
         if u.vram_gib < 0:
             raise ValueError(f"units: unidade {name} com vram_gib negativo")
+        if u.thermal_power_cap_w < 0 or u.thermal_sclk_mhz < 0:
+            raise ValueError(f"units: unidade {name} com parametro termico negativo")
         if u.rpc not in ("", "server", "client"):
             raise ValueError(f"units: unidade {name} com rpc fora de server/client")
     cfg.products = {name: _build(ProductCfg, dict(p or {})) for name, p in raw_products.items()}
@@ -256,6 +436,10 @@ def _units(raw: dict[str, Any], backends: set[str]) -> UnitsCfg:
         raise ValueError("units.admission: limites negativos")
     if not 0 < a.cpu_load_max <= 1:
         raise ValueError("units.admission: cpu_load_max deve estar em (0, 1]")
+    # t2160: nivel de sclk e uma lista de rotulos nao vazios (ids de `pp_dpm_sclk`).
+    lv = cfg.scheduler.rx_thermal_sclk_levels
+    if not isinstance(lv, list) or not lv or any(not str(x).strip() or "," in str(x) for x in lv):
+        raise ValueError("units.scheduler.rx_thermal_sclk_levels: lista de niveis nao vazios")
     unknown = set(a.offload_backends) - backends
     if unknown:
         raise ValueError(f"units.admission: backend desconhecido {sorted(unknown)}")
@@ -271,6 +455,87 @@ def _units(raw: dict[str, Any], backends: set[str]) -> UnitsCfg:
                 raise ValueError(f"units.handoff: {f} obrigatorio")
         if h.state_version < 1:
             raise ValueError("units.handoff: state_version >= 1")
+        # t2415: lista de versoes aceitas (vazia = so `state_version`)
+        _validate_versions(h.state_versions_aceitos, "units.handoff.state_versions_aceitos")
+    for prod, pc in h.per_product.items():
+        if cfg.products and prod not in cfg.products:
+            raise ValueError(f"units.handoff.per_product: produto desconhecido {prod}")
+        for f in ("family", "kv_layout", "cache_type_k", "cache_type_v"):
+            if not getattr(pc, f):
+                raise ValueError(f"units.handoff.per_product.{prod}: {f} obrigatorio")
+        if pc.state_version < 1:
+            raise ValueError(f"units.handoff.per_product.{prod}: state_version >= 1")
+        _validate_versions(pc.state_versions_aceitos,
+                           f"units.handoff.per_product.{prod}.state_versions_aceitos")
+    sc = cfg.scheduler
+    if (not isinstance(sc.gpu_queue_sources, dict)
+            or any(u not in cfg.units or not isinstance(b, str) or not b
+                   for u, b in sc.gpu_queue_sources.items())):
+        raise ValueError("units.scheduler.gpu_queue_sources: unidade/placa invalida")
+    if sc.gpu_window_restore_s < 0 or sc.gpu_window_unknown_retry_s < 1:
+        raise ValueError("units.scheduler: tempos gpu_window invalidos")
+    if not 0 <= sc.gpu_window_poll_s <= 5:
+        raise ValueError("units.scheduler.gpu_window_poll_s deve estar em [0, 5] s")
+    # t2318: failover/volta sob demanda (adendo do dono). 0 desliga a espera do pedido
+    # (volta a responder 503 na hora) mas nunca o registro de demanda.
+    if not 0 <= sc.gpu_window_demand_hold_s <= 600:
+        raise ValueError("units.scheduler.gpu_window_demand_hold_s deve estar em [0, 600] s")
+    if not 0 <= sc.gpu_window_idle_return_s <= 86400:
+        raise ValueError("units.scheduler.gpu_window_idle_return_s deve estar em [0, 86400] s")
+    if not isinstance(sc.gpu_window_products, dict):
+        raise ValueError("units.scheduler.gpu_window_products: mapa esperado")
+    for product, rule in sc.gpu_window_products.items():
+        if product not in cfg.products or not isinstance(rule, dict) or set(rule) - {
+            "enabled", "priority", "min_ctx", "min_np", "allow_displace", "np_floor"
+        }:
+            raise ValueError("units.scheduler.gpu_window_products: regra invalida")
+        if rule.get("np_floor", "declared") not in ("declared", "configured"):
+            raise ValueError(f"gpu_window_products.{product}.np_floor: declared|configured")
+        for key in ("priority", "min_ctx", "min_np"):
+            if key in rule and (type(rule[key]) is not int or rule[key] < 0):
+                raise ValueError(f"gpu_window_products.{product}.{key}: inteiro >= 0")
+        for key in ("enabled", "allow_displace"):
+            if key in rule and type(rule[key]) is not bool:
+                raise ValueError(f"gpu_window_products.{product}.{key}: booleano esperado")
+    if sc.max_queue_depth < 1:
+        raise ValueError("units.scheduler: max_queue_depth >= 1")
+    if sc.interactive_timeout_s <= 0 or sc.batch_timeout_s <= 0:
+        raise ValueError("units.scheduler: timeouts devem ser positivos")
+    if sc.max_consecutive_interactive < 1:
+        raise ValueError("units.scheduler: max_consecutive_interactive >= 1")
+    if sc.request_id_ttl_s <= 0:
+        raise ValueError("units.scheduler: request_id_ttl_s deve ser positivo")
+    if sc.request_id_max_entries < 1:
+        raise ValueError("units.scheduler: request_id_max_entries >= 1")
+    if sc.gpu_vram_min_gib < 0:
+        raise ValueError("units.scheduler: gpu_vram_min_gib negativo")
+    if sc.health_bridge_url:
+        if not sc.health_bridge_url.startswith(("http://", "https://")):
+            raise ValueError("units.scheduler.health_bridge_url deve ser http(s)://")
+        if sc.health_bridge_timeout_s <= 0:
+            raise ValueError("units.scheduler.health_bridge_timeout_s deve ser positivo")
+        if sc.health_bridge_max_age_s < 0:
+            raise ValueError("units.scheduler.health_bridge_max_age_s negativo")
+        # t2413/F-086: histerese do coletor na forma antiga (uma ponte).
+        if type(sc.health_bridge_absent_after) is not int or sc.health_bridge_absent_after < 1:
+            raise ValueError("units.scheduler.health_bridge_absent_after deve ser inteiro >= 1")
+        if sc.health_bridge_absent_hold_s < 0:
+            raise ValueError("units.scheduler.health_bridge_absent_hold_s negativo")
+        unknown_bridge = set(sc.health_bridge_engines) - backends
+        if unknown_bridge:
+            raise ValueError(
+                f"units.scheduler.health_bridge_engines: backend desconhecido {sorted(unknown_bridge)}")
+        if any(not str(v).strip() for v in sc.health_bridge_engines.values()):
+            raise ValueError("units.scheduler.health_bridge_engines: unit vazia")
+    elif sc.health_bridge_engines:
+        raise ValueError("units.scheduler.health_bridge_engines exige health_bridge_url")
+    if sc.health_bridges and sc.health_bridge_url:
+        raise ValueError("units.scheduler: use `health_bridges` OU `health_bridge_url` "
+                         "(as duas formas juntas deixam ambiguo qual ponte vale)")
+    for f in ("batch_max_wait_boost_s", "migration_saturation_wait_s",
+              "rx_thermal_power_cap_w", "rx_thermal_sclk_mhz"):
+        if getattr(sc, f) < 0:
+            raise ValueError(f"units.scheduler: {f} negativo")
     for f in ("mode_min_s", "mode_dwell_s", "mode_switch_timeout_s", "drain_timeout_s",
               "mode_fail_backoff_s", "eval_interval_s"):
         if getattr(cfg, f) < 0:
@@ -280,6 +545,175 @@ def _units(raw: dict[str, Any], backends: set[str]) -> UnitsCfg:
     for f in ("drain_timeout_s", "switch_timeout_s", "fail_backoff_s", "eval_interval_s"):
         if getattr(cfg.policy, f) < 0:
             raise ValueError(f"units.policy: {f} negativo")
+    _on_demand(cfg)
+    return cfg
+
+
+def _on_demand_block(raw: dict[str, Any]) -> OnDemandCfg:
+    """Monta `units.on_demand` (t2198/P1 escalar; t2317 lista em `profiles`).
+
+    Forma antiga: `on_demand: {enabled, product, setup, back_setup, ...}` = UM perfil.
+    Forma nova:    `on_demand: {enabled, profiles: [{product, setup, ...}, ...]}`.
+    Nas duas, o `enabled` do bloco e o MESTRE: perfil so' e' ligado com ele ligado. Em
+    `profiles` o `enabled` de cada item e' opcional (default true) e serve para desligar
+    UM perfil sem tirar o bloco do ar.
+    """
+    raw = dict(raw or {})
+    raw_profiles = raw.pop("profiles", None)
+    if raw_profiles is None:
+        od = _build(OnDemandSetupCfg, raw)          # forma escalar (compatibilidade)
+        return OnDemandCfg(enabled=od.enabled, profiles=[od])
+    master = raw.pop("enabled", False)
+    if type(master) is not bool:
+        raise ValueError("units.on_demand.enabled: booleano esperado")
+    if raw:
+        raise ValueError("units.on_demand: com `profiles` o bloco so' declara `enabled` "
+                         f"(sobrou {sorted(raw)})")
+    if not isinstance(raw_profiles, list):
+        raise ValueError("units.on_demand.profiles: lista esperada")
+    profiles: list[OnDemandSetupCfg] = []
+    for item in raw_profiles:
+        if not isinstance(item, dict):
+            raise ValueError("units.on_demand.profiles: cada perfil deve ser um mapa")
+        item = dict(item)
+        pedido = item.pop("enabled", True)
+        if type(pedido) is not bool:
+            raise ValueError("units.on_demand.profiles[].enabled: booleano esperado")
+        prof = _build(OnDemandSetupCfg, item)
+        prof.enabled = bool(master) and pedido
+        profiles.append(prof)
+    return OnDemandCfg(enabled=bool(master), profiles=profiles)
+
+
+def _on_demand(cfg: UnitsCfg) -> None:
+    """Valida `units.on_demand` (t2198/P1; lista de perfis na t2317).
+
+    Inerte quando o bloco `enabled` e falso, mas continua validado (a config viva nao ganha
+    bloco que so quebra quando alguem liga a flag). Para CADA perfil ligado, exige: setup de
+    destino conhecido que sirva o produto, setup de volta (default `default_mode`) que
+    **nao** sirva esse produto (senao a troca nao teria efeito), produto declarado nos dois
+    modos e tempo positivo. Dois perfis para o MESMO produto sao recusados (ambiguo qual
+    setup atenderia) e dois perfis nao podem disputar o mesmo setup.
+    """
+    od = cfg.on_demand
+    seen: dict[str, str] = {}
+    setups: dict[str, str] = {}
+    for prof in od.profiles:
+        if (prof.wait_s <= 0 or prof.idle_s < 0 or prof.dwell_s < 0
+                or prof.defer_max_s < 0 or prof.min_dwell_s < 0):
+            raise ValueError("units.on_demand: wait_s deve ser > 0 e os demais tempos >= 0")
+        if type(prof.hold) is not bool:
+            raise ValueError("units.on_demand: hold deve ser booleano (true|false)")
+        if type(prof.retry_after_s) is not int or prof.retry_after_s < 1:
+            raise ValueError("units.on_demand: retry_after_s deve ser inteiro >= 1")
+        if prof.demand_ttl_s < 0:
+            raise ValueError("units.on_demand: demand_ttl_s nao pode ser negativo")
+        if not prof.enabled:
+            # Perfil dormente: valida o que e' local (tempos acima) e nao exige modo/produto
+            # — e' assim que se deixa um perfil pronto para ligar sem reescrever o bloco.
+            continue
+        if not (cfg.enabled and cfg.scheduler.enabled):
+            raise ValueError("units.on_demand: enabled exige `units.enabled` e "
+                             "`units.scheduler.enabled`")
+        if not prof.product or not prof.setup:
+            raise ValueError("units.on_demand: enabled exige `product` e `setup`")
+        if prof.product in seen:
+            raise ValueError(f"units.on_demand: produto {prof.product} em dois perfis")
+        seen[prof.product] = prof.setup
+        if prof.setup in setups:
+            raise ValueError(f"units.on_demand: setup {prof.setup} em dois perfis "
+                             f"({setups[prof.setup]}, {prof.product})")
+        setups[prof.setup] = prof.product
+        if prof.setup not in cfg.modes:
+            raise ValueError(f"units.on_demand.setup: modo desconhecido {prof.setup}")
+        back = prof.back_setup or cfg.default_mode
+        if back not in cfg.modes:
+            raise ValueError(f"units.on_demand.back_setup: modo desconhecido {back}")
+        if back == prof.setup:
+            raise ValueError("units.on_demand: back_setup igual ao setup de destino")
+        if prof.product not in cfg.products:
+            raise ValueError(f"units.on_demand.product: produto nao declarado {prof.product}")
+
+        def _serves(mode: str) -> bool:
+            return any(p.product == prof.product for p in cfg.modes[mode].placements)
+
+        if not _serves(prof.setup):
+            raise ValueError(f"units.on_demand: modo {prof.setup} nao serve o produto "
+                             f"{prof.product}")
+        if _serves(back):
+            raise ValueError(f"units.on_demand: modo de volta {back} tambem serve "
+                             f"{prof.product} (a troca nao teria efeito)")
+
+
+def _stt(raw: dict, settings: Settings) -> SttCfg:
+    raw = dict(raw)
+    profile = _build(SttOnDemandCfg, raw.pop("on_demand", None) or {})
+    cfg = _build(SttCfg, raw)
+    cfg.on_demand = profile
+    if not cfg.cpu_url:
+        raise ValueError("stt: cpu_url obrigatório")
+    _executor_url(cfg.cpu_url, "stt.cpu_url")
+    if not isinstance(cfg.ffmpeg_path, str) or (cfg.ffmpeg_path and not cfg.ffmpeg_path.startswith('/')):
+        raise ValueError("stt: ffmpeg_path deve ser caminho absoluto")
+    if type(profile.enabled) is not bool:
+        raise ValueError("stt: on_demand.enabled deve ser booleano")
+    for value in (cfg.cpu_timeout_s, cfg.upload_timeout_s, profile.ready_s,
+                  profile.inference_s, profile.idle_s):
+        if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+            raise ValueError("stt: tempos devem ser positivos e finitos")
+    # t2441: 0 desliga a espera (comportamento anterior); o teto existe para a espera
+    # nunca ser a causa de um timeout do cliente (LiteLLM stt/whisper-turbo = 380 s).
+    if (type(profile.wait_s) not in (int, float) or not math.isfinite(profile.wait_s)
+            or not 0 <= profile.wait_s <= 120):
+        raise ValueError("stt: on_demand.wait_s deve estar entre 0 e 120 s")
+    # t2471/D-01 (F-184): orcamento por motivo. `None` = usa `wait_s`; 0 = nao espera por
+    # aquele motivo. Mesmo teto do `wait_s` para nao virar timeout do cliente.
+    for nome in ("wait_window_s", "wait_busy_s"):
+        valor = getattr(profile, nome)
+        if valor is None:
+            continue
+        if (type(valor) not in (int, float) or not math.isfinite(valor)
+                or not 0 <= valor <= 120):
+            raise ValueError(f"stt: on_demand.{nome} deve estar entre 0 e 120 s (ou nulo)")
+    # t2471/D-02 (F-184): politica do sidecar quente. `idle_max_s` e' o teto absoluto da
+    # politica `window` (sem ele a VRAM ficaria presa indefinidamente).
+    if profile.idle_policy not in ("idle", "window"):
+        raise ValueError("stt: on_demand.idle_policy deve ser 'idle' ou 'window'")
+    if (type(profile.idle_max_s) not in (int, float) or not math.isfinite(profile.idle_max_s)
+            or profile.idle_max_s <= 0):
+        raise ValueError("stt: on_demand.idle_max_s deve ser positivo e finito")
+    # t2447: hedge (CPU em paralelo). Booleano de verdade e um teto de ETA utilizavel.
+    if type(profile.hedge) is not bool:
+        raise ValueError("stt: on_demand.hedge deve ser booleano")
+    if (type(profile.hedge_gpu_eta_s) not in (int, float)
+            or not math.isfinite(profile.hedge_gpu_eta_s)
+            or not 0 <= profile.hedge_gpu_eta_s <= 120):
+        raise ValueError("stt: on_demand.hedge_gpu_eta_s deve estar entre 0 e 120 s")
+    if (type(cfg.max_file_bytes) is not int or not 0 < cfg.max_file_bytes <= 25 * 1024**2
+            or type(cfg.max_requests) is not int or not 0 < cfg.max_requests <= 8):
+        raise ValueError("stt: limites de arquivo ou concorrência inválidos")
+    if profile.enabled:
+        _executor_url(profile.url, "stt.on_demand.url")
+        units = settings.units
+        sc = units.scheduler
+        if not (settings.client_key_env and units.enabled and sc.enabled and units.actuator.enabled
+                and profile.unit in sc.gpu_queue_sources and settings.testjobs
+                and (settings.testjobs.token_env or settings.testjobs.token_file
+                     or settings.testjobs.token_credential)):
+            raise ValueError("stt GPU exige autenticação, scheduler, fila e atuador")
+        if not all(isinstance(v, str) and _NAME_RE.fullmatch(v)
+                   for v in (profile.host, profile.service)):
+            raise ValueError("stt GPU: host/unit SSH inválidos")
+        if profile.service != "whisper-turbo" or any(
+            e.unit.removesuffix('.service') == profile.service for e in units.actuator.engines.values()
+        ):
+            raise ValueError("stt GPU requer unit própria: whisper-turbo")
+        if not isinstance(profile.setups, list) or not profile.setups or any(
+            not isinstance(mode, str) or mode not in units.modes or not any(
+                p.backend == profile.companion and profile.unit in p.units
+                for p in units.modes[mode].placements) for mode in profile.setups
+        ):
+            raise ValueError("stt GPU: setups devem conter o backend companheiro")
     return cfg
 
 
@@ -294,7 +728,26 @@ def from_dict(d: dict[str, Any]) -> Config:
     raw_h35 = raw_settings.pop("handoff_35b", None) or {}
     raw_tj = raw_settings.pop("testjobs", None) or {}
     raw_units = raw_settings.pop("units", None) or {}
+    raw_stt = raw_settings.pop("stt", None) or {}
     settings = _build(Settings, raw_settings)
+    # t2423/F-095: defaults de corpo por modelo da fachada. Fail-closed nas duas pontas:
+    # um alias que a fachada nao conhece (nunca chegaria na engine) e um valor nao-escalar
+    # (o corpo tem de continuar JSON plano e legivel pela engine) reprovam a config.
+    known_models = set(d.get("models") or [])
+    for b in backends:
+        known_models.update(b.models or ())
+        known_models.update((b.model_aliases or {}).keys())
+    for model, defaults in settings.model_body_defaults.items():
+        if model not in known_models:
+            raise ValueError(f"settings.model_body_defaults: modelo {model!r} nao declarado "
+                             "em `models` nem em nenhum backend/model_aliases")
+        if not isinstance(defaults, dict) or not defaults:
+            raise ValueError(f"settings.model_body_defaults.{model}: mapa nao vazio esperado")
+        for key, value in defaults.items():
+            if not isinstance(key, str) or not key:
+                raise ValueError(f"settings.model_body_defaults.{model}: chave de corpo invalida {key!r}")
+            if isinstance(value, (dict, list)) or value is None:
+                raise ValueError(f"settings.model_body_defaults.{model}.{key}: valor escalar esperado")
     if raw_units:
         settings.units = _units(raw_units, {b.name for b in backends})
     if settings.kv_tiers_prefetch_mode not in ('pagecache', 'tmpfs'):
@@ -306,10 +759,32 @@ def from_dict(d: dict[str, Any]) -> Config:
     for name in ('kv_tiers_prefetch_wait_s', 'kv_tiers_audit_retry_s', 'kv_tiers_audit_sweep_s'):
         if getattr(settings, name) < 0:
             raise ValueError(f'settings.{name} nao pode ser negativo')
+    # t2416/F-088: histerese do caminho direto de saude (sem ponte), coerente com a t2413.
+    if type(settings.health_failures) is not int or settings.health_failures < 1:
+        raise ValueError('settings.health_failures deve ser inteiro >= 1 (1 = fail-closed na 1a amostra)')
+    if settings.health_absent_hold_s < 0:
+        raise ValueError('settings.health_absent_hold_s nao pode ser negativo (0 = sem histerese)')
+    # t2471/F-199: prazo total do `App._start` (0 = desligado, comportamento antigo).
+    if (type(settings.start_timeout_s) not in (int, float)
+            or not math.isfinite(settings.start_timeout_s) or settings.start_timeout_s < 0):
+        raise ValueError('settings.start_timeout_s deve ser numero >= 0 (0 = sem prazo)')
     if raw_h35:
         settings.handoff_35b = _build(Handoff35, raw_h35)
     if raw_tj:
         settings.testjobs = _testjobs(raw_tj, {b.name for b in backends})
+    if raw_stt:
+        settings.stt = _stt(raw_stt, settings)
+    sources = settings.units.scheduler.gpu_queue_sources
+    if sources and not (settings.units.enabled and settings.units.scheduler.enabled):
+        raise ValueError("gpu_queue_sources exige units/scheduler enabled")
+    referenced_units = {u for mode in settings.units.modes.values()
+                        for p in mode.placements for u in p.units}
+    if sources and referenced_units - sources.keys():
+        raise ValueError("gpu_queue_sources: todas as unidades de placements exigem fonte de fila")
+    for unit, board in sources.items():
+        source = settings.testjobs.boards.get(board)
+        if source is None or not source.executor_url:
+            raise ValueError(f"gpu_queue_sources.{unit}: executor nao configurado: {board}")
     h35 = settings.handoff_35b
     if h35.enabled:
         src = next((b for b in backends if b.name == h35.source), None)

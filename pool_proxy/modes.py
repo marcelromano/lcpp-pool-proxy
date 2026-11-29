@@ -96,7 +96,20 @@ class ModeManager:
         # callable opcional: True => nao trocar de modo agora (janela do handoff 35B aberta)
         self.block_switch = None
         self.before_unload = None
+        # t2421 (F-092): epoch autenticada conhecida desta ponta (o `app` liga no BackendState).
+        # Vazio = `desconhecida` na atribuicao do 401; nunca impede nada.
+        self.engine_epoch = None
         self._set_gauge()
+
+    def _auth_observer(self):
+        """Fecho `observe` da leitura autenticada de estado (`discover`), pronto para uso.
+
+        t2421: o laco de save/restore do `modes.py` faz as mesmas duas leituras do
+        `handoff`/`units`; sem isso um 401 aqui subia sem dizer quem nem com que chave.
+        """
+        from .authdiag import observer, sent_key_of
+        return observer(backend=self.name, key=sent_key_of(self.ctl),
+                        engine_epoch=getattr(self, "engine_epoch", None))
 
     # ---- consulta ----------------------------------------------------------
     def resolve(self, model: str | None) -> str | None:
@@ -500,7 +513,7 @@ class ModeManager:
             self.swap_s = 0.7 * self.swap_s + 0.3 * dt
             self._next_try, self._fails = self.clock(), 0
             gone = old - new     # demanda velha dos modelos que sairam nao pesa na proxima decisao
-            #: mas quem ainda esta esperando no portao (w=True) nao pode ser descartado: sem a
+            # t1523: mas quem ainda esta esperando no portao (w=True) nao pode ser descartado: sem a
             # demanda, decide() nunca pede a volta e o pedido expira em switch_timeout_s (503 na borda).
             self._demand = deque(x for x in self._demand if x[1] not in gone or x[2])
             await self._set_mode(target)
@@ -638,7 +651,8 @@ class ModeManager:
                 # after the terminal operation envelope has been validated.
                 from .state_contract import discover, namespace
                 try:
-                    state = await discover(self.ctl.slotop_request(m), self.ctl.slot_operations_for(m))
+                    state = await discover(self.ctl.slotop_request(m), self.ctl.slot_operations_for(m),
+                                           observe=self._auth_observer())
                 except Exception as exc:
                     raise _LifecycleBlocked('state discovery failed; preserve resident KV') from exc
                 contract = state['state_contract']
@@ -699,8 +713,21 @@ class ModeManager:
             if self._discard_missing_snapshot(m, sid, fn):
                 continue
             try:
-                from .state_contract import discover, select
-                state = await discover(self.ctl.slotop_request(m), self.ctl.slot_operations_for(m))
+                from .state_contract import check_layout, discover, select
+                state = await discover(self.ctl.slotop_request(m), self.ctl.slot_operations_for(m),
+                                       observe=self._auth_observer())
+                # t2405/F-055: layout do blob x engine antes de tentar (motivo explicito)
+                layout_ok, layout_why = check_layout(self.saved_contracts.get((m, sid)), state['state_contract'])
+                if not layout_ok:
+                    log.warning("%s: restore do snapshot %s/%s recusado por layout de estado (%s)",
+                                self.name, m, sid, layout_why)
+                    if self.metrics is not None:
+                        try:
+                            self.metrics.state_layout_refusal(self.name, layout_why)
+                        except Exception:      # noqa: BLE001
+                            pass
+                    self._slot_op('restore', 'state_layout_mismatch')
+                    continue
                 if select(self.saved_contracts.get((m, sid)), state['state_contract']) is None:
                     self._slot_op('restore', 'state_contract_cold')
                     continue
