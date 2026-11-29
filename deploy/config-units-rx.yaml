@@ -1,14 +1,14 @@
-# — config do pool-proxy com a unidade `u-rx` (RX 7900 XT no rx-host), modo **M-sep**.
+# t2119 — config do pool-proxy com a unidade `u-rx` (RX 7900 XT no rx-host), modo **M-sep**.
 #
-# NAO e a config viva do pool-host (essa continua `deploy/config-handoff-router.yaml`): este
+# NAO e a config viva do control-host (essa continua `deploy/config-handoff-router.yaml`): este
 # arquivo e a config de unidade **preparada** para a Fase B, validada pelo parser real
 # (`config.load`) no teste `tests/test_t2119_u_rx.py`. Ativa-la e decisao do coordenador
-# (passo 0 do rollout da: primeiro `units.enabled: false` + 24 h de observacao).
+# (passo 0 do rollout da t2098: primeiro `units.enabled: false` + 24 h de observacao).
 #
 # Arranjo desta fase:
-# * 27B -> RX 7900 XT (`rx-27b`, rx-host:8002, fork multi-arch da): e o binario
+#   * 27B  -> RX 7900 XT (`rx-27b`, rx-host :8002, fork multi-arch da t2112): e o binario
 #             medido em 20/11 (dec512 +13,9%, pp32k +18,7% sobre o P0 stock, tokens frios
-# bit-identicos — §5/§6);
+#             bit-identicos — t2112 §5/§6);
 #   * 27B/35B -> MI50 par (`mi50-router`, mi50-host :8004) por troca de produto, como hoje (S2);
 #   * 3090 (`rtx3090-27b`, rtx3090-host :8001) **declarada mas ausente ate a Fase B**: o placement
 #             fica no modo e o router isola a unidade que nao responde — nao derruba o 27B
@@ -16,8 +16,8 @@
 #             arranjo, `products.27b.prefer` passa a `[u-3090, u-rx, u-mi50]` (desenho §1.3:
 #             3090 = 27B residente) e o handoff passa a ter tres pontas.
 #
-# Modos M-HIP/M-RPC nao entram aqui: eles sao a (bloco AMD) e o R10; o `units.modes`
-# deste arquivo declara so o M-sep para o gate da ser estreito e auditavel.
+# Modos M-HIP/M-RPC nao entram aqui: eles sao a t2118 (bloco AMD) e o R10; o `units.modes`
+# deste arquivo declara so o M-sep para o gate da t2119 ser estreito e auditavel.
 host: 0.0.0.0
 port: 8100
 models:
@@ -48,7 +48,7 @@ settings:
   handoff_min_tokens: 8192
   handoff_timeout_s: 240
   handoff_transport: shared
-  # --- router de unidade () na configuracao da -------------------
+  # --- router de unidade (t2098) na configuracao da t2119 -------------------
   units:
     enabled: true
     default_mode: M-sep
@@ -56,24 +56,24 @@ settings:
       u-rx:
         arch: hip
         vram_gib: 19.2
-        host: rx-host
+        host: rx
       u-mi50:
         arch: hip
         vram_gib: 15.4
-        host: mi50-host
+        host: mi50
         # 27B/35B alternam por modo nesta unidade: uma placa, um produto por vez (S2).
         shared: true
       u-3090:
         arch: cuda
         vram_gib: 23.5
-        host: rtx3090-host
+        host: rtx3090
         # Fase B: quando a unidade existir de verdade, o 27B volta a preferir a 3090.
         # Enquanto isso a ausencia e isolada pelo router (teste
-        # `test_u_rx_ausente_nao_derruba_3090_nem_mi50` e o da).
+        # `test_u_rx_ausente_nao_derruba_3090_nem_mi50` e o da t2098).
     products:
       "27b":
         ctx_min: 131072
-        # RX primeiro (mediu o 27B nela); MI50 como segunda ponta; 3090 na Fase B.
+        # RX primeiro (t2112 mediu o 27B nela); MI50 como segunda ponta; 3090 na Fase B.
         prefer: [u-rx, u-mi50, u-3090]
       "35b":
         ctx_min: 131072
@@ -87,7 +87,7 @@ settings:
         - product: "27b"
           backend: rx-27b
           units: [u-rx]
-          # alias que a engine anuncia (`-a qwen3.8-27b-rx7900xt`,): e o modelo que o
+          # alias que a engine anuncia (`-a qwen3.8-27b-rx7900xt`, t2112): e o modelo que o
           # router pede e a identidade que o handoff v4 descobre no `/props` do engine.
           model: qwen3.8-27b-rx7900xt
           ctx: 131072
@@ -119,7 +119,7 @@ settings:
     admission:
       # Nenhum placement de offload nesta fase (27B residente na RX, 27B/35B residentes na
       # MI50): o portao fica **desligado** — `enabled: true` sem offload nenhum e reprovado
-      # pelo parser. M-HIP () e que paga RAM/CPU e liga isto.
+      # pelo parser. M-HIP (t2118) e que paga RAM/CPU e liga isto.
       enabled: false
       mem_floor_mib: 4096
       cpu_load_max: 0.85
@@ -127,7 +127,7 @@ settings:
       fail_open: false
       offload_backends: []
     handoff:
-      # Contrato v4 () — e o mesmo das duas pontas do 27B hoje: rx-27b serve o GGUF
+      # Contrato v4 (t2041) — e o mesmo das duas pontas do 27B hoje: rx-27b serve o GGUF
       # `Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp` com q8_0/q4_0, kv-unified, 131 072.
       enabled: true
       min_tokens: 8192
@@ -161,7 +161,7 @@ backends:
   ctx_max: 131072
   kv_unified_ctx: 131072
   np: 2
-  # Numeros da no regime obrigatorio da (nao estimativa).
+  # Numeros da t2112 no regime obrigatorio da t2099 (nao estimativa).
   prefill_tps: 700
   decode_tps: 56
   engine_id: rx-27b

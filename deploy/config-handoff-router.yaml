@@ -40,7 +40,7 @@ settings:
   low_handoff_min_tokens: 8192
   low_handoff_est_factor: 1.35
   low_handoff_wait_s: 90
-  #: backpressure de KV sujo (o 503 "dirty snapshot unavailable" so' depois do teto).
+  # t1856: backpressure de KV sujo (o 503 "dirty snapshot unavailable" so' depois do teto).
   # dirty_wait_s: 0 volta ao 503 imediato; fence_epoch_exit: false mantem o fence ate reconciliacao.
   dirty_wait_s: 120
   dirty_poll_s: 0.5

@@ -1,0 +1,167 @@
+# t2143/H2 — config do pool-proxy para o setup **S-MIX** com o 35B M-HIP como unidade própria
+# (`u-hip-35b`, rx-host :8005).
+#
+# NÃO é a config viva do control-host (essa continua `deploy/config-handoff-router.yaml`): este arquivo
+# é a config de unidade **preparada** para a Fase B/R1, validada pelo parser real (`config.load`)
+# em `tests/test_t2143_u_hip_35b.py`. Sem deploy nesta tarefa.
+#
+# Diferença para o `setups/s-mix.yaml` da t2136: lá o 35B M-HIP é um **bloco** sobre duas
+# unidades (`u-rx` + `u-mi50`, o mesmo `amd-block-35b` em :8005). Aqui o produto 35B tem uma
+# unidade **própria**, `u-hip-35b`: a unit `u-hip-35b.service` (containers/amd/hip-35b/) é um
+# processo só nas duas placas do rx-host, com gate térmico da RX no `ExecStartPre` e exclusão
+# mútua com a `u-rx-27b`. Ocupação do modo:
+#
+#   * u-3090    (rtx3090-host :8001) = **27B** Swift IQ3_S-mtp, 131 072 np2, K q8_0 / V q4_0;
+#   * u-hip-35b (rx-host :8005) = **35B** M-HIP num processo (IQ4_XS + mmproj, 380 000 np2,
+#                               K/V q8_0/q8_0, `--no-kv-unified`, `-ncmoe 0`, `-sm layer
+#                               -ts 0.58,0.42`, `LLAMA_SPEC_MAX_SLOTS=1`).
+#                               Medido: load 9,6–10,1 s; VRAM 15,79 GiB (RX) + 12,36 (MI50);
+#                               dec32k_warm 102–110 tok/s; pp32k ~1 270; c2_min 65–66 (t2135).
+#
+# O que este modo NÃO tem: par de 27B para handoff v4 (a 3090 é a única ponta de 27B aqui) e
+# contrato v4 na ponta AMD (o fork multi-arch é v2 — desenho §3). Por isso `units.handoff`
+# fica desligado em vez de prometer migração que seria recusada na hora.
+host: 0.0.0.0
+port: 8100
+models:
+- local/pool
+- qwen3.8-27b
+- qwen3.6-35b
+settings:
+  health_interval_s: 10
+  probe_enabled: true
+  queue_timeout_s: 120
+  contention_handoff: true
+  affinity_max_wait_s: 30
+  low_max_inflight: 2
+  low_session: true
+  low_session_min_tokens: 8192
+  low_session_save_from:
+  - rtx3090-27b
+  - amd-block-35b
+  # Handoff legado de par fixo desligado: neste setup não há par de 27B nem par de 35B com o
+  # mesmo GGUF/contrato dos dois lados.
+  handoff_enabled: false
+  handoff_min_tokens: 8192
+  handoff_timeout_s: 240
+  handoff_transport: shared
+  units:
+    enabled: true
+    default_mode: S-MIX
+    units:
+      u-3090:
+        arch: cuda
+        vram_gib: 23.5
+        host: rtx3090
+      u-hip-35b:
+        arch: hip
+        # as duas placas do rx-host no MESMO processo: RX 19,2 + MI50 15,4 GiB
+        vram_gib: 34.6
+        host: rx
+        # a RX desta unidade exige o regime termico da t2099 (cap 238 W + sclk nivel 2):
+        # o gate da unit e o `scheduler.rx_thermal_*` abaixo olham a MESMA unidade.
+        thermal_gate: true
+        thermal_power_cap_w: 238.0
+        thermal_sclk_mhz: 2075
+    products:
+      "27b":
+        ctx_min: 131072
+        prefer: [u-3090, u-hip-35b]
+      "35b":
+        # t2243: sem backend rtx3090-35b neste config; piso so do AMD, nao 190208.
+        ctx_min: 262144  # por slot: U_HIP_CTX // U_HIP_NP
+        prefer: [u-hip-35b, u-3090]
+    modes:
+      S-MIX:
+        description: "27B na 3090 + 35B M-HIP RX+MI50 (u-hip-35b) — os dois produtos simultâneos"
+        block: true
+        placements:
+        - {product: "27b", backend: rtx3090-27b, units: [u-3090], model: mi50-27b, ctx: 131072}
+        - {product: "35b", backend: amd-block-35b, units: [u-hip-35b], model: qwen3.6-35b-mhip, ctx: 262144}
+    policy:
+      demand_window_s: 300
+      switch_min_dwell_s: 10
+      switch_min_requests: 1
+      min_mode_s: 300
+      busy_threshold_requests: 4
+      drain_timeout_s: 180
+      switch_timeout_s: 180
+      fail_backoff_s: 120
+      eval_interval_s: 5
+    admission:
+      # Nenhum placement de offload neste modo (27B residente na 3090, 35B residente nas duas
+      # placas do rx-host): o portão fica desligado — `enabled: true` sem offload reprova.
+      enabled: false
+      mem_floor_mib: 6144
+      cpu_load_max: 0.85
+      sample_ttl_s: 1.0
+      fail_open: false
+      offload_backends: []
+    handoff:
+      enabled: false
+    scheduler:
+      # O gate termico do bloco AMD olha a `u-hip-35b` (mesma placa da u-rx). Política e
+      # numeros sao os do regime medido (t2099/t2135): 238 W e nivel 2 de sclk (nominal 2075 MHz;
+      # o gate do scheduler compara NÍVEL, nao clock instantaneo — ver RESULT da t2143 §2).
+      rx_thermal_gate: true
+      rx_thermal_power_cap_w: 238.0
+      rx_thermal_sclk_mhz: 2075
+      rx_thermal_units: [u-hip-35b]
+      # G4b/t2299: sessoes virtuais acima de np — **desligado** neste config e em producao.
+      # Ligado, a sessao ociosa despejada por reaproveitamento de slot vai inteira para o
+      # cofre v4 (host) e volta por restore quando o pedido dela chega; `np`/`ctx` nao
+      # mudam (trava do parque). Antes de ligar: medir o restore por sessao na janela
+      # final (J1/J3 da t2299) — com 262144 tokens/slot o snapshot e 2,7 GiB e a taxa
+      # medida de restore na MI50 (25 MB/s) da ~110 s por readmissao.
+      virtual_slots:
+        enabled: false
+        host_cap_bytes: 0            # 0 = `scheduler.vault.max_bytes`
+        max_park_bytes: 0            # 0 = sem teto; 1 GiB ~ 98k tokens de 35B
+        profile: ""                  # 3090 | mi50 | cross (modelo de latencia)
+    mode_min_s: 300
+    mode_dwell_s: 30
+    mode_switch_timeout_s: 180
+    drain_timeout_s: 180
+    mode_fail_backoff_s: 120
+    eval_interval_s: 5
+backends:
+- name: rtx3090-27b
+  url: http://rtx3090-host:8001
+  key_env: POOL_KEY_RTX3090
+  vision: true
+  ctx_max: 131072
+  kv_unified_ctx: 131072
+  np: 2
+  prefill_tps: 630
+  decode_tps: 65
+  models: [local/pool, qwen3.8-27b]
+  model_aliases:
+    local/pool: mi50-27b
+    qwen3.8-27b: mi50-27b
+  engine_id: rtx3090-27b
+  engine_owner: proxy
+  handoff_model_path: /models/swift15-27b-gsqrco-iq3s-mtp/Swift-1.5-Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf
+  handoff_gguf_path: /models/swift15-27b-gsqrco-iq3s-mtp/Swift-1.5-Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf
+  handoff_preset: {cache-type-k: q8_0, cache-type-v: q4_0, kv-unified: 'true'}
+  slotops_ledger_dir: /var/lib/pool-proxy/slot-operations
+- name: amd-block-35b
+  # O processo da `u-hip-35b.service` (rx-host). IP do rx-host é **DHCP** (rx-host em
+  # 21/11): fixar/reservar antes da Fase B — um lease novo derruba o backend sem o pool saber.
+  url: http://rx-host:8005
+  key_env: POOL_KEY_AMD_BLOCK
+  vision: true
+  ctx_max: 262144  # por slot: 786432 / 3, KV nao unificado
+  np: 3
+  # Medido na t2135 com o contrato cheio: pp32k 1 269–1 274, dec32k_warm 101–111,
+  # c2_min 65,2–66,3 (com LLAMA_SPEC_MAX_SLOTS=1).
+  prefill_tps: 1270
+  decode_tps: 108
+  models: [qwen3.6-35b]
+  model_aliases:
+    qwen3.6-35b: qwen3.6-35b-mhip
+  engine_id: amd-block-35b
+  engine_owner: proxy
+  handoff_model_path: /models/qwen3.6-35b-a3b-iq4xs/Qwen3.6-35B-A3B-IQ4_XS-4.19bpw.gguf
+  handoff_gguf_path: /models/qwen3.6-35b-a3b-iq4xs/Qwen3.6-35B-A3B-IQ4_XS-4.19bpw.gguf
+  handoff_preset: {cache-type-k: q8_0, cache-type-v: q8_0, kv-unified: 'false'}
+  slotops_ledger_dir: /var/lib/pool-proxy/slot-operations
