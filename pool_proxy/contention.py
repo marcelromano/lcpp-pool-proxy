@@ -86,10 +86,10 @@ class ContentionHandoff:
     def slot_hint(self, st, info):
         """Slot que provavelmente guarda o prefixo desta conversa (ou None).
 
- Sem isso o LRU alterna os slots a cada turno (: `selected slot by id 0,1,0,1,0`
+        Sem isso o LRU alterna os slots a cada turno (t1843: `selected slot by id 0,1,0,1,0`
         no mi50-router, ~10,7k tokens de prefill repetido por turno). A ordem da prova mora
         no modulo unico `slot_affinity` (probe -> `slot_sid` -> indice de sessoes), o mesmo
- usado pelo caminho low (`App._low_session_slot`): as duas copias divergiram na.
+        usado pelo caminho low (`App._low_session_slot`): as duas copias divergiram na t1843.
         """
         if not getattr(self.s, 'contention_slot_sticky', True):
             return None

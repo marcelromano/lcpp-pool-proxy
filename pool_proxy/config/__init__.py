@@ -11,14 +11,18 @@ desconhecida continua reprovando (`_build`) e nenhum campo foi renomeado.
 """
 from __future__ import annotations
 
-from .schema import (AdmissionCfg, BackendCfg, Config, Handoff35, HandoffV4Cfg, ModePolicy,
-                     ParkModeCfg, PlacementCfg, ProductCfg, Settings, TestJobsBoard,
-                     TestJobsCfg, TestJobsPolicy, UnitCfg, UnitModePolicy, UnitsCfg)
+from .schema import (ActuatorCfg, ActuatorEngineCfg, AdmissionCfg, BackendCfg, Config,
+                     Handoff35, HandoffV4Cfg,
+                     HealthBridgeCfg, ModePolicy, OnDemandSetupCfg,
+                     ParkModeCfg, PlacementCfg, ProductCfg, ProductContractCfg, SchedulerCfg,
+                     Settings, TestJobsBoard, TestJobsCfg, TestJobsPolicy, UnitCfg,
+                     UnitModePolicy, UnitsCfg, VaultCfg)
 from .validate import _backend, _build, _executor_url, _testjobs, _units, from_dict, load
 
 __all__ = [
-    "AdmissionCfg", "BackendCfg", "Config", "Handoff35", "HandoffV4Cfg", "ModePolicy",
-    "ParkModeCfg", "PlacementCfg", "ProductCfg", "Settings", "TestJobsBoard",
-    "TestJobsCfg", "TestJobsPolicy", "UnitCfg", "UnitModePolicy", "UnitsCfg",
-    "from_dict", "load",
+    "ActuatorCfg", "ActuatorEngineCfg", "AdmissionCfg", "BackendCfg", "Config", "Handoff35", "HandoffV4Cfg",
+    "HealthBridgeCfg", "ModePolicy", "OnDemandSetupCfg",
+    "ParkModeCfg", "PlacementCfg", "ProductCfg", "ProductContractCfg", "SchedulerCfg",
+    "Settings", "TestJobsBoard", "TestJobsCfg", "TestJobsPolicy", "UnitCfg",
+    "UnitModePolicy", "UnitsCfg", "VaultCfg", "from_dict", "load",
 ]

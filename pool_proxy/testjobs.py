@@ -1,6 +1,6 @@
 """Escalonador de jobs de teste do pipeline (F1 ops, F2 A/B, F3 KLD) dentro do pool-proxy.
 
-Desenho completo em ``the project design notes``. Este modulo e o
+Desenho completo em ``ai_docs/reports/data-diag/t1761-escalonador-testes.md``. Este modulo e o
 prototipo executavel: logica pura (sem I/O de rede, sem GPU) + um ledger de lease em arquivo, para
 que a politica possa ser testada com engines falsas.
 
@@ -27,9 +27,9 @@ ALWAYS (CPU da a mesma resposta que o gate pede):
 NEVER (CPU mede outra coisa e o numero nao transfere):
   * ``kind=ab`` com claim ``gpu-kernel``: TG/PP medem kernel CUDA/HIP; o binario de CPU nao tem
     repack Q4_K, GDN colthread, FA por tipo de KV nem MMA — o efeito medido no braco CPU seria do
- codigo host, nao do kernel, e o drift das duas placas (3-6%) nao se aplica a CPU (§3.3).
+    codigo host, nao do kernel, e o drift das duas placas (3-6%) nao se aplica a CPU (t1758 §3.3).
   * ``kind=kld`` com claim ``gpu-kernel``: a fidelidade que o gate F3 cobra e a do caminho quantizado
- que roda na placa; logits de CPU nao provam nada sobre Q4_K/GDN/FA (§4.3).
+    que roda na placa; logits de CPU nao provam nada sobre Q4_K/GDN/FA (t1759 §4.3).
   * ``kind=canary``: canario e deploy com trafego real, nao janela de teste.
 
 PARTIAL (so com ``allow_cpu=True`` explicito no job): KLD/host-path e ab/host-path — validos apenas
@@ -168,7 +168,7 @@ class Job:
     preemptions: int = 0
     resumed: int = 0
     hold: "Hold | None" = None
-    #: ultimo lease concedido, preservado depois da liberacao — o portao `testjob-lease`
+    # t1767: ultimo lease concedido, preservado depois da liberacao — o portao `testjob-lease`
     # audita o fim do job e, sem isto, um job de GPU sempre aparecia com `hold: null`.
     hold_last: "Hold | None" = None
     arms_total: int = 0

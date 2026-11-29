@@ -6,6 +6,7 @@ import logging.handlers
 import math
 import os
 import queue
+import re
 import sys
 import threading
 import time
@@ -15,6 +16,8 @@ from aiohttp import web
 from .paths import state_path
 
 REQLOG_KEY = web.RequestKey('_reqlog', dict)
+# HTTP status already committed to the client, independent of handler cleanup.
+RESPONSE_STATUS_KEY = web.RequestKey('pool_response_status', int)
 _log = logging.getLogger('pool_proxy.request_log')
 # Aviso de descarte: no maximo um log a cada intervalo; o contador de descartes segue exato.
 DROP_LOG_INTERVAL_S = 60.0
@@ -29,7 +32,7 @@ _FIELDS = ('top_k', 'top_p', 'temperature', 'min_p', 'typical_p', 'tfs_z',
            'dynatemp_exponent', 'xtc_probability', 'xtc_threshold', 'n_probs',
            'seed', 'n', 'max_tokens', 'max_completion_tokens', 'n_predict')
 _PRESENT = ('grammar', 'json_schema', 'logit_bias', 'response_format', 'samplers')
-#: knobs de raciocinio. Sao registrados como valor curto/bool, NUNCA com prompt/mensagem:
+# t1524: knobs de raciocinio. Sao registrados como valor curto/bool, NUNCA com prompt/mensagem:
 # a pergunta operacional e' "o que o cliente mandou chegou ao pool?" (propagacao, nao politica).
 _THINK_TOP = ('reasoning_effort', 'enable_thinking', 'reasoning_budget', 'thinking_budget',
               'thinking_token_budget', 'preserve_thinking')
@@ -37,16 +40,41 @@ _THINK_CTK = ('enable_thinking', 'reasoning_effort', 'reasoning_budget', 'thinki
               'thinking_token_budget', 'preserve_thinking')
 _TIMINGS = ('prompt_n', 'prompt_ms', 'prompt_per_token_ms', 'prompt_per_second',
             'predicted_n', 'predicted_ms', 'predicted_per_token_ms',
-            'predicted_per_second', 'cache_n')
+            'predicted_per_second', 'cache_n',
+            # t2426/F-099: contadores do spec-dec. `draft_n` = tokens PROPOSTOS pelo drafter,
+            # `draft_n_accepted` = aceitos na verificacao. Sao do corpo da resposta (o
+            # `timings` do llama-server/ik_llama), NAO do log do servidor: a metrica nao
+            # depende de `-lv 5` nem de parsear journal.
+            'draft_n', 'draft_n_accepted')
+# t2369: origem do pedido (rotulos, NUNCA conteudo). `model_group` = alias que o cliente pediu no
+# LiteLLM (o hook `reasoning_router` repassa em `x-pool-model-group`); `campaign` = id da campanha
+# do harness (`X-Park-Campaign`). Sao gravados so se parecerem rotulo (regex abaixo) — o log
+# continua content-free: nada de texto livre, nada de hash do prompt.
+HEADER_MODEL_GROUP = 'x-pool-model-group'
+HEADER_CAMPAIGN = 'x-park-campaign'
+_LABEL = re.compile(r'[A-Za-z0-9][A-Za-z0-9._/:+-]{0,63}\Z')
 _queue = queue.Queue(maxsize=2048)
-#: observador opcional de timings (TTFT->escalonador de testes). Recebe (backend, segundos).
+# t1762: observador opcional de timings (TTFT->escalonador de testes). Recebe (backend, segundos).
 _timings_observer = None
+# t2426/F-099: observador opcional do registro FINAL (uma chamada por request, no `finish()`),
+# usado pelo expositor (`Metrics.draft_observe`: profundidade efetiva do draft por modelo).
+_response_observer = None
 
 
 def set_timings_observer(fn) -> None:
     """Instala/limpa o observador de timings (best-effort; nunca derruba o request)."""
     global _timings_observer
     _timings_observer = fn
+
+
+def set_response_observer(fn) -> None:
+    """t2426/F-099: observador do registro final (dict), best-effort, uma vez por request.
+
+    Fica no `finish()` de proposito: os `timings` de um stream chegam em varios eventos SSE e
+    so o ultimo e' completo; observar ali contaria os tokens de draft mais de uma vez.
+    """
+    global _response_observer
+    _response_observer = fn
 
 
 def _knob(v):
@@ -86,6 +114,41 @@ def _thinking(data):
 
 def _number(v):
     return type(v) in (int, float) and (type(v) is int or math.isfinite(v)) and abs(v) < 1e100
+
+
+def _label(v):
+    """Rotulo curto e opaco (alias/campanha) ou None. Qualquer outra coisa e' descartada."""
+    if not isinstance(v, str):
+        return None
+    v = v.strip()
+    return v if _LABEL.match(v) else None
+
+
+def draft_depth(timings) -> dict | None:
+    """t2426/F-099: `draft/rodada` = profundidade EFETIVA do draft, do `timings` da resposta.
+
+    Formula oficial (t2423 §3): `draft_n / (predicted_n - draft_n_accepted)`. O denominador e'
+    o numero de RODADAS de verificacao: em cada rodada o drafter prope `1 + aceitos_da_rodada`
+    tokens, entao `predicted_n - draft_n_accepted` conta exatamente as rodadas — sem `-lv 5`,
+    sem inferir nada do log do servidor, so com o corpo JSON que a engine ja devolve.
+
+    Devolve `None` quando a engine nao especula (`draft_n <= 0`), quando o `timings` nao tem os
+    tres campos (llama.cpp mainline nao publica `draft_n_accepted`) ou quando os numeros sao
+    incoerentes (`predicted_n <= draft_n_accepted`): metrica ausente e' honesta; 0 nao e'.
+    `per_round` sai com 4 casas (o t/s e o `draft_n` cru ficam em `timings`, sem arredondar).
+    """
+    if not isinstance(timings, dict):
+        return None
+    n, accepted, predicted = (timings.get('draft_n'), timings.get('draft_n_accepted'),
+                             timings.get('predicted_n'))
+    if not (_number(n) and _number(accepted) and _number(predicted)):
+        return None
+    n, accepted, predicted = int(n), int(accepted), int(predicted)
+    rounds = predicted - accepted
+    if n <= 0 or accepted < 0 or rounds <= 0:
+        return None
+    return {'n': n, 'accepted': accepted, 'rounds': rounds,
+            'per_round': round(n / rounds, 4)}
 
 
 def request_log_path():
@@ -169,6 +232,11 @@ def begin(request):
         request[REQLOG_KEY] = {'timestamp': datetime.datetime.now(datetime.timezone.utc).isoformat(),
                               '_start': time.monotonic(), 'model': None, 'backend': None,
                               'prompt_tokens': None, 'generation_tokens': None,
+                              # t2401: sessao e residencia virtual na admissao (ver `session`/
+                              # `slot_state`); `None`/`absent` quando o pool nao sabe.
+                              'sid': None, 'slot_state': None,
+                              # t2409: residencia virtual pos-despacho (`slot_state_after`).
+                              'slot_state_after': None,
                               'slot': None, 'timings': {}, 'sampling': {}}
     except Exception:
         pass
@@ -187,6 +255,111 @@ def body(request, data, models):
         think = _thinking(data)
         if think:
             rec['thinking'] = think
+    except Exception:
+        pass
+
+
+def origin(request, headers):
+    """t2369: origem do pedido — `origin.model_group` e `origin.campaign`.
+
+    `headers` e' o cabecalho do pedido que chegou ao pool (aiohttp `CIMultiDictProxy`, portanto
+    case-insensitive). Sem os dois cabecalhos o registro nao ganha o campo (trafico antigo).
+    """
+    try:
+        rec = request[REQLOG_KEY]
+        group = _label(headers.get(HEADER_MODEL_GROUP))
+        campaign = _label(headers.get(HEADER_CAMPAIGN))
+        if group or campaign:
+            rec['origin'] = {k: v for k, v in (('model_group', group), ('campaign', campaign))
+                             if v is not None}
+    except Exception:
+        pass
+
+
+def get_origin(request) -> dict:
+    """t2377 item 6: `origin` gravado por `origin()` (dict vazio quando nao declarado)."""
+    try:
+        origin = request[REQLOG_KEY].get('origin')
+        return origin if isinstance(origin, dict) else {}
+    except Exception:
+        return {}
+
+
+#: Residencias possiveis de uma sessao na tabela do G4b (t2299).
+SLOT_STATES = ('vram', 'host', 'absent')
+
+
+def session(request, sid):
+    """t2401 item 1: sessao do turno no request-log.
+
+    `sid` = `x-session-id` do cliente ou o hash em cadeia do `LowSessions` (mesma chave que
+    o pool usa para possuir slot/cofre/sessao virtual). E' um **rotulo opaco** (mesma
+    regex do `origin`): nao e' conteudo de prompt e nao e' hash de prompt principal.
+    """
+    try:
+        request[REQLOG_KEY]['sid'] = _label(sid)
+    except Exception:
+        pass
+
+
+def slot_state_after(request, state):
+    """t2409 (t2401 sug. 4): residencia virtual DEPOIS do despacho (`_finalize_dispatch`).
+
+    `slot_state` (admissao) e `slot_state_after` (pos-despacho) na mesma linha provam no
+    proprio request-log o efeito da politica: `host` -> `vram` significa que o turno pagou
+    restore e a sessao voltou a VRAM; `host` -> `host` significa que o turno rodou frio (a
+    restore nao aconteceu). `None` = nao medido (linha que saiu antes de haver lease, ex. os
+    503 de decisao); com a flag do G4b desligada o valor e' `absent`.
+    """
+    try:
+        if state is None:
+            return
+        value = str(state).strip().lower()
+        request[REQLOG_KEY]['slot_state_after'] = value if value in SLOT_STATES else None
+    except Exception:
+        pass
+
+
+def slot_state(request, state):
+    """t2401 item 1: residencia virtual da sessao NA HORA DA ADMISSAO (`vram|host|absent`).
+
+    `host` = o KV da sessao esta no cofre (o turno vai pagar restore); `vram` = residente
+    (o turno aproveita o prefixo no slot); `absent` = sem KV em lugar nenhum (prefill
+    frio) — e tambem o valor com a flag do G4b desligada, quando nao existe residencia
+    virtual a registrar. Valor fora do vocabulario nunca entra no arquivo.
+    """
+    try:
+        value = str(state or '').strip().lower()
+        request[REQLOG_KEY]['slot_state'] = value if value in SLOT_STATES else 'absent'
+    except Exception:
+        pass
+
+
+def prefix(request, *, backend=None, best_other=None, product=None, prompt_tokens=None):
+    """t2369: prefixo reaproveitavel medido pelo probe exp24, por request.
+
+    `backend`    tokens do prompt que casam com o prefixo residente no backend escolhido;
+    `best_other` o mesmo numero no melhor OUTRO slot do mesmo produto (teto do parque);
+    `prompt_tokens` denominador exato do probe (quando houve tokenizacao);
+    `product`    rotulo do produto (27b/35b/flashnext/...), quando o parque declara.
+
+    So contagens: nenhum texto, nenhum hash do prompt. `None` = nao medido (backend sem exp24,
+    ex. router ou engine antiga) — distinto de 0, que e' "medido e sem prefixo".
+    """
+    try:
+        entry = {}
+        if _number(backend) and backend >= 0:
+            entry['backend'] = int(backend)
+        if _number(best_other) and best_other >= 0:
+            entry['best_other'] = int(best_other)
+        if not entry:
+            return
+        label = _label(product)
+        if label:
+            entry['product'] = label
+        if _number(prompt_tokens) and prompt_tokens > 0:
+            entry['prompt_tokens'] = int(prompt_tokens)
+        request[REQLOG_KEY]['prefix_reusable_tokens'] = entry
     except Exception:
         pass
 
@@ -218,8 +391,30 @@ def get_handoff(request) -> str | None:
         return None
 
 
+# t2405/F-055: motivo declarado do cold prefill (a restore foi recusada ANTES de tentar).
+# Fica no mesmo registro do request-log e vira `X-Pool-Reason: <rota>+<motivo>` na resposta
+# servida, para o cliente/operador ver que o turno gastou prefill de proposito.
+def cold_prefill_reason(request, reason: str | None) -> None:
+    if not reason:
+        return
+    try:
+        rec = request[REQLOG_KEY]
+        cold = rec.setdefault('cold_prefill', {})
+        cold[str(reason)] = int(cold.get(str(reason), 0)) + 1
+    except Exception:
+        pass
+
+
+def get_cold_prefill(request) -> str:
+    try:
+        cold = request[REQLOG_KEY].get('cold_prefill') or {}
+        return ','.join(sorted(str(k) for k in cold))
+    except Exception:
+        return ''
+
+
 def schema(request, events):
-    """: contagens do reparo de JSON Schema antes do forward. Nunca o texto do pattern."""
+    """t1526: contagens do reparo de JSON Schema antes do forward. Nunca o texto do pattern."""
     try:
         ev = {f'{action}:{reason}': n for action, reason, n in events}
         if ev:
@@ -245,6 +440,10 @@ def response(request, raw):
             for k in _TIMINGS:
                 if _number(timings.get(k)):
                     rec['timings'][k] = timings[k]
+            # t2426/F-099: metrica derivada do spec-dec, publicada junto do registro.
+            draft = draft_depth(rec['timings'])
+            if draft is not None:
+                rec['draft'] = draft
             # prompt_n is only newly evaluated tokens; cache_n is the reused prefix.
             if (rec['prompt_tokens'] is None and _number(timings.get('prompt_n'))
                     and _number(timings.get('cache_n'))):
@@ -299,6 +498,14 @@ def finish(request, status):
         rec['status'] = int(status)
     except Exception:
         return
+    # t2426/F-099: o expositor ve o registro FINAL do request (uma vez so, com `draft` ja
+    # derivado). Best-effort e antes da fila: metrica nao depende de o disco estar escrevendo.
+    obs = _response_observer
+    if obs is not None:
+        try:
+            obs(rec)
+        except Exception:
+            pass
     try:
         _queue.put_nowait(rec)
     except queue.Full:

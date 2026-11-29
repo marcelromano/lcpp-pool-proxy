@@ -14,18 +14,22 @@ import os
 from aiohttp import web
 
 from .. import request_log
+from ..stt import OPENAI as STT_OPENAI, LEGACY as STT_LEGACY
 
 
 class EndpointsMixin:
     #: ---- middlewares ---------------------------------------------------
     @web.middleware
     async def _request_metrics(self, request: web.Request, handler):
-        if request.path not in ("/v1/chat/completions", "/v1/embeddings", "/v1/ocr") or request.method != "POST":
-            return await handler(request)
         route = request.path
+        stt = route in (STT_OPENAI, STT_LEGACY)
+        if request.method != "POST" or (not stt and route not in
+                ("/v1/chat/completions", "/v1/embeddings", "/v1/ocr")):
+            return await handler(request)
         started = self.clock.now()
         status = "500"
-        request_log.begin(request)
+        if not stt:
+            request_log.begin(request)
         try:
             response = await handler(request)
             status = str(response.status)
@@ -34,15 +38,19 @@ class EndpointsMixin:
             status = str(getattr(exc, "status", 500))
             raise
         finally:
+            # SSE headers may be sent long before the handler returns (session-save
+            # can still await/cancel after EOF). Cleanup cannot change the wire status.
+            status = str(request.get(request_log.RESPONSE_STATUS_KEY, status))
             self.metrics._safe(self.metrics.http_request, route, status)
             self.metrics._safe(self.metrics.duration, route, self.clock.now() - started)
-            request_log.finish(request, status)
+            if not stt:
+                request_log.finish(request, status)
 
     @web.middleware
     async def _client_auth(self, request: web.Request, handler):
         """Exige `Authorization: Bearer <chave>` se settings.client_key_env estiver definido (exceto /health)."""
         env = self.cfg.settings.client_key_env
-        #/D7: o endpoint de jobs de teste tem chave PROPRIA (header x-pool-test-token);
+        # t1762/D7: o endpoint de jobs de teste tem chave PROPRIA (header x-pool-test-token);
         # nao aceita a chave do pool e nao e liberado por ela.
         if request.path.startswith("/pool/"):
             return await handler(request)
@@ -68,7 +76,7 @@ class EndpointsMixin:
             {"id": m, "object": "model", "owned_by": "pool-proxy"} for m in self.cfg.models]})
 
     async def stats_ep(self, _r):
-        """Fases do save/restore + linha de orcamento (/P5+P1).
+        """Fases do save/restore + linha de orcamento (t1780/P5+P1).
 
         So agregados e amostras sem chave logica (``key_class``); o nome do arquivo de
         sessao nunca sai daqui. ``?recent=N`` limita as amostras (default 20, max 100).
@@ -80,8 +88,12 @@ class EndpointsMixin:
         recent = max(0, min(recent, 100))
         from .drain import status
         body = {'tiers': None, 'phases': {}, 'budget': None,
-                'drain': {name: status(st) for name, st in self.pool.states.items()}}
-        #: as flags do P2 sao do Settings, entao aparecem SEMPRE (o D2 pode estar
+                'drain': {name: status(st) for name, st in self.pool.states.items()},
+                # t2416/F-088: saude do caminho direto (sem ponte) com o MESMO vocabulario do
+                # `last_transition` do coletor da ponte: `state` ok|held|absent, motivo, streak
+                # e a idade da ultima amostra boa (aditivo; nenhuma chave de conteudo).
+                'health': self.pool.health_snapshot()}
+        # t1784: as flags do P2 sao do Settings, entao aparecem SEMPRE (o D2 pode estar
         # inerte e as flags continuam auditaveis). Nenhuma delas liga nada aqui.
         body['flags'] = {'handoff_tier': bool(getattr(self.cfg.settings, 'kv_tiers_handoff', False)),
                          'prefetch': bool(getattr(self.cfg.settings, 'kv_tiers_prefetch', False)),
@@ -111,10 +123,57 @@ class EndpointsMixin:
                     self.cfg.settings, 'kv_tiers_audit_retry_s', 0.0)
                 body['flags']['audit_sweep_s'] = getattr(
                     self.cfg.settings, 'kv_tiers_audit_sweep_s', 0.0)
-        #/R7: estado do router de unidade (None quando desligado). So agregados:
+        # t2098/R7: estado do router de unidade (None quando desligado). So agregados:
         # modo do parque, produto ativo por unidade, drenos e demanda esperando.
         if getattr(self, 'units', None) is not None:
             body['units'] = self.units.snapshot()
+        if getattr(self, 'scheduler', None) is not None:
+            body['scheduler'] = self.scheduler.snapshot()
+        # t2446/F-147: bloco `stt` — config em vigor do sidecar CUDA on-demand, `warm`,
+        # motivo da recusa vigente e contadores. Antes disso a unica leitura era abrir o
+        # `/metrics` e cruzar com a config viva para saber se o deploy estava no ar.
+        stt = getattr(self, 'stt', None)
+        if stt is not None:
+            try:
+                body['stt'] = stt.snapshot()
+            except Exception as exc:      # noqa: BLE001 - /stats nunca derruba o pool
+                body['stt'] = {'error': type(exc).__name__}
+        # t2471/F-199: watchdog do `App._start`. `timed_out: true` = a subida abortou a etapa
+        # `cause` no prazo `timeout_s` e o pool seguiu SEM `_started` (503 `starting`):
+        # a causa do "sem bind" da t2446 numa leitura, em vez de so' no journal.
+        try:
+            body['startup'] = dict(getattr(self, 'startup', None) or {})
+        except Exception as exc:          # noqa: BLE001
+            body['startup'] = {'error': type(exc).__name__}
+        return web.json_response(body)
+
+    async def slots_ep(self, _r):
+        """`resident: vram|host|absent` por sessao (t2311).
+
+        Leitura pura e aditiva: a mesma verdade que o `/stats` agrega, mas **por sessao**
+        num lugar so. Sem `?all=1` lista as sessoes conhecidas (VRAM + cofre v4); com a
+        flag `virtual_slots` desligada o `resident` sai do cruzamento
+        `slot_sessions` (vram) x `vault.records` (host/absent) — nada e executado aqui e
+        nenhum save/restore e disparado por uma leitura.
+        """
+        sched = getattr(self, 'scheduler', None)
+        if sched is None or not hasattr(sched, 'slots_view'):
+            return web.json_response({'error': {'message': 'scheduler disabled; no slot view'}},
+                                     status=503)
+        body = sched.slots_view()
+        body['backends'] = {
+            name: {
+                'slots_total': b.slots_total,
+                'slots_occupied': b.slots_occupied,
+                'slots_free': b.slots_free,
+                'engine_epoch': b.engine_epoch,
+                'slotops_epoch': b.slotops_epoch,
+                'slots': {str(s): {'session_id': b.slot_sessions.get(s),
+                                   'tokens': b.slot_tokens.get(s, 0)}
+                          for s in range(b.slots_total)},
+            }
+            for name, b in sorted(sched.boards.items())
+        }
         return web.json_response(body)
 
     async def metrics_ep(self, _r):
@@ -125,6 +184,8 @@ class EndpointsMixin:
             tier_metrics += await asyncio.to_thread(self.tiers.prometheus)
             tier_metrics += f'pool_kv_tier_worker_error {int(self.tier_worker.last_error is not None)}\n'
         text = self.metrics.render(self.pool.states.values()) + tier_metrics
+        if self.stt.cfg.cpu_url:
+            text += self.stt.metrics()
         if self.testjobs is not None:
             text += self.testjobs.metrics.render()
         return web.Response(text=text, content_type="text/plain", charset="utf-8")

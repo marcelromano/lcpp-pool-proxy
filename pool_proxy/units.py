@@ -1,6 +1,6 @@
-"""Router de unidade do parque heterogeneo — R7/ (codigo, **sem producao**).
+"""Router de unidade do parque heterogeneo — R7/t2098 (codigo, **sem producao**).
 
-Modelo (the project design notes §1/§3.4, fila S2):
+Modelo (ai_docs/design/heterogeneo-20261120.md §1/§3.4, fila S2):
 
 * **unidade** = uma placa com pilha propria: `u-3090` (CUDA), `u-rx` (HIP gfx1100),
   `u-mi50` (HIP gfx906);
@@ -23,12 +23,12 @@ O que este modulo faz:
 (c) **admissao por RAM/CPU** dos placements de offload (`Admission`: `MemAvailable` +
     `load1/ncpu`), fail-closed sem amostra do host;
 (d) **handoff v4 entre unidades** (`plan_handoff`/`execute_handoff`): mesmo GGUF, mesmo
- contrato `state_version 4` (), unidades distintas, destino com slot livre e no
+    contrato `state_version 4` (t2041), unidades distintas, destino com slot livre e no
     produto ativo;
 (e) `allow_backend` — o filtro que o `Pool` usa para nao oferecer backend cuja unidade esta
     com outro dono (o `Pool.unit_filter` e opcional e inerte por default).
 
-Fronteira deliberada: **o pool nao sobe nem desce processo de engine**. Cada placa e um container
+Fronteira deliberada: **o pool nao sobe nem desce processo de engine**. Cada placa e um LXC
 com o seu engine; `ParkOps.activate/deactivate` sao o seam e `PoolParkOps` e o adapter de
 producao, que so faz *fence* de admissao (`st.drain_until`) e, em backend router, troca de
 modelo pelo `ModeManager` existente. Quem carrega processo (park apply, `amd-engine`,
@@ -39,6 +39,7 @@ Tudo inerte sem `settings.units.enabled: true` (`UnitRouter` responde como ausen
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 import time
@@ -47,8 +48,10 @@ from dataclasses import dataclass
 from typing import Any, Callable, Mapping
 
 from . import state_contract
+from .authdiag import env_key, observer as auth_observer, sent_key_of
 from .config import (AdmissionCfg, HandoffV4Cfg, ParkModeCfg, PlacementCfg, ProductCfg,
                      UnitCfg, UnitModePolicy, UnitsCfg)
+from .virtual_slots import _as_int, slot_tokens
 
 log = logging.getLogger("pool_proxy.units")
 
@@ -223,6 +226,7 @@ class EndpointFacts:
     np: int = 1
     cache_type_k: str = "q8_0"
     cache_type_v: str = "q4_0"
+    engine_epoch: str = ""
 
 
 @dataclass(frozen=True)
@@ -308,14 +312,42 @@ class ParkOps:
                              model: str = "", timeout: float = 180.0) -> bool:
         raise NotImplementedError
 
+    @property
+    def controls_engines(self) -> bool:
+        """True quando `activate`/`deactivate` movem o PROCESSO da engine (t2160).
+
+        Sem atuador (default) o adapter so faz *fence* de admissao e o processo e do
+        operador/park, como antes da t2160; `switch_setup` entao exige a unidade ja de pe
+        para ativar um placement novo.
+        """
+        return False
+
 
 # ---- router --------------------------------------------------------------
 
 class UnitRouter:
     """Router de unidade: modos de bloco, produtos, admissao e handoff v4."""
 
+    _PUBLIC_ALIASES_27B = (
+        "local/pool", "qwen3.8-27b", "model/qwen3.8-27b-gsqrco",
+        "task/code", "task/dense", "task/moe-balanced",
+        "nvidia/active", "local/active",
+        "claude-sonnet-4-5", "claude-sonnet-4-6", "claude-opus-4-8", "claude-haiku-4-5-20251001",
+        "amd/qwen38-27b", "amd/qwen38-27b-vision",
+        "nvidia/qwen38", "nvidia/qwen38-direto", "test/pool",
+        "batch/27b", "batch/27b-private", "Qwen3.8-27B-Q4_K_M.gguf",
+    )
+    _PUBLIC_ALIASES_35B = (
+        "qwen3.6-35b", "model/qwen3.6-35b-moe",
+        "task/moe", "task/vision", "amd/active",
+        "amd/qwen35b-moe-vision", "amd/qwen35b-moe-mtp",
+        "nvidia/qwen36-3090", "batch/35b", "batch/35b-private",
+        "Qwen3.6-35B-A3B-IQ4_XS-4.19bpw.gguf",
+    )
+
     def __init__(self, cfg: UnitsCfg, ops: ParkOps, metrics=None,
-                 clock: Callable[[], float] = time.monotonic, host: Any = None) -> None:
+                 clock: Callable[[], float] = time.monotonic, host: Any = None,
+                 backends: Any = None) -> None:
         self.cfg = cfg
         self.ops = ops
         self.metrics = metrics
@@ -325,6 +357,7 @@ class UnitRouter:
         self.modes: dict[str, tuple[Placement, ...]] = {
             name: tuple(self._placement(name, mode, p) for p in mode.placements)
             for name, mode in cfg.modes.items()}
+        self._model_products: dict[str, str] = self._build_model_products(backends or ())
         self.admission = Admission(cfg.admission, probe=host, metrics=metrics, clock=clock)
         self.mode: str | None = None
         self.switching: str | None = None
@@ -348,7 +381,15 @@ class UnitRouter:
         self._kick = asyncio.Event()
         self._task: asyncio.Task | None = None
         self._fail_open_logged = False
+        self._scheduler: Any = None
+        # t2160: setup escolhido a mao (`POST /pool/setup`) nao volta sozinho ao default
+        # quando o bloco fica ocioso; a volta e explicita (outra chamada em /pool/setup).
+        self.pinned = False
         self._set_gauge()
+
+    def set_scheduler(self, scheduler: Any) -> None:
+        """Registra o GlobalScheduler como dono unico das trocas de modo/setup (F4)."""
+        self._scheduler = scheduler
 
     # ---- construcao / consulta ------------------------------------------
     def _placement(self, mode: str, mode_cfg: ParkModeCfg, p: PlacementCfg) -> Placement:
@@ -373,22 +414,69 @@ class UnitRouter:
     def shared_units(self) -> list[str]:
         return [u for u, ucfg in self.cfg.units.items() if ucfg.shared]
 
+    def _build_model_products(self, backends: Any) -> dict[str, str]:
+        mapping: dict[str, str] = {}
+        backend_products: dict[str, set[str]] = defaultdict(set)
+        by_backend_model: dict[tuple[str, str], str] = {}
+        for placements in self.modes.values():
+            for pl in placements:
+                if pl.backend:
+                    mapping.setdefault(pl.model, pl.product)
+                    backend_products[pl.backend].add(pl.product)
+                    by_backend_model.setdefault((pl.backend, pl.model), pl.product)
+        for prod_name, pcfg in self.products.items():
+            for m in getattr(pcfg, "models", ()) or ():
+                if m:
+                    mapping.setdefault(m, prod_name)
+        for b in backends:
+            bname = getattr(b, "name", "")
+            for alias, target in (getattr(b, "model_aliases", {}) or {}).items():
+                prod = by_backend_model.get((bname, target)) or mapping.get(target)
+                if prod:
+                    mapping.setdefault(alias, prod)
+            prods = backend_products.get(bname, set())
+            if len(prods) == 1:
+                only_prod = next(iter(prods))
+                for m in getattr(b, "models", ()) or ():
+                    if m:
+                        mapping.setdefault(m, only_prod)
+        if "27b" in self.products:
+            for alias in self._PUBLIC_ALIASES_27B:
+                mapping.setdefault(alias, "27b")
+        if "35b" in self.products:
+            for alias in self._PUBLIC_ALIASES_35B:
+                mapping.setdefault(alias, "35b")
+        return mapping
+
     def product_of(self, model: str | None) -> str | None:
         """Produto que o alias/modelo do cliente pede (vazio = primeiro produto conhecido)."""
         if not model:
             return None
+        clean = model.removeprefix("openai/")
+        if clean in self.products:
+            return clean
+        if clean in self._model_products:
+            return self._model_products[clean]
         for placements in self.modes.values():
             for pl in placements:
-                if pl.model == model and pl.backend != "":
+                if pl.model == clean and pl.backend != "":
                     return pl.product
-        return model if model in self.products else None
+        return None
 
     def unit_product(self, unit: str) -> str | None:
         return self._unit_products.get(unit)
 
     def snapshot(self) -> dict:
+        mode_cfg = self.cfg.modes.get(self.mode or "")
         return {"enabled": self.enabled, "mode": self.mode, "switching": self.switching,
                 "broken": self.broken,
+                # t2160: setup fixado a mao nao volta sozinho ao default.
+                "pinned": bool(self.pinned),
+                # t2155: setup declarado e rotulo do modo ativo (para o /stats nao ficar ambiguo
+                # entre modos com placements identicos).
+                "mode_declared": self.cfg.default_mode,
+                "mode_block": bool(getattr(mode_cfg, "block", False)),
+                "mode_description": getattr(mode_cfg, "description", ""),
                 "unit_products": dict(self._unit_products),
                 "unit_switching": dict(self._unit_switching),
                 "inflight": {b: n for b, n in self._inflight.items() if n},
@@ -502,6 +590,25 @@ class UnitRouter:
             active = {pl.backend for pl in placements if pl.backend in running}
             if len(active) > score:
                 best, score = name, len(active)
+        # t2155: desempate pelo modo declarado. Modos funcionalmente identicos (ex.: `M-sep`
+        # e `S-AG` com os mesmos dois placements) empatavam no numero de placas de pe e o
+        # primeiro do YAML (`M-sep`) rotulava o `/stats` e as metricas do setup ativo.
+        declared = self.cfg.default_mode
+        if score > 0 and declared in self.modes:
+            d_active = {pl.backend for pl in self.modes[declared] if pl.backend in running}
+            if len(d_active) == score:
+                best = declared
+        # t2169: o default declarado passou a ser `S-MIX`, entao o empate M-sep x S-AG
+        # deixou de ser resolvido por ele: um parque rodando S-AG (dois 27B de pe) era
+        # rotulado `M-sep` — modo legado FORA do escopo do scheduler. Quando o declarado
+        # nao empata, o desempate e por `block`: setup de bloco (`S-AG`/`S-MIX`/`S-35N`)
+        # ganha do fallback nao-blocado, e entre blocos vale a ordem do YAML (deterministico).
+        if score > 0 and best is not None and not self.cfg.modes[best].block:
+            blocks = [n for n, pls in self.modes.items()
+                      if pls and self.cfg.modes[n].block
+                      and len({pl.backend for pl in pls if pl.backend in running}) == score]
+            if blocks:
+                best = blocks[0]
         self.mode = best if score > 0 else self.cfg.default_mode
         self._mode_since = self._last_use = self.clock()
         self.broken = False
@@ -640,6 +747,9 @@ class UnitRouter:
             return None
         if self.cfg.default_mode not in self.modes:
             return None
+        # t2160: setup fixado a mao (S-MIX/S-35N) permanece ate um novo /pool/setup.
+        if self.pinned:
+            return None
         if now - max(self._last_use, self._mode_since) < self.policy.demand_window_s:
             return None
         if any(w for _t, _p, w, _c in self._demand) or sum(self._inflight.values()) > 0:
@@ -764,7 +874,7 @@ class UnitRouter:
     # ---- troca de produto na unidade compartilhada ------------------------
     async def swap_unit_product(self, unit: str, product: str, reason: str = "demand") -> bool:
         """Troca o produto da unidade compartilhada: drena, salva, troca, restaura."""
-        if not self.enabled or self.mode is None:
+        if not self.enabled or self.mode is None or self._scheduler is not None:
             return False
         async with self._lock:
             if self.switching is not None or unit in self._unit_switching:
@@ -844,6 +954,8 @@ class UnitRouter:
     # ---- troca de modo do parque (blocos) --------------------------------
     async def switch_mode(self, target: str, reason: str = "manual") -> bool:
         """Entra no modo `target`: drena as unidades que mudam de dono e ativa o bloco."""
+        if self._scheduler is not None:
+            return await self._scheduler.switch_setup(target, reason)
         if not self.enabled or self.mode is None:
             return False
         async with self._lock:
@@ -990,6 +1102,8 @@ class UnitRouter:
         target = self.decide_mode()
         if target:
             return await self.switch_mode(target, "demand")
+        if self._scheduler is not None:
+            return None
         for unit in self.shared_units():
             product = self.decide_unit_product(unit)
             if product:
@@ -1001,18 +1115,42 @@ class UnitRouter:
     # ---- handoff v4 entre unidades (d) -----------------------------------
     def required_contract(self) -> dict:
         h: HandoffV4Cfg = self.cfg.handoff
+        versions = state_contract.accepted_versions(h) or (int(h.state_version),)
         return {"contract": f"{h.family}/{h.kv_layout}", "family": h.family,
                 "kv_layout": h.kv_layout, "state_version": int(h.state_version),
-                "read_versions": [int(h.state_version)],
-                "write_versions": [int(h.state_version)]}
+                "read_versions": list(versions),
+                "write_versions": list(versions)}
+
+    def accepted_versions(self, product: str | None = None) -> tuple[int, ...]:
+        """t2415: versoes de estado aceitas na origem e no destino do handoff deste produto.
+
+        `units.handoff.state_versions_aceitos` (ou o do `per_product`) e uma lista; vazia, vale
+        so `state_version`. Sem isso, um engine que passa a publicar `state_version 5` era
+        recusado com "contrato ... fora do v4" mesmo com layout e GGUF identicos.
+        """
+        h: HandoffV4Cfg = self.cfg.handoff
+        pc = h.per_product.get(product) if product else None
+        return state_contract.accepted_versions(h, product_cfg=pc)
 
     @staticmethod
     def _contract_core(contract: Mapping[str, Any]) -> dict:
-        """Campos de compatibilidade do estado; `contract` (revisao) e so auditoria."""
+        """Campos de compatibilidade do estado; `contract` (revisao) e so auditoria.
+
+        O `kv_layout` entra pelo BASE (prefixo antes do '+'): o identificador derivado do
+        layout do estado viaja no sufixo e e comparado entre as duas PONTAS (F-055/t2405), nao
+        contra a configuracao -- ele depende do modelo/tipos de cada engine.
+        """
         c = state_contract.normalize(contract)
-        return {"family": c["family"], "kv_layout": c["kv_layout"],
+        return {"family": c["family"], "kv_layout": state_contract.base_layout(c["kv_layout"]),
                 "state_version": c["state_version"],
                 "read_versions": c["read_versions"], "write_versions": c["write_versions"]}
+
+    def _declared_versions(self, product: str | None = None) -> bool:
+        """A config declara uma LISTA de versoes para este produto? (senao vale a nativa)"""
+        h: HandoffV4Cfg = self.cfg.handoff
+        pc = h.per_product.get(product) if product else None
+        return bool(getattr(pc, "state_versions_aceitos", None)) \
+            or bool(getattr(h, "state_versions_aceitos", None))
 
     async def plan_handoff(self, product: str, tokens: int, source_unit: str | None = None,
                            target_unit: str | None = None, ctx: int = 0) -> HandoffPlan:
@@ -1069,18 +1207,34 @@ class UnitRouter:
         if src_facts.model_path != dst_facts.model_path:
             raise HandoffRejected("model_path/GGUF diferente")
         required = self._contract_core(self.required_contract())
+        accepted = self.accepted_versions(product)
         for side, facts in (("origem", src_facts), ("destino", dst_facts)):
             try:
                 contract = self._contract_core(facts.state_contract)
             except state_contract.StateContractError as exc:
                 raise HandoffRejected(f"contrato de estado {side} invalido: {exc}") from None
-            if contract != required:
+            # t2415: a versao nativa entra por LISTA (`state_versions_aceitos`); familia,
+            # layout base e cache-type continuam exatos. O par ainda tem de negociar
+            # leitura/escrita em `select()` abaixo (blob v4 x engine v5 e recusado).
+            if not state_contract.contract_accepted(required, contract, accepted):
+                # Mensagem antiga quando nao ha lista (compatibilidade de log/teste); com lista
+                # configurada, o motivo diz o que esta sendo aceito (t2415).
+                if not self._declared_versions(product):
+                    raise HandoffRejected(
+                        f"contrato {side} fora do v4 "
+                        f"({contract['family']}/v{contract['state_version']})")
+                accepted_txt = ",".join(f"v{v}" for v in accepted) or "(sem versao)"
                 raise HandoffRejected(
-                    f"contrato {side} fora do v4 ({contract['family']}/v{contract['state_version']})")
+                    f"contrato {side} fora do aceito ({contract['family']}/v{contract['state_version']}; "
+                    f"aceitos {accepted_txt})")
             if (facts.cache_type_k, facts.cache_type_v) != (h.cache_type_k, h.cache_type_v):
                 raise HandoffRejected(
                     f"cache-type {side} {facts.cache_type_k}/{facts.cache_type_v} "
                     f"!= {h.cache_type_k}/{h.cache_type_v}")
+        layout_ok, layout_why = state_contract.check_layout(src_facts.state_contract,
+                                                            dst_facts.state_contract)
+        if not layout_ok:
+            raise HandoffRejected(layout_why)
         if state_contract.select(src_facts.state_contract, dst_facts.state_contract) is None:
             raise HandoffRejected("contratos de estado incompativeis")
         capacity = dst_facts.ctx_slot or target.ctx
@@ -1141,32 +1295,145 @@ class SlotStateStore:
     def _pending(st) -> bool:
         return st is None or st.operation_blocked or st.dirty_fenced
 
-    async def _slots(self, st, model: str) -> list[dict]:
-        slots = await self.app.cold_handoff.req(st, "GET", "/slots", slot_model=model or None)
-        return slots if isinstance(slots, list) else []
+    async def slot_view(self, backend: str, model: str = "") -> list[dict] | None:
+        """Leitura crua de `/slots` do backend (`None` = sem leitura confiavel).
 
-    async def save(self, backend: str, model: str = "") -> dict | None:
+        Usada pela reconciliacao das sessoes virtuais (t2395/F-051 sug. 5): e' leitura pura,
+        nao cria operacao de slot nem toca no KV. Devolve `None` (nunca `[]`) quando o
+        backend esta sob fence/troca ou o engine nao responde — "nao sei" e' diferente de
+        "nenhum slot ocupado" e a reconciliacao nunca age por duvida.
+        """
         st = self.app.pool.states.get(backend)
         if self._pending(st):
             return None
         try:
-            slots = await self._slots(st, model)
-        except Exception as exc:      # noqa: BLE001 - sem /slots nao ha estado a salvar
-            log.info("units: /slots de %s indisponivel (%s); sem save", backend,
+            return await self._slots(st, model)
+        except Exception as exc:      # noqa: BLE001 - sem leitura nao se reconcilia nada
+            log.info("units: /slots de %s indisponivel na reconciliacao (%s)", backend,
                      type(exc).__name__)
             return None
-        best = None
-        for s in slots:
-            if not isinstance(s, dict) or s.get("is_processing"):
-                continue
-            n = max(int(s.get("n_prompt_tokens") or 0), int(s.get("n_cached_tokens") or 0))
-            if n < self.min_tokens:
-                continue
-            if best is None or n > best[1]:
-                best = (int(s["id"]), n)
-        if best is None:
+
+    async def _slots(self, st, model: str) -> list[dict]:
+        slots = await self.app.cold_handoff.req(st, "GET", "/slots", slot_model=model or None)
+        return slots if isinstance(slots, list) else []
+
+    def _refuse_save(self, backend: str, slot: int | None, why: str,
+                     session_id: str | None = None) -> None:
+        """Toda recusa de save vira log **com o motivo** e metrica (t2395/F-051).
+
+        `return None` em silencio foi o BUG-1 da t2393: 0 parks, 87 `park_failed` e a 4a
+        sessao em 503 por 95 s, sem uma linha no journal dizendo por que.
+        """
+        level = log.warning if why.startswith("sem_tokens") else log.info
+        level("units: save de %s slot %s recusado: %s (sessao=%s)", backend,
+              "-" if slot is None else slot, why, session_id or "-")
+        metrics = getattr(self.app, "metrics", None)
+        if metrics is not None:
+            metrics._safe(metrics.unit_state, backend, "save", f"refused:{why.split()[0]}")
+
+    def _vault_tokens(self, session_id: str | None) -> int:
+        """Ultimo recurso do `tokens`: o que o cofre ja registrou para a sessao (t2395).
+
+        So vale quando o `/slots` nao traz **nenhum** dado de ocupacao (nem contadores de
+        tarefa, nem `kv_capacity`): com `kv_capacity.known` e `used_cells == 0` o engine
+        esta afirmando que o slot esta vazio e o numero do cofre seria invencao.
+        """
+        if not session_id:
+            return 0
+        vault = getattr(getattr(self.app, "scheduler", None), "vault", None)
+        get = getattr(vault, "get", None)
+        if get is None:
+            return 0
+        try:
+            rec = get(session_id)
+        except Exception:             # noqa: BLE001 - o fallback e' otimista, nunca fatal
+            return 0
+        return max(0, _as_int(getattr(rec, "tokens", 0)))
+
+    def _saved_bytes(self, resp: Any, filename: str) -> int:
+        """Bytes reais do snapshot v4 gravado (t2311).
+
+        Duas fontes, nesta ordem: ``n_written`` do envelope terminal (o que a engine
+        de fato gravou) e o ``stat`` do arquivo no tmpfs de slots. Zero quando nenhuma
+        responde: **nunca** estimar por tokens. A heuristica antiga do pool (1 KiB por
+        token, `ParkStateTransport.save_v4`) subestima o KV do 35B em ~10x (10 880 B por
+        token, t2283/t2299), e o cofre/migracao contabilizavam esse valor errado.
+        """
+        if isinstance(resp, dict):
+            n = resp.get("n_written")
+            if type(n) is int and n > 0:
+                return n
+        settings = getattr(getattr(self.app, "cfg", None), "settings", None)
+        base = getattr(settings, "handoff_target_dir", "") or ""
+        if not base or not filename:
+            return 0
+        try:
+            return max(0, int(os.stat(os.path.join(base, filename)).st_size))
+        except OSError:
+            return 0
+
+    async def save(
+        self, backend: str, model: str = "", *, slot: int | None = None, session_id: str | None = None
+    ) -> dict | None:
+        st = self.app.pool.states.get(backend)
+        if self._pending(st):
+            self._refuse_save(backend, slot, "backend_sob_fence/operacao_bloqueada", session_id)
             return None
-        slot, tokens = best
+        try:
+            slots = await self._slots(st, model)
+        except Exception as exc:      # noqa: BLE001 - sem /slots nao ha estado a salvar
+            self._refuse_save(backend, slot, f"slots_indisponivel ({type(exc).__name__})",
+                              session_id)
+            return None
+        if slot is not None:
+            match = next(
+                (s for s in slots if isinstance(s, dict) and int(s.get("id", -1)) == int(slot)),
+                None,
+            )
+            if match is None:
+                self._refuse_save(backend, slot, "slot_inexistente_no_engine", session_id)
+                return None
+            if match.get("is_processing"):
+                self._refuse_save(backend, slot, "slot_com_tarefa_em_voo", session_id)
+                return None
+            tokens, source = slot_tokens(match)
+            if tokens <= 0 and source == "sem_contadores":
+                # slot RESTAURADO e ainda nao servido (t2393/BUG-1): o engine nao publica
+                # contadores de tarefa, so `kv_capacity`; sem ele, o cofre e' o ultimo dado.
+                tokens = self._vault_tokens(session_id)
+                source = "vault" if tokens > 0 else source
+            if tokens <= 0:
+                self._refuse_save(
+                    backend, slot,
+                    f"sem_tokens ({source}: slot restaurado sem tarefa e sem kv_capacity)",
+                    session_id)
+                return None
+            if source != "task":
+                log.info("units: save de %s slot %s derivou %d tokens de %s "
+                         "(slot sem tarefa; t2395)", backend, slot, tokens, source)
+            slot = int(slot)
+        else:
+            best = None
+            for s in slots:
+                if not isinstance(s, dict) or s.get("is_processing"):
+                    continue
+                n, _src = slot_tokens(s)
+                if n < self.min_tokens:
+                    continue
+                if best is None or n > best[1]:
+                    best = (int(s["id"]), n, _src)
+            if best is None:
+                self._refuse_save(backend, None,
+                                  f"nenhum_slot_ocioso_com >= {self.min_tokens} tokens",
+                                  session_id)
+                return None
+            slot, tokens, source = best
+        # t2401 (t2395 sug. 1): o save que **derivou** os tokens do `kv_capacity` (o caminho
+        # do BUG-1 da t2393) passa a ter contador proprio; antes so o journal dizia.
+        metrics = getattr(self.app, "metrics", None)
+        if metrics is not None:
+            metrics._safe(metrics.unit_save_result,
+                          "task" if source == "task" else f"derived_{source}")
         filename = f"unit-{backend}-{slot}-{os.urandom(6).hex()}.bin"
         published: dict = {}
 
@@ -1174,43 +1441,151 @@ class SlotStateStore:
             if envelope.get("status") == "completed":
                 published["ok"] = True
 
+        meta = {"kind": "unit", "backend": backend, "slot": slot,
+                "filename": filename, "model": model}
+        if session_id is not None:
+            meta["session_id"] = session_id
         try:
-            await self.app.cold_handoff.req(
+            resp = await self.app.cold_handoff.req(
                 st, "POST", f"/slots/{slot}?action=save", {"filename": filename},
-                publish=publish, slot_model=model or None,
-                metadata={"kind": "unit", "backend": backend, "slot": slot,
-                          "filename": filename, "model": model})
+                publish=publish, slot_model=model or None, metadata=meta)
         except Exception as exc:      # noqa: BLE001 - save recusado nao vira erro do pedido
-            log.warning("units: save de %s recusado (%s)", backend, type(exc).__name__)
+            self._refuse_save(backend, slot, f"save_recusado ({type(exc).__name__})", session_id)
             return None
         if not published.get("ok"):
+            self._refuse_save(backend, slot, "envelope_sem_terminal_completed", session_id)
             return None
-        return {"backend": backend, "slot": slot, "filename": filename, "tokens": tokens,
-                "model": model}
+        # (o `pool_unit_state_ops_total{op="save",result="ok"|"empty"}` continua sendo
+        # publicado pelo chamador `UnitRouter._save_sessions`; aqui so as recusas, que
+        # antes nao deixavam rastro nenhum — t2395/F-051.)
+        out = {"backend": backend, "slot": slot, "filename": filename, "tokens": tokens,
+               "bytes": self._saved_bytes(resp, filename), "model": model}
+        if session_id is not None:
+            out["session_id"] = session_id
+        return out
 
-    async def restore(self, backend: str, state: Any, model: str = "") -> bool:
+    async def restore(
+        self, backend: str, state: Any, model: str = "", *,
+        target_slot: int | None = None, session_id: str | None = None,
+    ) -> bool:
         if not isinstance(state, dict) or not state.get("filename"):
+            return False
+        if session_id is not None and state.get("session_id") and state.get("session_id") != session_id:
+            log.warning("units: restore recusado em %s por dono divergente (%s != %s)",
+                        backend, state.get("session_id"), session_id)
             return False
         st = self.app.pool.states.get(backend)
         if st is None:
             return False
+        dst_slot = int(target_slot) if target_slot is not None else int(state["slot"])
         published: dict = {}
 
         def publish(envelope) -> None:
             if envelope.get("status") == "completed":
                 published["ok"] = True
 
+        meta = {"kind": "unit", "backend": backend, "slot": dst_slot,
+                "filename": state["filename"]}
+        owner = session_id or state.get("session_id")
+        if owner:
+            meta["session_id"] = owner
         try:
             await self.app.cold_handoff.req(
-                st, "POST", f"/slots/{int(state['slot'])}?action=restore",
+                st, "POST", f"/slots/{dst_slot}?action=restore",
                 {"filename": state["filename"]}, publish=publish,
-                slot_model=state.get("model") or model or None,
-                metadata={"kind": "unit", "backend": backend, "slot": int(state["slot"]),
-                          "filename": state["filename"]})
+                slot_model=state.get("model") or model or None, metadata=meta)
         except Exception as exc:      # noqa: BLE001
             log.warning("units: restore de %s falhou (%s)", backend, type(exc).__name__)
             return False
-        return bool(published.get("ok"))
+        if not published.get("ok"):
+            log.warning("units: restore de %s slot %s recusado: envelope sem terminal "
+                        "completed (t2395)", backend, dst_slot)
+            return False
+        return True
+
+    async def erase(self, backend: str, slot: int, model: str = "") -> bool:
+        st = self.app.pool.states.get(backend)
+        if st is None:
+            return False
+        try:
+            await self.app.cold_handoff.req(
+                st, "POST", f"/slots/{int(slot)}?action=erase", {},
+                slot_model=model or None,
+            )
+            return True
+        except Exception as exc:      # noqa: BLE001
+            log.debug("units: erase slot %s em %s falhou (%s)", slot, backend, type(exc).__name__)
+            return False
+
+
+class EngineActuator:
+    """Sobe/desce a engine de um backend por argv (t2160), via `engine-ctl` remoto.
+
+    O pool roda no control-host e as engines sao units systemd nos LXCs de GPU. O caminho e o
+    mesmo do `scripts/lib/coord-exec.sh`: `ssh engine-<ct> unit <start|stop|is-active>
+    <unit>`, onde o forced-command do SSH e o `engine-ctl` (allowlist de unit por LXC).
+    Nada aqui passa por shell: `asyncio.create_subprocess_exec` com a lista final de
+    tokens, `host`/`unit` validados na config (`_NAME_RE`).
+
+    Falha de qualquer acao e logada e tratada como falha da troca (fail-closed): o
+    `switch_setup` faz rollback e devolve `False`.
+    """
+
+    _ACTIONS = ("start", "stop", "is-active")
+
+    def __init__(self, cfg: Any, clock: Callable[[], float] = time.monotonic) -> None:
+        self.cfg = cfg
+        self.clock = clock
+        self.last_error: str | None = None
+
+    @property
+    def enabled(self) -> bool:
+        return bool(getattr(self.cfg, "enabled", False) and getattr(self.cfg, "engines", None))
+
+    def engine_for(self, backend: str) -> Any | None:
+        return (getattr(self.cfg, "engines", None) or {}).get(backend)
+
+    def argv(self, action: str, backend: str) -> list[str] | None:
+        eng = self.engine_for(backend)
+        if eng is None:
+            return None
+        if action not in self._ACTIONS:
+            raise ValueError(f"acao invalida para o atuador: {action}")
+        return [tok.replace("{host}", eng.host).replace("{action}", action)
+                .replace("{unit}", eng.unit) for tok in self.cfg.command]
+
+    async def run(self, action: str, backend: str) -> bool:
+        argv = self.argv(action, backend)
+        if argv is None:
+            log.warning("units: atuador sem engine mapeada para o backend %s", backend)
+            return False
+        timeout = float(self.cfg.action_timeout_s)
+        t0 = self.clock()
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+            )
+            try:
+                out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+            except (asyncio.TimeoutError, asyncio.CancelledError) as exc:
+                with contextlib.suppress(ProcessLookupError):
+                    proc.kill()
+                await proc.wait()
+                if isinstance(exc, asyncio.CancelledError):
+                    raise
+                self.last_error = "timeout"
+                log.error("units: atuador %s %s estourou %.0fs", action, backend, timeout)
+                return False
+        except Exception as exc:      # noqa: BLE001 - host sem ssh/comando quebrado
+            self.last_error = type(exc).__name__
+            log.error("units: atuador %s %s nao executou (%s)", action, backend, exc)
+            return False
+        text = (out or b"").decode("utf-8", "replace").strip()
+        ok = proc.returncode == 0
+        self.last_error = None if ok else f"rc={proc.returncode}"
+        log.info("units: atuador %s %s rc=%s em %.1fs%s", action, backend, proc.returncode,
+                 self.clock() - t0, f" ({text[-200:]})" if text else "")
+        return ok
 
 
 class PoolParkOps(ParkOps):
@@ -1225,18 +1600,21 @@ class PoolParkOps(ParkOps):
     * `save_state`/`restore_state`: `SlotStateStore` (slot-operations do pool);
     * `transfer_state`: o handoff v4 precisa de runner (`handoff_runner`), que nesta entrega
       e o `ColdHandoff` ligado pelo chamador; sem ele o handoff e recusado (nunca inventa
- transporte). Ver plano de rollout do.
+      transporte). Ver plano de rollout do t2098.
     """
 
     def __init__(self, app, cfg: UnitsCfg | None = None,
                  unit_probe: Callable[[str], bool] | None = None,
                  store: SlotStateStore | None = None,
                  backends_by_unit: Mapping[str, set[str]] | None = None,
-                 handoff_runner: Callable[..., Any] | None = None) -> None:
+                 handoff_runner: Callable[..., Any] | None = None,
+                 actuator: EngineActuator | None = None) -> None:
         self.app = app
         self.unit_probe = unit_probe
         self.store = store if store is not None else SlotStateStore(app)
         self.handoff_runner = handoff_runner
+        # t2160: atuador opcional (liga/desliga a engine no switch_setup).
+        self.actuator = actuator or (EngineActuator(cfg.actuator) if cfg is not None else None)
         self._present: dict[str, bool] = {}
         self._fence: dict[str, float] = {}        # drain_until anterior ao nosso fence
         self._fence_value: dict[str, float] = {}  # valor do NOSSO fence
@@ -1264,7 +1642,7 @@ class PoolParkOps(ParkOps):
 
     # -- presenca ------------------------------------------------------
     def declare_unit(self, unit: str, present: bool) -> None:
-        """Presenca declarada (operador/sonda de container): ausente nao derruba as outras."""
+        """Presenca declarada (operador/sonda de LXC): ausente nao derruba as outras."""
         self._present[unit] = bool(present)
         log.info("units: unidade %s declarada %s", unit, "presente" if present else "ausente")
 
@@ -1305,6 +1683,32 @@ class PoolParkOps(ParkOps):
                 return False
             await asyncio.sleep(0.1)
 
+    @property
+    def controls_engines(self) -> bool:
+        return bool(self.actuator is not None and self.actuator.enabled)
+
+    async def _wait_backend(self, backend: str, *, up: bool, timeout: float) -> bool:
+        """Espera o backend ficar saudavel (up) ou de sair (stop) a nivel de /health.
+
+        `app._check` atualiza `pool.states` e (se o backend tem board) o scheduler na
+        hora, sem esperar o ciclo de `health_interval_s`: a troca de setup nao paga 10 s
+        de atraso por transicao.
+        """
+        st = self.app.pool.states.get(backend)
+        if st is None:
+            return False
+        deadline = time.monotonic() + max(0.1, float(timeout))
+        while True:
+            with contextlib.suppress(Exception):
+                await self.app._check(st)
+            if bool(st.healthy) is bool(up):
+                return True
+            if time.monotonic() >= deadline:
+                log.warning("units: backend %s nao ficou %s em %.0fs",
+                            backend, "saudavel" if up else "parado", timeout)
+                return False
+            await asyncio.sleep(1.0)
+
     async def activate(self, backend: str, model: str = "") -> None:
         st = self.app.pool.states.get(backend)
         if st is None:
@@ -1315,6 +1719,13 @@ class PoolParkOps(ParkOps):
             if ours is None or abs(st.drain_until - ours) <= 1.0:
                 st.drain_until = previous   # ninguem mexeu: devolve o valor anterior
             # se o operador drenou durante o nosso fence, o drain dele vale
+        if self.controls_engines:
+            cfg = self.actuator.cfg
+            if not await self.actuator.run("start", backend):
+                raise BlockUnavailable(f"{backend}: atuador nao subiu a engine "
+                                       f"({self.actuator.last_error})")
+            if not await self._wait_backend(backend, up=True, timeout=cfg.start_timeout_s):
+                raise BlockUnavailable(f"{backend}: engine nao ficou saudavel")
         manager = self.app.modes.get(backend)
         if manager is not None and model:
             target = manager.mode_for(model)
@@ -1330,13 +1741,27 @@ class PoolParkOps(ParkOps):
         fence = time.monotonic() + DEACTIVATE_TTL_S
         self._fence_value[backend] = fence
         st.drain_until = fence
+        if self.controls_engines and self.actuator.engine_for(backend) is not None:
+            cfg = self.actuator.cfg
+            if not await self.actuator.run("stop", backend):
+                raise UnitError(f"{backend}: atuador nao parou a engine "
+                                f"({self.actuator.last_error})")
+            await self._wait_backend(backend, up=False, timeout=cfg.stop_timeout_s)
 
     # -- estado de sessao ----------------------------------------------
-    async def save_state(self, backend: str, model: str = "") -> Any:
-        return await self.store.save(backend, model)
+    async def save_state(
+        self, backend: str, model: str = "", *, slot: int | None = None, session_id: str | None = None
+    ) -> Any:
+        return await self.store.save(backend, model, slot=slot, session_id=session_id)
 
-    async def restore_state(self, backend: str, state: Any, model: str = "") -> bool:
-        return await self.store.restore(backend, state, model)
+    async def restore_state(
+        self, backend: str, state: Any, model: str = "", *,
+        target_slot: int | None = None, session_id: str | None = None,
+    ) -> bool:
+        return await self.store.restore(backend, state, model, target_slot=target_slot, session_id=session_id)
+
+    async def erase_slot(self, backend: str, slot: int, model: str = "") -> bool:
+        return await self.store.erase(backend, slot, model)
 
     # -- identidade e capacidade ---------------------------------------
     async def endpoint_facts(self, backend: str, model: str = "") -> EndpointFacts | None:
@@ -1355,6 +1780,35 @@ class PoolParkOps(ParkOps):
             log.info("units: sem runner de handoff; %s -> %s recusado", source, target)
             return False
         return bool(await self.handoff_runner(source, target, tokens, model, timeout))
+
+
+async def _gguf_sha256(app, path: str) -> str:
+    """SHA256 do GGUF com o cache validado do `ColdHandoff` (t2154/R1).
+
+    `ColdHandoff.digest` le o arquivo INTEIRO a cada chamada (12,1 GB no 27B). O scheduler do
+    R1 chama a identidade a cada turno (checkpoint v4 pos-turno) e duas vezes por migracao,
+    o que custava ~35 s de disco DENTRO do caminho do pedido (medido no control-host em 22/11: turno
+    termico de 0,3 s com 39 s de parede). O cache do proprio `ColdHandoff` guarda o sha por
+    `(caminho, tamanho, mtime_ns)`, a mesma garantia que o `digest` confere antes/depois de
+    ler; reusa-lo nao afrouxa nada e tira o disco do caminho.
+    """
+    ch = getattr(app, "cold_handoff", None)
+    if ch is None:
+        raise RuntimeError("cold_handoff ausente")
+    key = ch.hash_key(path)
+    sha = ch.hashes.get(key)
+    if sha:
+        return sha
+    ch.ready_digest(path)                     # agenda o hash (idempotente) e devolve o cache
+    task = ch.hash_tasks.get(key[0])
+    if task is not None:
+        try:
+            await asyncio.shield(task)
+        except Exception:                     # noqa: BLE001 - cache e otimizacao; falha cai no erro
+            pass
+        if ch.hash_key(path) == key and ch.hashes.get(key):
+            return ch.hashes[key]
+    raise RuntimeError("gguf sha256 indisponivel no cache")
 
 
 async def endpoint_facts(app, backend: str, model: str = "") -> EndpointFacts | None:
@@ -1376,14 +1830,23 @@ async def endpoint_facts(app, backend: str, model: str = "") -> EndpointFacts | 
                 return None
             request = manager.ctl.slotop_request(model)
             client = manager.ctl.slot_operations_for(model)
+            # t2420: a chave efetivamente enviada vem do proprio cliente do router.
+            sent_key = sent_key_of(manager.ctl)
         else:
             client = app.cold_handoff.operations_for(st)
 
             async def request(method, path, body=None, _st=st):
                 return await app.cold_handoff.req(_st, method, path, body)
 
-        state = await state_contract.discover(request, client)
-        sha = await asyncio.to_thread(app.cold_handoff.digest, cfg.handoff_gguf_path)
+            key_env = getattr(cfg, "key_env", "") or ""
+            sent_key = env_key(key_env)
+
+        # t2420 (F-078): 401 na descoberta sai do journal com backend, path, sha256[:12] da
+        # chave enviada e a ultima epoch autenticada conhecida desta ponta.
+        observe = auth_observer(backend=cfg.name, key=sent_key,
+                                engine_epoch=lambda: getattr(st, "engine_epoch", None))
+        state = await state_contract.discover(request, client, observe=observe)
+        sha = await _gguf_sha256(app, cfg.handoff_gguf_path)
     except Exception as exc:          # noqa: BLE001 - sem identidade nao ha handoff
         log.info("units: identidade de %s indisponivel (%s)", backend, type(exc).__name__)
         return None
@@ -1392,4 +1855,5 @@ async def endpoint_facts(app, backend: str, model: str = "") -> EndpointFacts | 
         state_contract=state["state_contract"],
         ctx_slot=cfg.ctx_max or cfg.kv_unified_ctx, np=max(1, cfg.np),
         cache_type_k=cfg.handoff_preset.get("cache-type-k") or "q8_0",
-        cache_type_v=cfg.handoff_preset.get("cache-type-v") or "q4_0")
+        cache_type_v=cfg.handoff_preset.get("cache-type-v") or "q4_0",
+        engine_epoch=str(state.get("engine_epoch") or ""))

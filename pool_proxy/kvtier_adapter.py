@@ -1,6 +1,6 @@
 """Candidate seam for SlotOperations; no App/config wiring, deliberately HOLD.
 
-Callbacks must implement the enforced-byte contract and validate the exact
+Callbacks must implement the t1609 enforced-byte contract and validate the exact
 terminal envelope before returning. Paths require an engine namespace extension:
 current flat filename APIs MUST NOT silently be pointed at these directories.
 """

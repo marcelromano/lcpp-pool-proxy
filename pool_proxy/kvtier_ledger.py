@@ -20,9 +20,9 @@ class LedgerTierAdapter(TierAdapter):
                  phase_samples=400):
         super().__init__(store, worker)
         self.max_save_bytes = max_save_bytes
-        #/P5: anel de amostras de fase (alimenta /stats e a linha estruturada).
+        # t1780/P5: anel de amostras de fase (alimenta /stats e a linha estruturada).
         self.phases = PhaseRecorder(capacity=phase_samples, emit_log=phase_log)
-        #: a auditoria assincrona do sha256 reporta no MESMO anel de fases.
+        # t1782: a auditoria assincrona do sha256 reporta no MESMO anel de fases.
         if hasattr(store, 'attach_recorder'):
             store.attach_recorder(self.phases)
         with store.lock() as db:
@@ -73,7 +73,7 @@ class LedgerTierAdapter(TierAdapter):
                     if (attempt == 8 or time.monotonic() >= deadline
                             or requested > self.store.cap):
                         raise
-                    #/P1: com a flag, 'settla' a copia em voo ANTES de
+                    # t1780/P1: com a flag, 'settla' a copia em voo ANTES de
                     # demover mais - o modo de falha medido no fork foi pedir
                     # demotion extra por ver menos espaco livre do que veria.
                     if getattr(self.store, 'inflight_accounting', False):
@@ -242,7 +242,7 @@ class LedgerTierAdapter(TierAdapter):
             if row['state'] not in ('hot', 'cold', 'copying'):
                 raise Refused('snapshot transition requires recovery')
             if db.execute('SELECT 1 FROM corrupt_generations WHERE generation=?', (row['id'],)).fetchone():
-                #: auditoria de conteudo invalidou a entrada; nao anuncia bytes.
+                # t1782: auditoria de conteudo invalidou a entrada; nao anuncia bytes.
                 raise Refused('snapshot quarantined by content audit: ' + key)
             root = self.store.cold if row['state'] == 'cold' else self.store.hot
             path = self.store.path(root, row['id']) / 'state.bin'
@@ -257,7 +257,7 @@ class LedgerTierAdapter(TierAdapter):
     def missing(self, key):
         return self.lookup(key) is None
 
-    # --------------------------------------------------------------/P2
+    # -------------------------------------------------------------- t1784/P2
     @property
     def prefetch_enabled(self):
         return getattr(self.store, 'prefetch', None) is not None
