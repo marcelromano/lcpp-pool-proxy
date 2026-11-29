@@ -5,7 +5,7 @@ de save) uma edição **local e testável em segundos**, sem mudar nada do que o
 LiteLLM, as engines, os scripts de deploy e o operador veem.
 
 Referências de forma: `coord/reestruturacao/{MAPA,TESTES,FILA}.md` (este diretório) e
-o precedente do walkietalkie (`the project tree`).
+o precedente do walkietalkie (`D:/work/herdr-walkietalkie/coord/reestruturacao/`).
 Este documento é desenho: nenhuma linha de produção foi alterada.
 
 ## 1. Diagnóstico em cinco frases
@@ -18,7 +18,7 @@ Este documento é desenho: nenhuma linha de produção foi alterada.
    de `ModeManager` não sabe o que o `App` impõe a ele (MAPA D-01).
 3. Quatro caminhos de snapshot (handoff, contention, sessão, tier) repetem as mesmas
    regras de "slot sujo", nome de arquivo, `.ckpt` e folga de disco (MAPA D-03).
-4. A escolha de slot por conversa existe **duas vezes** (corrigiu uma), o que
+4. A escolha de slot por conversa existe **duas vezes** (t1843 corrigiu uma), o que
    já custou 10,7k tokens de prefill repetido por turno.
 5. A suíte leva **212 s** no Windows/WSL e 423 testes no Linux; um único teste custa
    **60 s** por causa de um piso de orçamento (`handoff_stage_overhead_s`).
@@ -189,11 +189,11 @@ Regra de ouro: se uma fatia precisa mudar qualquer linha da tabela acima, ela é
 Dependências: F0 antes de F8/F11–F16 (precisa da bancada); F6 antes de F7; F9 antes
 de F12/F13 (o laço usa `DirtyGuard`); F1–F5 podem correr em paralelo com F0.
 
-**Estado (14/11):** F0 fechada (); **F1+F3+F5 fechadas juntas na**
+**Estado (14/11):** F0 fechada (t1888); **F1+F3+F5 fechadas juntas na t1937**
 (`pool_proxy/config/{schema,validate}.py`, `pool_proxy/http/{routes,endpoints}.py` com
 `App(RoutesMixin, EndpointsMixin)`, `app.py` 1 623 → 1 504 linhas, guarda de regressão em
-`tests/test_estrutura_f1.py`); F8 fechada na prática pelo P-05 (, `slot_affinity.py`);
-**F2+F4 fechadas na** (`pool_proxy/cli.py` com `main`/`run_app_kwargs`, `app.py` 1 504 →
+`tests/test_estrutura_f1.py`); F8 fechada na prática pelo P-05 (t1890/t1891, `slot_affinity.py`);
+**F2+F4 fechadas na t1938** (`pool_proxy/cli.py` com `main`/`run_app_kwargs`, `app.py` 1 504 →
 1 485 linhas; `paths.py` único dono do literal do diretório de estado, os dois kill switches
 incluídos; guarda em `tests/test_estrutura_t1938.py`) junto com o **P-09** (resíduos:
 `kvtier_import.py`, `patches/kv503.diff` e `real/` → `bench/real/`).

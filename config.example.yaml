@@ -17,7 +17,7 @@ settings:
   probe_slots_ttl_s: 1.5
 
 backends:
-  - name: rtx3090            # rtx3090-host, ik_llama :8001
+  - name: rtx3090            # LXC rtx3090-host, ik_llama :8001
     url: http://rtx3090-host:8001
     key_env: POOL_KEY_RTX3090
     vision: true
@@ -27,7 +27,7 @@ backends:
     prefill_tps: 1000
     decode_tps: 68
 
-  - name: mi50-0             # mi50-host, mainline, -sm none
+  - name: mi50-0             # LXC mi50-host, mainline, -sm none
     url: http://mi50-host:8011
     key_env: POOL_KEY_MI50
     vision: false
@@ -57,7 +57,7 @@ backends:
   # Backend em router mode (llama-server mainline sem --model, --no-models-autoload). Um arranjo de
   # modelos ("modo") ativo por vez; o pool-proxy troca de modo por demanda (doc 23, sec. 4.2).
   # Pedidos sao roteados para ele pelo campo `model` (nome canonico, alias ou default_model).
-  # - name: mi50-router         # mi50-host; preset com stop-timeout=120 e slot-save-path por modelo
+  # - name: mi50-router         # LXC mi50-host; preset com stop-timeout=120 e slot-save-path por modelo
   #   url: http://mi50-host:8010
   #   key_env: POOL_KEY_MI50
   #   router: true
