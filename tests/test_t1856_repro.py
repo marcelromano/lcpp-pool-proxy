@@ -1,9 +1,9 @@
-""" (reproducao): 503 imediato por KV sujo em trafego real, sem usar API nova.
+"""t1856 (reproducao): 503 imediato por KV sujo em trafego real, sem usar API nova.
 
-Este modulo usa SO' interfaces que ja existiam antes da (`_low_session_slot`, `_flush_dirty`,
+Este modulo usa SO' interfaces que ja existiam antes da t1856 (`_low_session_slot`, `_flush_dirty`,
 `p.chat`, `st.slot_dirty`, `st.operation_blocked`, `st.snapshot_done`). Rodado contra a arvore
-anterior ele reproduz o 503 imediato do journal (12/11 15:36-15:41); contra a arvore da ele
-prova a espera com teto, a liberacao do fence por epoch e a preservacao do dirty ().
+anterior ele reproduz o 503 imediato do journal (12/11 15:36-15:41); contra a arvore da t1856 ele
+prova a espera com teto, a liberacao do fence por epoch e a preservacao do dirty (t1628).
 
 Cenarios do journal:
 1. `local/pool` (low) com um slot ainda reservado  -> `dirty snapshot unavailable` em ~0,5 s;
@@ -39,7 +39,7 @@ async def direto(tmp_path):
                    handoff_source_dir=str(src), handoff_target_dir=str(src),
                    low_session=True, low_session_save_from=["3090"], low_session_min_tokens=8192,
                    low_session_min_free_bytes=0, queue_timeout_s=5)
-    # A config da e' aplicada por atributo para este modulo rodar tambem na arvore anterior.
+    # A config da t1856 e' aplicada por atributo para este modulo rodar tambem na arvore anterior.
     cfg.settings.dirty_wait_s, cfg.settings.dirty_poll_s = 2.0, 0.02
     p = await Proxy(App(cfg)).start()
     yield p, eng
@@ -60,7 +60,7 @@ def fenced(p, eng, epoch="fake-epoch"):
     info = info_of(p)
     st.engine_epoch = epoch                      # epoch vista quando o slot ficou sujo
     st.slot_dirty[0] = info
-    if not hasattr(st, "dirty_epoch"):           # arvore anterior: o campo nasceu na
+    if not hasattr(st, "dirty_epoch"):           # arvore anterior: o campo nasceu na t1856
         st.dirty_epoch = {}
     st.dirty_epoch[0] = epoch
     st.slot_tokens[0] = info.est_prompt_tokens
@@ -83,7 +83,7 @@ async def test_low_slot_busy_waits_for_the_slot_instead_of_immediate_503(setup_p
     t0 = time.monotonic()
     task = asyncio.create_task(p.app._low_session_slot(target, info, {}, {}))
     await asyncio.sleep(0.15)
-    assert not task.done()             # antes da: 503 imediato (`no exclusively owned low slot`)
+    assert not task.done()             # antes da t1856: 503 imediato (`no exclusively owned low slot`)
     target.slot_busy.discard(0)
     assert await asyncio.wait_for(task, 5) == 0
     assert time.monotonic() - t0 >= 0.15
@@ -146,7 +146,7 @@ async def test_flush_waits_for_the_post_response_writer_then_saves(direto):
     assert any(e[0] == "save" for e in eng.events)
 
 
-# ---- 3. fence de KV sujo: espera, prova de epoch e ------------------------------------
+# ---- 3. fence de KV sujo: espera, prova de epoch e t1628 ------------------------------------
 
 async def test_foreground_request_waiting_for_fence_release_gets_200(direto):
     """Backend fenced por slot sujo de uma engine que reiniciou: em vez de 503 imediato, libera."""
@@ -161,7 +161,7 @@ async def test_foreground_request_waiting_for_fence_release_gets_200(direto):
 
 
 async def test_foreground_request_waits_cap_then_503_when_loss_is_unproven(direto):
-    """Mesma epoch (engine viva): espera o teto e devolve 503 — o dirty NAO e' descartado ()."""
+    """Mesma epoch (engine viva): espera o teto e devolve 503 — o dirty NAO e' descartado (t1628)."""
     p, eng = direto
     st, info = fenced(p, eng, epoch="fake-epoch")
     p.app.cfg.settings.dirty_wait_s = 0.3
@@ -197,4 +197,4 @@ async def test_epoch_change_with_dirty_low_slot_waits_before_503(direto):
         await p.app._low_session_slot(st, info, {}, {})
     assert time.monotonic() - t0 >= 0.15
     assert st.slot_dirty.get(0) is info
-    assert st.dirty_fenced and st.operation_blocked     #: sem prova, ninguem grava por cima
+    assert st.dirty_fenced and st.operation_blocked     # t1628: sem prova, ninguem grava por cima

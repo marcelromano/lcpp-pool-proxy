@@ -1,4 +1,4 @@
-"""Cenário 4 — restart de engine (TESTES §4.5 `restart`; §epoch).
+"""Cenário 4 — restart de engine (TESTES §4.5 `restart`; t1856 §epoch).
 
 Uma engine (3090). O que se prova, pelo caminho real do `App`:
 

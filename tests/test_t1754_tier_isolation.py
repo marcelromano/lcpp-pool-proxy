@@ -1,6 +1,6 @@
-""": falha de UM backend nao pode derrubar o pool na ativacao do D2/tier.
+"""t1754: falha de UM backend nao pode derrubar o pool na ativacao do D2/tier.
 
-Incidente 2026-11-08 (pool-host): com o `mi50-router` parado (janela de GPU da),
+Incidente 2026-11-08 (control-host): com o `mi50-router` parado (janela de GPU da t1745),
 `ctl.list_models()` levantava `RouterError` FORA do try por backend em `_start_tiers`;
 a ativacao inteira era recusada, `kv_tiers_blocker` ficava `save_budget_v1_unverified`
 e `/health` + `POST /v1/chat/completions` respondiam 503 para o pool todo (3090 incluida).
@@ -108,7 +108,7 @@ class Engine:
 
 
 class Mute:
-    """TCP que aceita a conexao e nunca responde (container/engine parado sem RST)."""
+    """TCP que aceita a conexao e nunca responde (LXC/engine parado sem RST)."""
 
     def __init__(self, name="mi50-router", port=0):
         self.name = name
@@ -153,7 +153,7 @@ def tier_settings(tmp_path, **over):
             "kv_tiers_retry_s": 0.0, "kv_tiers_handshake_timeout_s": 2.0}
     base.update(over)
     # Chaves que ainda nao existem nesta arvore sao ignoradas: o MESMO arquivo de teste
-    # roda na arvore sem o patch e comprova a regressao (reproducao).
+    # roda na arvore sem o patch e comprova a regressao (reproducao t1754).
     return {key: value for key, value in base.items() if key in SETTINGS_KEYS}
 
 

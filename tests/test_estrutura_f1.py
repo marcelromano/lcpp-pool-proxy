@@ -1,4 +1,4 @@
-"""Estrutura da fatia F1/F3/F5 () — guarda de regressao barata.
+"""Estrutura da fatia F1/F3/F5 (t1937) — guarda de regressao barata.
 
 Nao testa comportamento (isso e a suite inteira): fixa **onde as coisas moram** depois
 da extracao do DESENHO, para que a fatia nao volte a concentrar tudo em `app.py` nem a
@@ -57,7 +57,7 @@ def test_f3_config_e_pacote_schema_mais_validate():
                  "TestJobsBoard", "TestJobsCfg", "TestJobsPolicy"):
         assert getattr(pacote, nome) is getattr(schema, nome)
     assert pacote.from_dict is validate.from_dict and pacote.load is validate.load
-    # as 100 chaves do Settings continuam as mesmas (contrato do YAML vivo);/R7
+    # as 100 chaves do Settings continuam as mesmas (contrato do YAML vivo); t2098/R7
     # acrescentou so `units` (bloco inerte por default, chaves novas validadas)
     assert len(dataclasses.fields(pacote.Settings)) == 100
     # o `__init__` nao define regra propria: so reexporta
@@ -94,4 +94,8 @@ def test_f5_rotas_e_endpoints_vem_do_pacote_http():
         ("POST", "/v1/chat/completions"), ("POST", "/v1/embeddings"), ("POST", "/v1/ocr"),
         ("GET", "/v1/models"), ("GET", "/health"), ("GET", "/metrics"), ("GET", "/stats"),
         ("POST", "/pool/drain"), ("POST", "/pool/resume"),
+        # t2160: troca de setup do parque (GET = estado, POST = agenda)
+        ("GET", "/pool/setup"), ("POST", "/pool/setup"),
+        # t2311: residencia por sessao (`vram|host|absent`), aditiva e so leitura
+        ("GET", "/slots"),
     }

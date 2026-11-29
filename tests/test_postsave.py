@@ -264,7 +264,7 @@ async def test_legacy_dirty_save_not_inserted_ahead_of_client_after_enabling(set
     before = sum(event[0] == 'save' for event in a.events)
     await p.app._flush_dirty(source,[0])
     assert not source.slot_dirty
-    # coordinator decision: preserving dirty supersedes the old skip
+    # t1628 coordinator decision: preserving dirty supersedes the old skip
     # policy. A client may wait for this save; it may not erase unpersisted KV.
     assert sum(event[0] == 'save' for event in a.events) == before + 1
     new = next(iter(p.app.sessions.entries.values()))

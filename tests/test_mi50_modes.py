@@ -23,7 +23,7 @@ def test_mi50_config_loads_and_is_safe():
     # MI50: o unload espera pelo menos o stop-timeout (120 s) do preset
     assert b.mode_policy.unload_timeout_s >= 120
     assert b.mode_policy.fail_backoff_s >= 60
-    # P-09/: a bancada manual saiu do pacote de producao (`real/` -> `bench/real/`).
+    # P-09/t1938: a bancada manual saiu do pacote de producao (`real/` -> `bench/real/`).
     ini = open(os.path.join(os.path.dirname(__file__), "..", "bench", "real", "rtmi50.ini"),
                encoding="utf-8").read()
     assert "stop-timeout = 120" in ini

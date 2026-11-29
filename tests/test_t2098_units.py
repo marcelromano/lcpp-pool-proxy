@@ -1,4 +1,4 @@
-"""Testes de fluxo do router de unidade (/R7) — sem producao, sem GPU.
+"""Testes de fluxo do router de unidade (t2098/R7) — sem producao, sem GPU.
 
 Cobre o que a fila S2 pede:
 
@@ -477,7 +477,9 @@ async def test_handoff_v4_recusa_gguf_contrato_slot_e_limiar(park):
           "state_version": 2, "read_versions": [2], "write_versions": [2]}
     handoff_park(park)
     park.facts[("mi50-router", "mi50-27b")] = facts(contract=v2)
-    with pytest.raises(HandoffRejected, match="fora do v4"):
+    # t2416 (nota): a mensagem virou "contrato <lado> fora do aceito (…; aceitos v…)" quando a
+    # config passou a declarar `state_versions_aceitos` (t2415); o regex aceita as duas formas.
+    with pytest.raises(HandoffRejected, match="fora do (v4|aceito)"):
         await r.plan_handoff("27b", 9000)
 
     handoff_park(park, k="f16")

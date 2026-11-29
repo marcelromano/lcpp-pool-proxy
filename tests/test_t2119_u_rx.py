@@ -1,4 +1,4 @@
-"""Testes offline da unidade `u-rx` (RX 7900 XT / rx-host) no router da —.
+"""Testes offline da unidade `u-rx` (RX 7900 XT / rx-host) no router da t2098 — t2119.
 
 Cobre o que a tarefa pede, sem GPU, sem rede, sem producao:
 
@@ -39,7 +39,7 @@ GGUF_27B = "/models/qwen3.8-27b-gsqrco-iq3s-mtp/Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gg
 
 
 def deploy_cfg():
-    """A config preparada da, pelo parser de producao (`config.load`)."""
+    """A config preparada da t2119, pelo parser de producao (`config.load`)."""
     assert DEPLOY_UNITS.is_file(), f"config de unidade ausente: {DEPLOY_UNITS}"
     return cfgmod.load(str(DEPLOY_UNITS))
 
@@ -50,7 +50,7 @@ def facts(sha="a" * 64, contract=None, ctx=131072, np=2, k="q8_0", v="q4_0", pat
 
 
 class FakePark:
-    """Duplo do `ParkOps` para o arranjo da (RX + MI50 + 3090 ausente).
+    """Duplo do `ParkOps` para o arranjo da t2119 (RX + MI50 + 3090 ausente).
 
     Guarda o KV residente por `(backend, modelo)`; `save_state` move residente -> handle,
     `deactivate` derruba o processo e `restore_state` devolve. `events` prova a ordem do
@@ -167,7 +167,7 @@ def test_config_u_rx_carrega_no_parser_real_e_declara_o_m_sep_da_fase():
     units = cfg.settings.units
     assert units.enabled is True and units.default_mode == "M-sep"
     assert list(units.modes) == ["M-sep"], "esta fase tem um modo so (M-HIP/M-RPC sao t2118/R10)"
-    assert units.units["u-rx"].arch == "hip" and units.units["u-rx"].host == "rx-host"
+    assert units.units["u-rx"].arch == "hip" and units.units["u-rx"].host == "rx"
     assert units.units["u-mi50"].shared is True, "MI50 alterna 27B/35B: uma placa, um produto"
     assert "u-3090" in units.units, "a 3090 e declarada mesmo ausente ate a Fase B"
 
@@ -362,7 +362,9 @@ async def test_handoff_do_27b_recusa_gguf_contrato_e_mi50_no_35b(park):
     v2 = {"contract": "legacy-v2", "family": "fork-v2", "kv_layout": "fork-v2",
           "state_version": 2, "read_versions": [2], "write_versions": [2]}
     park.facts[("rx-27b", "qwen3.8-27b-rx7900xt")] = facts(contract=v2)
-    with pytest.raises(HandoffRejected, match="fora do v4"):
+    # t2416 (nota): t2415 passou a listar as versoes aceitas no motivo -> o regex aceita as duas
+    # formas ("fora do v4" sem lista, "fora do aceito (…)" com `state_versions_aceitos`).
+    with pytest.raises(HandoffRejected, match="fora do (v4|aceito)"):
         await r.plan_handoff("27b", 9000)
     park_with_facts(park)
 
@@ -395,20 +397,27 @@ async def test_handoff_do_27b_nao_aceita_a_propria_unidade(park):
 BASH = shutil.which("bash") or shutil.which("bash.exe")
 needs_bash = pytest.mark.skipif(BASH is None, reason="sem bash nesta bancada")
 
-RX_UUID = "0000000000000000"
+RX_UUID = "2d4056c3af2f7817"
 
 
 def fake_sys(tmp_path, *, uid=RX_UUID, cap=238000000, perf="manual", sclk_star="2",
              devid="0x744c", card="card2"):
-    """Arvore /sys/class/drm falsa com o que `thermal-check.sh` le."""
+    """Arvore /sys/class/drm falsa com o que `thermal-check.sh` le.
+
+    `sclk_star` e o nivel corrente do `pp_dpm_sclk`: "2" (contrato), "S" (repouso da
+    RDNA3, aceito SE perf=manual — decisao de 21/11) ou qualquer outro nivel.
+    """
     dev = tmp_path / card / "device"
     hw = dev / "hwmon" / "hwmon7"
     hw.mkdir(parents=True, exist_ok=True)
     (dev / "device").write_text(devid + "\n")
     (dev / "power_dpm_force_performance_level").write_text(perf + "\n")
-    (dev / "pp_dpm_sclk").write_text(
-        "S: 0Mhz *\n1: 500Mhz\n2: 2075Mhz\n" if sclk_star == "S" else
-        "S: 0Mhz\n1: 500Mhz\n2: 2075Mhz *\n")
+    niveis = {"S": "0Mhz", "1": "500Mhz", "2": "2075Mhz"}
+    linhas = []
+    for nivel, mhz in niveis.items():
+        marca = " *" if nivel == sclk_star else ""
+        linhas.append(f"{nivel}: {mhz}{marca}")
+    (dev / "pp_dpm_sclk").write_text("\n".join(linhas) + "\n")
     (hw / "power1_cap").write_text(str(cap) + "\n")
     (dev / "unique_id").write_text(uid + "\n")
     # dois MI50 vizinhos, como no rx-host (a RX e card2)
@@ -438,7 +447,8 @@ def test_gate_termico_aceita_o_regime_da_t2099(tmp_path):
 @pytest.mark.parametrize("kw,frag", [
     ({"cap": 190000000}, "power1_cap"),
     ({"perf": "auto"}, "power_dpm_force_performance_level"),
-    ({"sclk_star": "S"}, "pp_dpm_sclk"),
+    ({"sclk_star": "3"}, "pp_dpm_sclk"),        # nivel fora do contrato; 0/1 sao repouso permitido
+    ({"sclk_star": "S", "perf": "auto"}, "pp_dpm_sclk"),  # S so vale com manual
 ])
 def test_gate_termico_recusa_fora_do_regime(tmp_path, kw, frag):
     r = run_gate(fake_sys(tmp_path, **kw))
@@ -448,12 +458,55 @@ def test_gate_termico_recusa_fora_do_regime(tmp_path, kw, frag):
 
 
 @needs_bash
+@pytest.mark.parametrize("sclk_star", ["S", "2"])
+def test_gate_termico_aceita_sclk_de_repouso_com_perf_manual(tmp_path, sclk_star):
+    """Decisao de 21/11: a RDNA3 em repouso marca `S` mesmo com o nivel forcado (t2119).
+
+    O gate aceita `S` **somente** com `perf=manual` — o nivel forcado continua no contrato;
+    o que nao se pode e confundir repouso com regime fora do contrato.
+    """
+    r = run_gate(fake_sys(tmp_path, sclk_star=sclk_star, perf="manual"))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "OK (cap 238 W, manual, sclk nivel 2)" in r.stdout
+    assert f"sclk={sclk_star}" in r.stdout
+
+
+@needs_bash
 def test_gate_termico_recusa_uuid_ou_placa_errada(tmp_path):
     r = run_gate(fake_sys(tmp_path, uid="deadbeefdeadbeef"))
     assert r.returncode == 2 and "unique_id" in r.stderr
     # cap 238 W numa MI50 nao e o regime da RX
     r = run_gate(fake_sys(tmp_path, devid="0x66a1"))
     assert r.returncode == 2 and "0x744c" in r.stderr
+
+
+MI50_UUID = "8b84892172e620fc"
+
+
+@needs_bash
+def test_gate_termico_aceita_o_par_de_uuids_do_35b_env(tmp_path):
+    """t2314: o `35b.env` exporta `ROCR_VISIBLE_DEVICES=RX,MI50` (o M-HIP usa as duas).
+
+    O gate e da **RX**: ele escolhe na lista o UUID que mapeia para a 0x744c, em qualquer
+    ordem, e continua recusando quando nenhum UUID da lista e a RX.
+    """
+    drm = fake_sys(tmp_path)                      # card2 = RX; card0/card1 = MI50
+    r = run_gate(drm, ROCR_VISIBLE_DEVICES=f"GPU-{RX_UUID},GPU-{MI50_UUID}")
+    assert r.returncode == 0, r.stderr
+    assert f"uid={RX_UUID}" in r.stdout
+    # ordem invertida (MI50 primeiro) tambem acha a RX
+    r2 = run_gate(drm, ROCR_VISIBLE_DEVICES=f"GPU-{MI50_UUID},GPU-{RX_UUID}")
+    assert r2.returncode == 0, r2.stderr
+    assert f"uid={RX_UUID}" in r2.stdout
+    # com `0x` e sem o prefixo `GPU-` (formato do `unique_id` do sysfs)
+    r3 = run_gate(drm, ROCR_VISIBLE_DEVICES=f"0x{RX_UUID},0x{MI50_UUID}")
+    assert r3.returncode == 0, r3.stderr
+    # `U_RX_UUID` tem precedencia (e o caminho do wrapper do u-hip-35b)
+    r4 = run_gate(drm, ROCR_VISIBLE_DEVICES=f"GPU-{MI50_UUID}", U_RX_UUID=f"GPU-{RX_UUID}")
+    assert r4.returncode == 0 and f"uid={RX_UUID}" in r4.stdout, r4.stderr
+    # lista so com MI50: recusa (a lista nao afrouxa o gate)
+    r5 = run_gate(drm, ROCR_VISIBLE_DEVICES=f"GPU-{MI50_UUID},GPU-{MI50_UUID}")
+    assert r5.returncode == 2 and "0x744c" in r5.stderr
 
 
 @needs_bash
@@ -477,7 +530,7 @@ def test_exec_27b_falha_fechado_sem_placa_e_com_binario_trocado(tmp_path):
                        capture_output=True, text=True, timeout=60)
     assert r.returncode == 1 and "ROCR_VISIBLE_DEVICES" in r.stderr
 
-    # 2) binario diferente do medido na: recusa antes de tocar a GPU
+    # 2) binario diferente do medido na t2112: recusa antes de tocar a GPU
     env = {**base, "ROCR_VISIBLE_DEVICES": f"GPU-{RX_UUID}",
            "U_RX_SERVER_SHA256": "0" * 64}
     r = subprocess.run([BASH, str(RX_PKG / "exec-27b.sh")], env=env,
@@ -499,5 +552,5 @@ def test_exec_27b_falha_fechado_sem_placa_e_com_binario_trocado(tmp_path):
         assert token in script, token
     assert "numactl --cpunodebind" in script
     env_file = (RX_PKG / "27b.env").read_text()
-    assert "ROCR_VISIBLE_DEVICES=GPU-0000000000000000" in env_file
-    assert "/opt/llama-server-multiarch" in env_file
+    assert "ROCR_VISIBLE_DEVICES=GPU-2d4056c3af2f7817" in env_file
+    assert "/opt/fork-multiarch-t2112" in env_file

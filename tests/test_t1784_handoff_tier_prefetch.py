@@ -1,6 +1,6 @@
-""" — P2 do handoff 27B (tier no restore + pre-busca do trio) e as dividas da.
+"""t1784 — P2 do handoff 27B (tier no restore + pre-busca do trio) e as dividas da t1782.
 
-Cobre, com a CPU do pool-host e sem engine:
+Cobre, com a CPU do control-host e sem engine:
 
 * **(a)** ``kv_tiers_handoff`` (default OFF): o restore do handoff de texto deixa de ser
   caminho flat legado e passa a ser ``execute_tier`` (resolve+pin+verify+commit) quando
@@ -8,7 +8,7 @@ Cobre, com a CPU do pool-host e sem engine:
 * **(b)** ``kv_tiers_prefetch`` (default OFF): leitura antecipada do trio para o page
   cache (``pagecache``) ou tambem copia residente em tmpfs (``tmpfs``), enquanto o
   pedido espera; a aplicacao no slot continua o MESMO arquivo, sem mudanca.
-* **(c)** dividas da: ``ctime_ns`` no ``stat_snapshot``, retry+varredura da fila
+* **(c)** dividas da t1782: ``ctime_ns`` no ``stat_snapshot``, retry+varredura da fila
   de auditoria e demotion do ``expire_retention`` fora do flock.
 
     PYTHONPATH=. python3 -m pytest tests/test_t1784_handoff_tier_prefetch.py -q
@@ -86,7 +86,7 @@ def test_stat_snapshot_identity_includes_ctime(root):
 
 
 def test_legacy_three_field_snapshot_still_matches_and_is_upgraded(root):
-    """Snapshot da (sem ctime): vale, e o pin seguinte regrava com ctime."""
+    """Snapshot da t1782 (sem ctime): vale, e o pin seguinte regrava com ctime."""
     store = make_store(root, stat_verify=True)
     gid = save(store, 'sess-a.bin')
     directory = store.path(store.hot, gid)
@@ -104,7 +104,7 @@ def test_legacy_three_field_snapshot_still_matches_and_is_upgraded(root):
 
 
 def test_ctime_catches_rewrite_that_restores_mtime(root):
-    """Divida da: reescrever o conteudo e restaurar o mtime nao engana mais o stat."""
+    """Divida da t1782: reescrever o conteudo e restaurar o mtime nao engana mais o stat."""
     store = make_store(root, stat_verify=True)
     gid = save(store, 'sess-a.bin', fill=b'a')
     member = store.path(store.hot, gid) / 'state.bin'
@@ -155,7 +155,7 @@ def test_audit_retries_a_transient_error(root, monkeypatch):
 
 
 def test_audit_sweep_requeues_a_dropped_job(root, monkeypatch):
-    """Fila de 1: o terceiro job e descartado e o sweep o reenfileira (divida da)."""
+    """Fila de 1: o terceiro job e descartado e o sweep o reenfileira (divida da t1782)."""
     store = make_store(root, stat_verify=True, audit_queue=1, audit_retry_s=0.02)
     entered, release = threading.Event(), threading.Event()
     import pool_proxy.kvtiers as kv
