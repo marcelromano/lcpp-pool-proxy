@@ -49,6 +49,7 @@ from typing import Any, Callable, Mapping
 
 from . import state_contract
 from .authdiag import env_key, observer as auth_observer, sent_key_of
+from .kv import snapshot as snaps
 from .config import (AdmissionCfg, HandoffV4Cfg, ParkModeCfg, PlacementCfg, ProductCfg,
                      UnitCfg, UnitModePolicy, UnitsCfg)
 from .virtual_slots import _as_int, slot_tokens
@@ -1317,12 +1318,32 @@ class SlotStateStore:
         slots = await self.app.cold_handoff.req(st, "GET", "/slots", slot_model=model or None)
         return slots if isinstance(slots, list) else []
 
+    @staticmethod
+    def _refusal_reason(why: str) -> str:
+        """Classifica a recusa de save para o `/stats` e para o alerta (t2509 #1).
+
+        `engine` e' o `save_recusado`: a engine respondeu erro/terminal sem `completed` ao
+        POST `action=save` (foi a recusa de 30/11 18:21, ENOSPC). `envelope` e' a operacao
+        que terminou sem `completed` (sem prova de bytes gravados). `precheck` sao as
+        recusas do proprio pool ANTES de chamar a engine (fence, slot ocupado, sem tokens).
+        """
+        if why.startswith("save_recusado"):
+            return "engine"
+        if why.startswith("envelope"):
+            return "envelope"
+        return "precheck"
+
     def _refuse_save(self, backend: str, slot: int | None, why: str,
                      session_id: str | None = None) -> None:
         """Toda recusa de save vira log **com o motivo** e metrica (t2395/F-051).
 
         `return None` em silencio foi o BUG-1 da t2393: 0 parks, 87 `park_failed` e a 4a
         sessao em 503 por 95 s, sem uma linha no journal dizendo por que.
+
+        t2509 #1: a recusa tambem entra no contador de saves do cofre
+        (`pool_scheduler_vault_saves_total{result="refused",reason=...}` e
+        `/stats.scheduler.vault.saves`). Antes ela so' existia como `unit_state_ops` e no
+        journal — o 503 de 30/11 18:21 custou 20 min de `grep`.
         """
         level = log.warning if why.startswith("sem_tokens") else log.info
         level("units: save de %s slot %s recusado: %s (sessao=%s)", backend,
@@ -1330,6 +1351,7 @@ class SlotStateStore:
         metrics = getattr(self.app, "metrics", None)
         if metrics is not None:
             metrics._safe(metrics.unit_state, backend, "save", f"refused:{why.split()[0]}")
+            metrics._safe(metrics.scheduler_vault_save, "refused", self._refusal_reason(why))
 
     def _vault_tokens(self, session_id: str | None) -> int:
         """Ultimo recurso do `tokens`: o que o cofre ja registrou para a sessao (t2395).
@@ -1434,7 +1456,7 @@ class SlotStateStore:
         if metrics is not None:
             metrics._safe(metrics.unit_save_result,
                           "task" if source == "task" else f"derived_{source}")
-        filename = f"unit-{backend}-{slot}-{os.urandom(6).hex()}.bin"
+        filename = snaps.unit_filename(backend, slot)
         published: dict = {}
 
         def publish(envelope) -> None:
@@ -1458,6 +1480,8 @@ class SlotStateStore:
         # (o `pool_unit_state_ops_total{op="save",result="ok"|"empty"}` continua sendo
         # publicado pelo chamador `UnitRouter._save_sessions`; aqui so as recusas, que
         # antes nao deixavam rastro nenhum — t2395/F-051.)
+        if metrics is not None:
+            metrics._safe(metrics.scheduler_vault_save, "ok", "ok")
         out = {"backend": backend, "slot": slot, "filename": filename, "tokens": tokens,
                "bytes": self._saved_bytes(resp, filename), "model": model}
         if session_id is not None:

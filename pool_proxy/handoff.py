@@ -17,6 +17,7 @@ import uuid
 
 import aiohttp
 
+from .kv import snapshot as snaps
 from .modes import ModelUnavailable
 from .slotops import SlotOperations, SlotOperationError, persisted_operation_identity, validate_terminal_envelope
 
@@ -36,7 +37,7 @@ def handoff_files_absent(settings, filename: str, tiers=None) -> bool:
             return False
     if not filename:
         return False
-    prefix = filename + "."
+    prefix = snaps.sidecar_marker(filename)
     roots = [getattr(settings, "handoff_source_dir", None), getattr(settings, "handoff_target_dir", None)]
     checked = 0
     for directory in set(roots):
@@ -716,7 +717,7 @@ class ColdHandoff:
         main = src / filename
         if main.stat().st_size != size:
             raise HandoffError("save file size mismatch")
-        files = [main, *src.glob(filename + ".*")]
+        files = snaps.family(src, filename)
         # Transfer all siblings: .dft (exp19), .ckpt (doc 23 section 7.1), future metadata.
         if self.s.handoff_transport == "copy":
             for p in files:
@@ -982,7 +983,7 @@ class ColdHandoff:
         await asyncio.to_thread(client.tier_adapter.release_hold, token)
         q['retired_reference'] = last
         self._release_quarantined(hold_key, require_proof=True)
-        if re.fullmatch(r'pp-(?:handoff-)?[0-9a-f]{32}\.bin', q.get('filename', '')):
+        if snaps.is_handoff_name(q.get('filename', ''), legacy=True):
             await self.cleanup_async(q['filename'])
         self.app.sessions._retry_retired()
 
@@ -1034,7 +1035,7 @@ class ColdHandoff:
     def cleanup_retired_handoff(self, filename: str) -> bool:
         """Delete only an abandoned transient handoff after durable last-ref retirement.
         Returns the verified result of cleanup(); False for every no-op/skip (callers historically ignore it)."""
-        if not re.fullmatch(r"pp-handoff-[0-9a-f]{32}\.bin", filename or ""):
+        if not snaps.is_handoff_name(filename or ""):
             return False
         sessions = getattr(self.app, "sessions", None)
         if not sessions or not hasattr(sessions, "_pending_filenames"):
@@ -1090,7 +1091,7 @@ class ColdHandoff:
         for directory in {self.s.handoff_source_dir, self.s.handoff_target_dir}:
             root = Path(directory)
             try:
-                files = [root / filename, *root.glob(filename + ".*")]
+                files = snaps.family(root, filename)
             except OSError:
                 log.warning("handoff temporary directory cleanup failed")
                 continue
@@ -1128,7 +1129,7 @@ class ColdHandoff:
             st.handoff_busy = True
         held, box, stages = [], [], {}
         progress: dict = {}
-        filename = "pp-handoff-" + uuid.uuid4().hex + ".bin"
+        filename = snaps.handoff_filename()
         # t1784/P2(a): com a flag e os DOIS backends no D2, save e restore do handoff
         # vao pelo tier (o restore deixa de ser flat legacy). Default: flat, como antes.
         tier_handoff = self.tier_handoff_ready(source, target)
@@ -1163,7 +1164,7 @@ class ColdHandoff:
                 self.app.metrics.handoffs["model_unavailable"] += 1
                 return None
             except BaseException as e:
-                from . import request_log
+                from .obs import request_log
                 if isinstance(e, (HandoffLayoutMismatch, HandoffVersionMismatch)):
                     # F-055/t2405 + t2415: recusa ANTES do save/restore; o pedido segue em cold
                     # prefill declarado e o motivo viaja em `X-Pool-Reason`.
@@ -1231,7 +1232,7 @@ class ColdHandoff:
                 if self.app.contention.eligible_request(body, info):
                     contention_snapshot = True
                     await self.app.contention.defer_owned(request, resp, target, info, slot, held, box)
-            from . import request_log
+            from .obs import request_log
             request_log.handoff_outcome(request, "ok")
             self.app.metrics.request(target.cfg.name, status, time.monotonic() - t0)
             return resp

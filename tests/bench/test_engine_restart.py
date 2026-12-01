@@ -11,7 +11,7 @@ Uma engine (3090). O que se prova, pelo caminho real do `App`:
 import asyncio
 
 from bench import PROFILE_3090_27B, make_rig
-from pool_proxy.router import RequestInfo
+from pool_proxy.routing import RequestInfo
 
 U = [{"role": "user", "content": "restart " + "x" * 160}]
 

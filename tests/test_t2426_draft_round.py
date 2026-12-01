@@ -23,8 +23,8 @@ import queue
 
 import pytest
 
-from pool_proxy import request_log as rl
-from pool_proxy.metrics import Metrics
+from pool_proxy.obs import request_log as rl
+from pool_proxy.obs.metrics import Metrics
 
 
 # --- formula -----------------------------------------------------------------

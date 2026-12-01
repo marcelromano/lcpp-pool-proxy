@@ -18,7 +18,7 @@ from test_contention import MESSAGES, NEXT, prepared, release
 from test_handoff import setup_pair, SlotEngine
 from test_state_contract import V4  # `FakeEngine.wire_contract` publica o contrato (t2409)
 from pool_proxy import state_contract as sc
-from pool_proxy.metrics import Metrics
+from pool_proxy.obs.metrics import Metrics
 from pool_proxy.scheduler import EndpointFacts, check_v4_compatibility, ProductContract
 from pool_proxy.units import UnitRouter
 

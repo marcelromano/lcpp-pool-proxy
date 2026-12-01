@@ -1,4 +1,4 @@
-from pool_proxy.metrics import BUCKETS, Metrics
+from pool_proxy.obs.metrics import BUCKETS, Metrics
 
 
 def test_metric_names_and_route_labels():

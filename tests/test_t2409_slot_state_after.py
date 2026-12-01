@@ -19,7 +19,7 @@ import pytest
 
 from bench.cost import CostModel
 from bench.harness import make_rig
-from pool_proxy import request_log as rl
+from pool_proxy.obs import request_log as rl
 from pool_proxy.virtual_slots import KV_BYTES_PER_TOKEN_35B, RESTORE_MBPS
 
 BACKEND = "amd-block-35b"

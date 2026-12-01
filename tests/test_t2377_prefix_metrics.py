@@ -22,11 +22,11 @@ from __future__ import annotations
 import asyncio
 import types
 
-from pool_proxy import request_log as rl
+from pool_proxy.obs import request_log as rl
 from pool_proxy.app import App
 from pool_proxy.config import Settings
-from pool_proxy.metrics import Metrics, _label_value
-from pool_proxy.router import RequestInfo
+from pool_proxy.obs.metrics import Metrics, _label_value
+from pool_proxy.routing import RequestInfo
 
 
 def _lines(text: str, needle: str) -> list[str]:

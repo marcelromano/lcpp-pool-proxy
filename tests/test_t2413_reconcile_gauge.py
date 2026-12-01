@@ -19,7 +19,7 @@ from __future__ import annotations
 import pytest
 
 from bench.harness import make_rig
-from pool_proxy.metrics import Metrics
+from pool_proxy.obs.metrics import Metrics
 
 BACKEND = "amd"
 

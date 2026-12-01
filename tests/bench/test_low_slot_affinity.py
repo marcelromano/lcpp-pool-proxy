@@ -73,8 +73,8 @@ async def test_mesma_evidencia_mesma_decisao_nos_dois_caminhos(tmp_path):
     Antes da t1890 `slot_hint` respondia o slot do probe e `_low_session_slot` o descartava
     (`reuse >= 8192`) e caía no LRU — as duas cópias da mesma heurística discordavam.
     """
-    from pool_proxy import slot_affinity
-    from pool_proxy.router import RequestInfo
+    from pool_proxy.routing import slotselect
+    from pool_proxy.routing import RequestInfo
 
     rig = await make_rig(
         tmp_path,
@@ -94,17 +94,15 @@ async def test_mesma_evidencia_mesma_decisao_nos_dois_caminhos(tmp_path):
         st = rig.app.pool.states["3090"]
         body = {"model": "pool", "messages": [turn("c1", 0), turn("c1", 1)]}
         assert rig.app.contention.slot_hint(st, info) == 1
-        choice = slot_affinity.choose_slot(
-            [0, 1], name="3090", info=info,
-            sid=rig.app.sessions.sid(RequestInfo.from_body(body, rig.app.cfg.settings)),
-            slot_sid=st.slot_sid, slot_used=st.slot_used, allow_lru=True,
-            prefer_untracked=True)
-        assert choice == slot_affinity.SlotChoice(1, slot_affinity.PROBE)
+        sid = rig.app.sessions.sid(RequestInfo.from_body(body, rig.app.cfg.settings))
+        # a MESMA entrada dos dois caminhos (`choose_for`): evidencia + regra num dono so'
+        choice = slotselect.choose_for(rig.app, st, info, sid=sid, free=[0, 1],
+                                       allow_lru=True, prefer_untracked=True)
+        assert choice == slotselect.SlotChoice(1, slotselect.PROBE)
         # sem prefixo no probe o registro interno é que vale (e, sem prova nenhuma, o LRU)
         info.reuse, info.slot = {"3090": 0}, {"3090": None}
         assert rig.app.contention.slot_hint(st, info) is None
-        assert slot_affinity.choose_slot(
-            [0, 1], name="3090", info=info, sid=None, slot_sid=st.slot_sid,
-            slot_used=st.slot_used, allow_lru=True).source == slot_affinity.LRU
+        assert slotselect.choose_for(
+            rig.app, st, info, sid=None, free=[0, 1], allow_lru=True).source == slotselect.LRU
     finally:
         await rig.stop()

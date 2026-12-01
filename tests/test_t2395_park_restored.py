@@ -33,7 +33,7 @@ from bench.cost import CostModel
 from pool_proxy import config as cfgmod
 from pool_proxy.app import App
 from pool_proxy.config.schema import VirtSlotsCfg
-from pool_proxy.metrics import Metrics
+from pool_proxy.obs.metrics import Metrics
 from pool_proxy.scheduler import (BoardHealthSample, MigrationOutcome, MigrationTrigger)
 from pool_proxy.units import SlotStateStore
 from pool_proxy.virtual_slots import (KV_BYTES_PER_TOKEN_35B, RESTORE_MBPS,
@@ -223,7 +223,10 @@ def _config(tmp_path, url: str, engine, *, np: int = 3, host_cap_bytes: int = 0)
                     "enabled": True, "checkpoint_on_turn": False,
                     "rx_thermal_gate": False, "migration_saturation_wait_s": 0.1,
                     "virtual_slots": {
+                        # t2503 passo 0: o piso de vítima one-shot tem regressao propria;
+                        # este cenario mede cap/restore com a estimativa da bancada.
                         "enabled": True, "host_cap_bytes": host_cap_bytes,
+                        "min_park_tokens": 0,
                         "max_park_bytes": 3_758_096_384,
                         "restore_mbps": 950.0, "save_mbps": 1_030.0,
                         "profile": "amd_pair",

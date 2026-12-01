@@ -23,9 +23,9 @@ import pytest
 
 from bench.harness import make_rig
 from pool_proxy.app import App
-from pool_proxy.counters import FILENAME, VERSION, CounterStore, counters_path
-from pool_proxy.metrics import Metrics
-from pool_proxy.paths import state_path
+from pool_proxy.obs.counters import FILENAME, VERSION, CounterStore, counters_path
+from pool_proxy.obs.metrics import Metrics
+from pool_proxy.obs.paths import state_path
 
 BACKEND = "amd"
 

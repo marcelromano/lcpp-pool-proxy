@@ -7,7 +7,7 @@ import logging
 
 import pytest
 
-from pool_proxy.router import RequestInfo, forget_dirty, mark_dirty
+from pool_proxy.routing import RequestInfo, forget_dirty, mark_dirty
 from test_t1856_repro import direto, info_of  # noqa: F401  (fixture direto)
 
 

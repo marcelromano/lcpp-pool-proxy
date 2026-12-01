@@ -177,7 +177,7 @@ async def test_mode_recovery_waiter_rechecks_maintenance():
 
 
 async def test_reserved_before_drain_cannot_acquire(env):
-    from pool_proxy.router import QueueTimeout
+    from pool_proxy.routing import QueueTimeout
     p = await env([Fake('a')], [{}])
     st = p.app.pool.states['a']
     st.queued += 1

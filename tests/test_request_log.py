@@ -7,7 +7,7 @@ import types
 import pytest
 from aiohttp import web
 
-from pool_proxy import paths, request_log as rl
+from pool_proxy.obs import paths, request_log as rl
 
 
 def test_sanitized_response_and_stream_fragments():

@@ -25,6 +25,19 @@ precisa da troca recebe `503 + Retry-After` na hora e a troca corre em segundo p
 registrada como **demanda** (nao como pedido na fila). `OnDemandSet` e' o adaptador que o
 scheduler usa: a API publica (`accepts`/`wait_s_for`/`note_use`/`note_switch`/`decide`/...)
 continua a mesma de quando havia um perfil so'.
+
+t2487 — **histerese da volta** (incidente de 29/11, 4 trocas medidas em 9 min): a volta
+`on-demand-back` disparava no primeiro ciclo depois de `min_dwell_s` porque QUALQUER pedido
+na fila do produto do setup de volta (o 35B que o `hold` segura por `wait_s`) era lido como
+demanda atual — `idle_s: 900` nunca chegava a valer, a sessao viva do Inkling era derrubada
+60 s depois de nascer e o pedido de 35B era servido 74-118 s depois, ate o cliente do
+Inkling repetir e pagar a troca de volta. Tres cobrancas novas, todas opt-in (0 = t2317):
+`back_demand_persist_s` (a demanda do produto de volta tem de estar na fila ha' tanto),
+`back_min_idle_s` (o produto do setup atual tem de estar sem uso ha' tanto) e
+`min_switch_interval_s` (piso entre duas trocas). Acima de `flap_max_switches` trocas em
+`flap_window_s` o perfil declara-se em flapping e a ENTRADA no setup sob demanda fica
+bloqueada `flap_cooldown_s` — a producao (`back_setup`) ganha, o cliente sob demanda leva o
+`503 + Retry-After` que ele ja' espera.
 """
 from __future__ import annotations
 
@@ -53,6 +66,11 @@ class OnDemandSetup:
         # trafego de 27B (que os dois setups servem) nao mantem o S-FN de pe.
         self._last_use = 0.0
         self._fails = 0
+        # t2487: anti-flap. `_switch_at` = FIM (relogio) de cada troca automatica deste
+        # perfil ainda dentro de `flap_window_s`; `_flap_until` = fim do cooldown de ENTRADA
+        # armado quando a janela passa de `flap_max_switches`.
+        self._switch_at: list[float] = []
+        self._flap_until = 0.0
         self.last_error = ""
 
     # ---- consulta --------------------------------------------------------
@@ -74,6 +92,16 @@ class OnDemandSetup:
     def retry_after_s(self) -> int:
         """`Retry-After` do 503 do perfil que nao segura o pedido (t2317)."""
         return int(self.cfg.retry_after_s)
+
+    def retry_after_now(self) -> int:
+        """`Retry-After` que diz a VERDADE do bloqueio atual (t2487).
+
+        Durante o cooldown de flapping o cliente nao pode repetir antes do fim dele (levaria
+        outro 503 sem a troca comecar): o numero e' o que falta do cooldown, se maior que o
+        `retry_after_s` do perfil.
+        """
+        left = int(round(max(0.0, self._flap_until - self.clock())))
+        return max(self.retry_after_s, left)
 
     def serves(self, setup: str | None, product: str | None) -> bool:
         """O setup tem placa para o produto? (le o MESMO YAML que o `switch_setup`)."""
@@ -159,6 +187,42 @@ class OnDemandSetup:
         self._entered_at = now
         self._last_use = now
         self._demand_at = None          # t2317: a troca que a demanda pediu aconteceu
+        self._note_flap_window(now)
+
+    def _note_flap_window(self, now: float) -> None:
+        """Conta a troca na janela de flapping e arma o cooldown de entrada (t2487).
+
+        A janela conta trocas CONCLUIDAS (nao tentativas): duas trocas em 15 min e' um par de
+        ida e volta, aceitavel; a TERCEIRA na janela e' flapping e a entrada no setup sob
+        demanda para' de acontecer por `flap_cooldown_s`. A producao (`back_setup`) continua
+        dona do parque — e' a regra do dono: nao pagar trocas caras repetidas.
+        """
+        self._switch_at.append(now)
+        self._prune_switches(now)
+        if self.cfg.flap_cooldown_s <= 0:
+            return
+        if len(self._switch_at) <= self.cfg.flap_max_switches:
+            return
+        self._flap_until = max(self._flap_until, now + self.cfg.flap_cooldown_s)
+        log.warning("on_demand(%s): FLAPPING — %d trocas em %.0fs (limite %d); entrada em %s "
+                    "bloqueada ate' %.0fs (producao %s fica no ar)",
+                    self.cfg.product, len(self._switch_at), self.cfg.flap_window_s,
+                    self.cfg.flap_max_switches, self.cfg.setup,
+                    self._flap_until - now, self.back)
+        metrics = getattr(self.scheduler, "metrics", None)
+        if metrics is not None and hasattr(metrics, "setup_flap"):
+            metrics._safe(metrics.setup_flap, self.cfg.product)
+
+    def _prune_switches(self, now: float) -> None:
+        horizon = now - self.cfg.flap_window_s
+        while self._switch_at and self._switch_at[0] < horizon:
+            self._switch_at.pop(0)
+
+    def _switch_floor_ok(self, now: float) -> bool:
+        """Piso entre trocas automaticas deste perfil (`min_switch_interval_s`, t2487)."""
+        if self.cfg.min_switch_interval_s <= 0 or not self._switch_at:
+            return True
+        return now - self._switch_at[-1] >= self.cfg.min_switch_interval_s
 
     def note_success(self) -> None:
         """Troca concluida: zera o contador de falhas consecutivas."""
@@ -200,24 +264,35 @@ class OnDemandSetup:
             self._last_use = max(self._last_use, now)
         pinned = bool(getattr(getattr(sch, "unit_router", None), "pinned", False))
         back = self.back
+        self._prune_switches(now)
         if cur == self.cfg.setup:
             if now - self._entered_at < self.cfg.min_dwell_s:
                 return None
             if pinned:
                 return None
-            # demanda de um produto que este setup perdeu e o de volta tem (ex.: 35B em S-FN)
-            if any(not self.serves(cur, q.product) and self.serves(back, q.product)
-                   for q in self.waiting()):
+            # demanda de um produto que este setup perdeu e o de volta tem (ex.: 35B em S-FN).
+            # t2487: com `back_demand_persist_s`/`back_min_idle_s` a demanda precisa ser
+            # PERSISTENTE e o produto do setup atual precisa estar parado — um turno isolado
+            # do outro produto nao derruba a sessao que o dono esta' usando.
+            age = self._back_demand_age(now)
+            if age is not None and age >= self.cfg.back_demand_persist_s \
+                    and now - self._last_use >= self.cfg.back_min_idle_s \
+                    and self._switch_floor_ok(now):
                 return back, "on-demand-back"
             if self._inflight(cur) > 0:
                 self._last_use = now          # em uso: a ociosidade nao corre
                 return None
-            if now - max(self._last_use, self._entered_at) >= self.cfg.idle_s:
+            if now - max(self._last_use, self._entered_at) >= self.cfg.idle_s \
+                    and self._switch_floor_ok(now):
                 return back, "on-demand-idle"
             return None
         if cur != back:
             return None                        # setup fora do par: nao e dono da decisao
         if pinned:
+            return None
+        # t2487: cooldown de flapping — a producao fica, o cliente do produto sob demanda
+        # recebe o 503 (`warmup_retry_after` leva o tempo que falta do cooldown).
+        if now < self._flap_until:
             return None
         # t2317: a janela gpu-run manda nas placas que ela cerca — trocar para um setup cujo
         # placement esta' cercado brigaria com o failover (o `GpuWindows.tick` e' quem
@@ -229,6 +304,8 @@ class OnDemandSetup:
                 if not self.serves(cur, q.product) and self.serves(self.cfg.setup, q.product)]
         demand = self._demand_at if self._demand_live(now) else None
         if not want and demand is None:
+            return None
+        if not self._switch_floor_ok(now):
             return None
         first = min([q.enqueued_at for q in want] + ([demand] if demand is not None else []))
         if now - first < self.cfg.dwell_s:
@@ -242,6 +319,19 @@ class OnDemandSetup:
     # ---- auxiliares ------------------------------------------------------
     def _demand_live(self, now: float) -> bool:
         return self._demand_at is not None and now - self._demand_at <= self.cfg.demand_ttl_s
+
+    def _back_demand_age(self, now: float) -> float | None:
+        """Ha' quanto tempo o pedido mais antigo do produto do setup de volta espera (t2487).
+
+        A idade e' do PEDIDO (`enqueued_at`), nao do ciclo que olhou: o `hold` segura esse
+        pedido na fila por `wait_s`, entao a idade cresce de verdade e `back_demand_persist_s`
+        separa um turno isolado (que o cliente repete/desiste) de demanda continua. `None` =
+        nenhum produto que o setup atual perdeu esta' na fila.
+        """
+        ages = [now - q.enqueued_at for q in self.waiting()
+                if not self.serves(self.scheduler.setup, q.product)
+                and self.serves(self.back, q.product)]
+        return min(ages) if ages else None
 
     def _window_blocks(self, setup: str) -> bool:
         """Alguma placa do setup de destino esta' cercada por uma janela gpu-run ativa?"""
@@ -273,19 +363,33 @@ class OnDemandSetup:
 
     def snapshot(self) -> dict:
         now = self.clock()
+        self._prune_switches(now)
         return {
             "enabled": self.enabled,
             "product": self.cfg.product,
             "setup": self.cfg.setup,
             "back_setup": self.back,
             "hold": self.holds,
-            "retry_after_s": self.retry_after_s,
+            "retry_after_s": self.retry_after_now(),
             "demand_age_s": (None if self._demand_at is None
                              else round(max(0.0, now - self._demand_at), 1)),
             "wait_s": float(self.cfg.wait_s),
             "idle_s": float(self.cfg.idle_s),
             "min_dwell_s": float(self.cfg.min_dwell_s),
             "defer_max_s": float(self.cfg.defer_max_s),
+            "back_demand_persist_s": float(self.cfg.back_demand_persist_s),
+            "back_min_idle_s": float(self.cfg.back_min_idle_s),
+            "min_switch_interval_s": float(self.cfg.min_switch_interval_s),
+            # t2487: saude do anti-flap — quantas trocas na janela, se esta' em cooldown e
+            # quanto falta. `/stats.scheduler.on_demand` mostra isto (sem chave nova).
+            "flap_window_s": float(self.cfg.flap_window_s),
+            "flap_max_switches": int(self.cfg.flap_max_switches),
+            "flap_cooldown_s": float(self.cfg.flap_cooldown_s),
+            "switches_in_window": len(self._switch_at),
+            "back_demand_age_s": (None if self._back_demand_age(now) is None
+                                  else round(self._back_demand_age(now), 1)),
+            "flapping": now < self._flap_until,
+            "flap_cooldown_left_s": round(max(0.0, self._flap_until - now), 1),
             "members": sorted(self.members()),
             "waiting": len([q for q in self.waiting() if self.accepts(q.product)]),
             "fails": self._fails,
@@ -352,7 +456,9 @@ class OnDemandSet:
 
     def retry_after_for(self, product: str | None) -> int:
         prof = self.for_product(product)
-        return prof.retry_after_s if prof is not None else 30
+        # t2487: durante o cooldown de flapping o numero e' o que falta dele (senao o cliente
+        # repete dentro do bloqueio e leva outro 503 sem a troca nem comecar).
+        return prof.retry_after_now() if prof is not None else 30
 
     def wait_s_for(self, product: str | None) -> float | None:
         """Prazo de fila de quem espera a troca; `None` = prazo normal (ou 503 do perfil)."""
@@ -374,7 +480,7 @@ class OnDemandSet:
         if self.scheduler is None or self.scheduler.serves_product(product):
             return None
         prof.note_demand(product)
-        return prof.retry_after_s
+        return prof.retry_after_now()
 
     def members(self) -> set[str]:
         out: set[str] = set()

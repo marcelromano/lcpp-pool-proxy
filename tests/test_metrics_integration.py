@@ -15,7 +15,7 @@ import pytest
 
 from pool_proxy.app import App, KvCapacity
 from conftest import make_cfg
-from pool_proxy.metrics import Metrics
+from pool_proxy.obs.metrics import Metrics
 
 ROUTE = '/v1/chat/completions'
 SECRET = 'private-prompt-never-a-label'
@@ -147,7 +147,7 @@ async def test_stream_duration_only_after_eof_and_byte_identity():
 @pytest.mark.parametrize('failure', [asyncio.CancelledError, RuntimeError])
 async def test_stream_status_survives_failure_after_eof(monkeypatch, status, failure):
     import queue
-    from pool_proxy import request_log
+    from pool_proxy.obs import request_log
 
     records = queue.Queue()
     monkeypatch.setattr(request_log, '_queue', records)

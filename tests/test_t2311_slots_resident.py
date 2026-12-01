@@ -33,15 +33,6 @@ PROFILE_35B_MHIP = CostModel(prefill_tps=1350, decode_tps=150, save_mbps=400,
                              restore_mbps=RESTORE_MBPS["mi50"],
                              kv_bytes_per_token=KV_BYTES_PER_TOKEN_35B, load_s=10)
 
-V4 = {
-    "contract": "mainline-v1.0.0+fork-t2311",
-    "family": "mainline-v1.0.0+fork",
-    "kv_layout": "upstream-v1.0.0-rotation",
-    "state_version": 4,
-    "read_versions": [4],
-    "write_versions": [4],
-}
-
 
 # ---------------------------------------------------------------------------
 # 1. SlotStateStore.save devolve nbytes real
@@ -144,16 +135,8 @@ async def test_transporte_prefere_bytes_reais_e_mantem_o_fallback_antigo():
 # 2. /slots do pool com `resident`
 # ---------------------------------------------------------------------------
 
-class _V4Engine(FakeEngine):
-    async def capability(self, request):
-        return web.json_response({
-            "capability": "op_id-terminal-v1",
-            "engine_epoch": self.engine_epoch,
-            "engine_id": self.engine_id,
-            "owner": "pool-proxy",
-            "next_seq": self.last_acked + 1,
-            "state_contract": dict(V4),
-        })
+#: t2494/S3: a engine falsa com contrato v4 mora na bancada (`bench/fakes.py`).
+from bench.fakes import V4Engine as _V4Engine  # noqa: E402
 
 
 def _config(tmp_path, url, engine, *, virtual, np: int = 3):
@@ -164,7 +147,9 @@ def _config(tmp_path, url, engine, *, virtual, np: int = 3):
     sched = {"enabled": True, "checkpoint_on_turn": False, "rx_thermal_gate": False,
              "migration_saturation_wait_s": 0.1}
     if virtual is not None:
-        sched["virtual_slots"] = virtual
+        # t2503 passo 0: o piso de vítima one-shot tem regressao propria; aqui os bytes do
+        # cofre sao o objeto do teste e a estimativa da bancada e' de dezenas de tokens.
+        sched["virtual_slots"] = {**virtual, "min_park_tokens": 0}
     return cfgmod.from_dict({
         "models": ["pool", "35b"],
         "backends": [{
@@ -200,7 +185,8 @@ async def _start(tmp_path, *, virtual, np: int = 3):
     clock = VirtualClock()
     slot_dir = tmp_path / "amd"
     slot_dir.mkdir(exist_ok=True)
-    engine = _V4Engine("amd-block-35b", slot_dir, PROFILE_35B_MHIP, clock=clock, np=np)
+    engine = _V4Engine("amd-block-35b", slot_dir, PROFILE_35B_MHIP, clock=clock, np=np,
+                          contract="mainline-v1.0.0+fork-t2311")
     engine.snapshot_bytes = True
     await engine.start()
     cfg = _config(tmp_path, engine.url, engine, virtual=virtual, np=np)

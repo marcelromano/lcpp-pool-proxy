@@ -1,0 +1,94 @@
+{
+  "budget": "value",
+  "drain": {
+    "a": {
+      "fenced": "value",
+      "inflight": "value",
+      "paused": "value",
+      "queued": "value",
+      "ttl_s": "value"
+    }
+  },
+  "flags": {
+    "audit_retry_s": "value",
+    "audit_sweep_s": "value",
+    "handoff_tier": "value",
+    "prefetch": "value",
+    "prefetch_mode": "value",
+    "prefetch_wait_s": "value"
+  },
+  "health": {
+    "a": {
+      "absent_after": "value",
+      "absent_hold_s": "value",
+      "healthy": "value",
+      "last_ok_s": "value",
+      "state": "value",
+      "streak": "value"
+    }
+  },
+  "phases": {},
+  "startup": {
+    "attempts": "value",
+    "cause": "value",
+    "retried": "value",
+    "retry_stage": "value",
+    "stage": "value",
+    "stages_done": {
+      "[]": "value"
+    },
+    "stages_pending": {
+      "[]": "empty"
+    },
+    "timed_out": "value",
+    "timeout_s": "value"
+  },
+  "stt": {
+    "counters": {},
+    "cpu_busy": "value",
+    "cpu_url": "value",
+    "gpu_busy": "value",
+    "gpu_refusal": "value",
+    "hedge": {
+      "discarded_cpu_s": "value",
+      "enabled": "value",
+      "eta_limit_s": "value",
+      "hedges_1h": "value",
+      "hedges_total": "value",
+      "last": "value"
+    },
+    "need_stop": "value",
+    "on_demand": {
+      "companion": "value",
+      "enabled": "value",
+      "idle_max_s": "value",
+      "idle_policy": "value",
+      "idle_s": "value",
+      "inference_s": "value",
+      "ready_s": "value",
+      "service": "value",
+      "setups": {
+        "[]": "value"
+      },
+      "unit": "value",
+      "url": "value",
+      "wait_busy_s": "value",
+      "wait_s": "value",
+      "wait_window_s": "value"
+    },
+    "requests": "value",
+    "wait": {
+      "budget_s": "value",
+      "busy_s": "value",
+      "series": {
+        "[]": "empty"
+      },
+      "window_s": "value"
+    },
+    "warm": "value",
+    "warm_guard": {
+      "[]": "empty"
+    }
+  },
+  "tiers": "value"
+}

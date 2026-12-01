@@ -9,7 +9,8 @@ import aiohttp
 from aiohttp import web
 import pytest
 
-from bench import FakeEngine, PROFILE_3090_27B
+from bench import PROFILE_3090_27B
+from bench.fakes import V4Engine
 from conftest import Fake, be, make_cfg
 from pool_proxy import clock as clockmod, config as cfgmod
 from pool_proxy.app import App
@@ -17,26 +18,18 @@ from pool_proxy.scheduler import MigrationOutcome, RxSysfsThermalCollector
 
 DEPLOY_DIR = Path(__file__).resolve().parents[1] / "deploy"
 
-V4 = {
-    "contract": "mainline-v1.0.0+fork-cd18e6ef5",
-    "family": "mainline-v1.0.0+fork",
-    "kv_layout": "upstream-v1.0.0-rotation",
-    "state_version": 4,
-    "read_versions": [4],
-    "write_versions": [4],
-}
 
+class _V4Engine(V4Engine):
+    """`V4Engine` + `cache_n` derivado do ultimo restore (o efeito da migracao quente).
 
-class _V4Engine(FakeEngine):
-    async def capability(self, request):
-        return web.json_response({
-            "capability": "op_id-terminal-v1",
-            "engine_epoch": self.engine_epoch,
-            "engine_id": self.engine_id,
-            "owner": "pool-proxy",
-            "next_seq": self.last_acked + 1,
-            "state_contract": dict(V4),
-        })
+    Unica diferenca em relacao ao duplo da bancada: o contrato v4 base ja' vem dele.
+    """
+
+    async def _chat(self, request):
+        if self.restores and self.cache_n is None:
+            last = next(reversed(self.restores.values()))
+            self.cache_n = int(last["tokens"])
+        return await super()._chat(request)
 
     async def _chat(self, request):
         if self.restores and self.cache_n is None:

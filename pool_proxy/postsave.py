@@ -9,7 +9,7 @@ import time
 from dataclasses import dataclass
 from aiohttp import web
 
-from .router import mark_dirty
+from .routing.pool import mark_dirty
 
 PRIORITY_KEY = web.AppKey('postsave_priority', object)
 

@@ -14,14 +14,13 @@ import asyncio
 import json
 import logging
 import os
-import shutil
 import sqlite3
 import time
-import uuid
 from collections import OrderedDict
 from contextlib import closing
 from pathlib import Path
 from .handoff import handoff_files_absent
+from .kv import snapshot as snaps
 from .slotops import pending_filenames
 from .snapshots import missing_snapshot, prune_missing_indexes
 
@@ -97,7 +96,46 @@ class LowSessions:
     def reconcile_missing_indexes(self):
         return prune_missing_indexes(self._ledger_roots(),
                                      [self.s.handoff_source_dir, self.s.handoff_target_dir],
-                                     getattr(self.app, 'tiers', None))
+                                     self._tier_sources())
+
+    def _tier_sources(self):
+        """Fontes de posse para a poda de indices (tiers + cofre frio, t2503/F-298).
+
+        `prune_missing_indexes` so' pergunta `owns`/`missing`: um arquivo que o plugin do
+        tier frio demoveu **nao esta' ausente**, so' mudou de tier — sem esta fonte a poda
+        apagaria a linha do indice da sessao demovida (e o boot seguinte a perderia).
+        """
+        tiers = getattr(self.app, "tiers", None)
+        scheduler = getattr(self.app, "scheduler", None)
+        cold = getattr(scheduler, "vault_cold", None)
+        try:
+            cold_active = bool(cold is not None and cold.active())
+        except Exception:                 # noqa: BLE001 - observacao nunca derruba a poda
+            cold_active = False
+        if tiers is None and not cold_active:
+            return None
+        roots = [self.s.handoff_source_dir, self.s.handoff_target_dir]
+
+        class _Sources:
+            def owns(self, name):
+                try:
+                    if tiers is not None and tiers.owns(name):
+                        return True
+                    return bool(cold_active and cold.owns(name))
+                except Exception:         # noqa: BLE001 - duvida = nao e' dono
+                    return False
+
+            def missing(self, name):
+                try:
+                    if cold_active and cold.owns(name):
+                        return False
+                    if tiers is not None and tiers.owns(name):
+                        return bool(tiers.missing(name))
+                except Exception:         # noqa: BLE001 - duvida = nao e' ausente
+                    return False
+                return missing_snapshot(name, roots, None)
+
+        return _Sources()
 
     def _discard_missing(self, entry):
         if not missing_snapshot(entry['file'], [self.s.handoff_source_dir], getattr(self.app, 'tiers', None)):
@@ -255,8 +293,8 @@ class LowSessions:
         if tiers and tiers.owns(filename):
             item = tiers.lookup(filename)
             return item['size'] if item else 0
-        root = Path(self.s.handoff_source_dir)
-        return sum(p.stat().st_size for p in [root / filename, *root.glob(filename + ".*")] if p.exists())
+        # t2509/S18: bytes da familia (principal + `.ckpt`/`.dft`), num dono so'
+        return snaps.size(self.s.handoff_source_dir, filename)
 
     def _drop(self, e: dict) -> None:
         e["retired"] = True
@@ -358,8 +396,9 @@ class LowSessions:
             self._retired_pinned.remove(e)
             self._unlink(e)
 
-    def _free(self) -> int:
-        return shutil.disk_usage(self.s.handoff_source_dir).free
+    def _free(self) -> int | None:
+        """Espaco livre do tmpfs das sessoes (`None` = mount ilegivel; ver `kv/snapshot.py`)."""
+        return snaps.free_bytes(self.s.handoff_source_dir)
 
     def start(self) -> None:
         if not self.enabled():
@@ -518,8 +557,7 @@ class LowSessions:
             last_used = e.get("last_used")
             if last_used is None:
                 try:
-                    root = Path(self.s.handoff_source_dir)
-                    files = [root / e["file"], *root.glob(e["file"] + ".*")]
+                    files = snaps.family(self.s.handoff_source_dir, e["file"])
                     mtimes = [p.stat().st_mtime for p in files if p.exists()]
                     last_used = max(mtimes) if mtimes else now
                 except OSError:
@@ -555,8 +593,8 @@ class LowSessions:
             return
         known = {e["file"] for e in self.entries.values()} | {e["file"] for e in self._retired_pinned} | self._saving | pending
         usage = 0
-        for p in root.glob("sess-*"):
-            base = p.name if p.name.endswith(".bin") else p.name.split(".bin")[0] + ".bin"
+        for p in root.glob(snaps.SESSION_PREFIX + "*"):
+            base = snaps.base_name(p.name)
             try:
                 if base not in known:
                     if not tiers:
@@ -579,9 +617,8 @@ class LowSessions:
         # No per-backend save queue, including dirty/legacy low callers. An
         # overlapping turn keeps the prior immutable snapshot rather than
         # serializing another writer in front of the next request.
-        privacy = getattr(self.app, 'kv_privacy', None)
-        if (getattr(info, 'no_kv_persist', False) or
-                (privacy and (privacy.slot(st.cfg.name, slot) or privacy.session(self.sid(info))))):
+        if snaps.persist_blocked(self.app, info=info, sid=self.sid(info),
+                                 backend=st.cfg.name, slot=slot):
             return None
         if st.cfg.name in self._backend_saving:
             log.info('sessao: save concorrente ignorado backend=%s', st.cfg.name)
@@ -610,8 +647,9 @@ class LowSessions:
         if (not force and st.cfg.name not in self.s.low_session_save_from) or not (st.cfg.handoff_state_format or st.cfg.router):
             return None
         sid = self.sid(info)
-        privacy = getattr(self.app, 'kv_privacy', None)
-        if sid is None or getattr(info, 'no_kv_persist', False) or (privacy and (privacy.slot(st.cfg.name, slot) or privacy.session(sid))):
+        # t2509/S18: predicado unico (privacidade + no_kv_persist) em `kv/snapshot.py`
+        if sid is None or snaps.persist_blocked(self.app, info=info, sid=sid,
+                                                backend=st.cfg.name, slot=slot):
             return None
         alias = getattr(info, "model", "") or ""
         identity = self._identity(st, alias)
@@ -628,7 +666,11 @@ class LowSessions:
         self._gc()
         backend_tiers = (self.app.tiers_for(st.cfg.name) if hasattr(self.app, 'tiers_for')
                          else getattr(self.app, 'tiers', None))
-        while not backend_tiers and self.entries and self._free() < self.s.low_session_min_free_bytes:
+        # t2509/S18 #7: folga UNICA do tmpfs (`kv.snapshot.min_free_bytes`), nao duas chaves;
+        # mount ilegivel nao bloqueia (a regra do cofre) nem provoca despejo por duvida.
+        floor = snaps.min_free_bytes(self.s)[0]
+        free = self._free()
+        while (not backend_tiers and self.entries and free is not None and free < floor):
             tiers = getattr(self.app, 'tiers', None)
             candidate = next(((k, e) for k, e in self.entries.items()
                               if not e.get("pins") and (not tiers or not tiers.owns(e['file']))), None)
@@ -637,9 +679,10 @@ class LowSessions:
             _k, victim = candidate
             self.entries.pop(_k)
             self._drop(victim)
-        if not backend_tiers and self._free() < self.s.low_session_min_free_bytes:
+            free = self._free()
+        if not backend_tiers and free is not None and free < floor:
             return None            # sem folga no tmpfs: nao arrisca o handoff de producao
-        filename = "sess-" + uuid.uuid4().hex + ".bin"
+        filename = snaps.session_filename()
         self._saving.add(filename)
         published = []
         privacy = getattr(self.app, 'kv_privacy', None)
@@ -723,8 +766,7 @@ class LowSessions:
             return None
         mtime = None
         try:
-            root = Path(self.s.handoff_source_dir)
-            files = [root / metadata["file"], *root.glob(metadata["file"] + ".*")]
+            files = snaps.family(self.s.handoff_source_dir, metadata["file"])
             mtimes = [p.stat().st_mtime for p in files if p.exists()]
             if mtimes:
                 mtime = max(mtimes)
