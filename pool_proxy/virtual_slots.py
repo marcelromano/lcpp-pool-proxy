@@ -177,6 +177,8 @@ class VirtualSlotsStats:
     restore_bytes: int = 0
     restore_s: float = 0.0
     reconciled: int = 0
+    #: t2503 passo 0 (a): vítimas pequenas descartadas sem save (`< min_park_tokens`).
+    discarded_small: int = 0
     refused: dict[str, int] = field(default_factory=dict)
 
     def as_dict(self) -> dict:
@@ -185,6 +187,7 @@ class VirtualSlotsStats:
             "park_failures": self.park_failures, "restores": self.restores,
             "restore_bytes": self.restore_bytes, "restore_s": round(self.restore_s, 3),
             "reconciled": self.reconciled,
+            "discarded_small": self.discarded_small,
             "refused": dict(sorted(self.refused.items())),
         }
 
@@ -275,6 +278,10 @@ class VirtualSlotPolicy:
 
     def note_park_failure(self) -> None:
         self.stats.park_failures += 1
+
+    def note_discarded_small(self) -> None:
+        """t2503 passo 0 (a): vítima pequena liberada sem save (nao e' falha de park)."""
+        self.stats.discarded_small += 1
 
     def note_refused(self, reason: str) -> None:
         self.stats.refused[reason] = self.stats.refused.get(reason, 0) + 1

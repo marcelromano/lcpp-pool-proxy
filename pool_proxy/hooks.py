@@ -19,5 +19,5 @@ class SlotProbe(Protocol):
 
 class NullSlotProbe:
     async def analyze(self, backends, body):
-        from .probe import ProbeResult
+        from .routing.probe import ProbeResult
         return ProbeResult()

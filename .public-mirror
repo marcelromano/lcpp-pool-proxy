@@ -1,0 +1,39 @@
+Espelho publico gerado por `work/t2476/export-pool-proxy.py` (llama-coordinator).
+
+Este arquivo existe para as guardas de *cobertura* da suite saberem que estao na
+arvore publica: as listas de `tests/conftest.py` (SLOW_FILES/INTEGRATION_FILES)
+citam testes que dependem do que vive fora do pacote (empacotamento das engines,
+`scripts/`, dados de diagnostico) e nao sao publicados. As guardas de conteudo
+continuam valendo; as de cobertura se declaram desligadas em
+`tests/test_suite_layout.py`. Nao edite este arquivo: ele e' gerado.
+
+Excluidos nesta exportacao:
+  .pytest_cache/  (cache da suite)
+  bench/__pycache__/  (bytecode)
+  coord/  (plano interno de reestruturacao (DESENHO/MAPA/FILA/TESTES): contexto de trabalho, nao de uso)
+  deploy/__pycache__/  (bytecode)
+  pool_proxy/__pycache__/  (bytecode)
+  pool_proxy/config/__pycache__/  (bytecode)
+  pool_proxy/http/__pycache__/  (bytecode)
+  pool_proxy/kv/__pycache__/  (bytecode)
+  pool_proxy/obs/__pycache__/  (bytecode)
+  pool_proxy/routing/__pycache__/  (bytecode)
+  pool_proxy/scheduler/__pycache__/  (bytecode)
+  tests/__pycache__/  (bytecode)
+  tests/bench/__pycache__/  (bytecode)
+  tests/fixtures/bridge-health/__pycache__/  (bytecode)
+  tests/test_t2119_u_rx.py  (tests/test_t2119_u_rx.py: le containers/amd/rx-27b (empacotamento da engine, fora do pacote))
+  tests/test_t2143_u_hip_35b.py  (tests/test_t2143_u_hip_35b.py: le containers/amd/hip-35b (empacotamento da engine))
+  tests/test_t2165_hip35b_slotops.py  (tests/test_t2165_hip35b_slotops.py: le containers/amd/hip-35b (empacotamento da engine))
+  tests/test_t2172_35b_quant_unico.py  (tests/test_t2172_35b_quant_unico.py: le containers/amd/hip-35b (empacotamento da engine))
+  tests/test_t2179_hip27b.py  (tests/test_t2179_hip27b.py: le containers/amd (empacotamento da engine))
+  tests/test_t2232_session_slots.py  (tests/test_t2232_session_slots.py: importa um replay gravado em ai_docs/reports (dado de diagnostico privado))
+  tests/test_t2243_3090_ctx.py  (tests/test_t2243_3090_ctx.py: le scripts/ e containers/pool-proxy via `parents[3]` (layout do repo privado))
+  tests/test_t2299_virtual_slots.py  (tests/test_t2299_virtual_slots.py: compara a config viva com containers/amd/hip-35b/35b.env)
+  tests/test_t2314_canario_g4b.py  (tests/test_t2314_canario_g4b.py: compara a config viva com o pacote da engine (hosts reais))
+  tests/test_t2317_inkling.py  (tests/test_t2317_inkling.py: le containers/nvidia/health-bridge e scripts/ (fora do pacote))
+  tests/test_t2318_combined_config.py  (tests/test_t2318_combined_config.py: le containers/pool-proxy/deploy via `parents[3]` (layout do repo privado))
+  tests/test_t2413_bridge_contract.py  (tests/test_t2413_bridge_contract.py: compara o sha256 da fixture com a ponte real (muda ao sanitizar))
+  tests/test_t2423_doc_alias.py  (tests/test_t2423_doc_alias.py: le containers/pool-proxy/deploy via `parents[3]` (layout do repo privado))
+  tests/test_t2487_inkling_35.py  (tests/test_t2487_inkling_35.py: le containers/amd/hip-35b (empacotamento da engine))
+  tools/__pycache__/  (bytecode)

@@ -19,8 +19,8 @@ from __future__ import annotations
 
 import json
 
-from pool_proxy.counters import FILENAME, VERSION, CounterStore
-from pool_proxy.metrics import Metrics
+from pool_proxy.obs.counters import FILENAME, VERSION, CounterStore
+from pool_proxy.obs.metrics import Metrics
 
 MODEL = "qwen3.6-35b"
 BACKEND = "amd"

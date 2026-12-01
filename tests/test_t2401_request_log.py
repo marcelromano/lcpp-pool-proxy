@@ -22,9 +22,9 @@ from pathlib import Path
 import pytest
 
 from bench.harness import make_rig
-from pool_proxy import request_log as rl
+from pool_proxy.obs import request_log as rl
 from pool_proxy.app import App
-from pool_proxy.metrics import Metrics
+from pool_proxy.obs.metrics import Metrics
 
 BACKEND = "amd"
 

@@ -1,0 +1,20 @@
+{
+  "dynamic": [
+    "app.py: f'{reason}+{cold}'",
+    "app.py: reason",
+    "app.py: refuse.reason or 'gpu_window'",
+    "app.py: str(why)"
+  ],
+  "literals": [
+    "dirty_snapshot",
+    "gpu_window",
+    "gpu_window:setup_warmup",
+    "low_no_slot",
+    "low_upstream_error",
+    "model_unavailable",
+    "queue_timeout",
+    "setup_unavailable",
+    "starting",
+    "upstream_error"
+  ]
+}

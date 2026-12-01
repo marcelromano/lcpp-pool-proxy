@@ -24,6 +24,7 @@ import types
 import pytest
 
 from bench.harness import make_rig
+from conftest import assert_keys, assert_subset
 from pool_proxy.config.schema import VirtSlotsCfg
 from pool_proxy.scheduler import GlobalScheduler
 
@@ -208,17 +209,17 @@ async def test_stats_traz_o_bloco_stt(tmp_path):
             assert r.status == 200
             body = await r.json()
         stt = body["stt"]
-        od = stt["on_demand"]
-        assert od["enabled"] is False
-        assert od["url"] == "http://127.0.0.1:8097"
-        assert od["unit"] == "u-3090"
-        assert od["service"] == "whisper-turbo"
-        assert od["wait_s"] == 7.0          # o valor EM VIGOR (nao o default do schema)
-        # t2471/D-01: o orcamento efetivo por motivo (`None` na config = herda o `wait_s`)
-        assert od["wait_window_s"] == 7.0 and od["wait_busy_s"] == 7.0
-        # t2471/D-02: a politica default do sidecar quente e' a da t2441
-        assert od["idle_policy"] == "idle" and od["idle_max_s"] == 1800.0
-        assert od["ready_s"] == 4.0 and od["idle_s"] == 120.0
+        # t2480/F-220: contrato ADITIVO (as chaves a mais de um lote novo nao reprovam).
+        assert_subset(stt["on_demand"], {
+            "enabled": False, "url": "http://127.0.0.1:8097", "unit": "u-3090",
+            "service": "whisper-turbo",
+            "wait_s": 7.0,               # o valor EM VIGOR (nao o default do schema)
+            # t2471/D-01: o orcamento efetivo por motivo (`None` na config = herda `wait_s`)
+            "wait_window_s": 7.0, "wait_busy_s": 7.0,
+            # t2471/D-02: a politica default do sidecar quente e' a da t2441
+            "idle_policy": "idle", "idle_max_s": 1800.0,
+            "ready_s": 4.0, "idle_s": 120.0,
+        }, onde='stats.stt.on_demand')
         assert stt["warm"] is False
         assert stt["counters"] == {}
         # sem atuador (on_demand desligado) a recusa vigente e' `disabled`
@@ -241,17 +242,21 @@ async def test_stats_stt_reflete_sidecar_quente_e_contadores(tmp_path):
         async with rig.http.get(rig.url + "/stats") as r:
             body = await r.json()
         bloco = body["stt"]
-        assert bloco["warm"] is True
-        assert bloco["counters"] == {"fallback": {"window": 2},
-                                     "gpu": {"200": 3},
-                                     "wait": {"gpu": 1}}
-        # o bloco nao vaza conteudo nem o caminho local de nada
-        assert set(bloco) == {"cpu_url", "on_demand", "warm", "requests", "gpu_busy",
-                             "cpu_busy", "need_stop", "gpu_refusal", "hedge", "counters"}
-        # t2447: o hedge em vigor e o ultimo desfecho dele (aqui ainda nao houve)
-        # t2460/F-163: `discarded_cpu_s`/`hedges_1h` fecham a conta do hedge ao longo do tempo
-        # t2471/F-198: `hedges_total` e' o acumulado (o de 1 h e' janela movel)
-        assert bloco["hedge"] == {"enabled": False, "eta_limit_s": 0.0, "last": None,
-                                 "discarded_cpu_s": 0.0, "hedges_1h": 0, "hedges_total": 0}
+        # t2480/F-220: os valores que este teste verifica, sem proibir campo novo (aditivo).
+        assert_subset(bloco, {
+            "warm": True,
+            "counters": {"fallback": {"window": 2}, "gpu": {"200": 3}, "wait": {"gpu": 1}},
+            # t2447: o hedge em vigor e o ultimo desfecho dele (aqui ainda nao houve)
+            # t2460/F-163: `discarded_cpu_s`/`hedges_1h` fecham a conta do hedge
+            # t2471/F-198: `hedges_total` e' o acumulado (o de 1 h e' janela movel)
+            "hedge": {"enabled": False, "eta_limit_s": 0.0, "last": None,
+                      "discarded_cpu_s": 0.0, "hedges_1h": 0, "hedges_total": 0},
+        }, onde='stats.stt')
+        # o bloco nao vaza conteudo nem o caminho local de nada: TODAS as chaves declaradas
+        # (o lote que acrescentar campo declara aqui, de proposito — `assert_keys`).
+        assert_keys(bloco, {"cpu_url", "on_demand", "warm", "requests", "gpu_busy",
+                            "cpu_busy", "need_stop", "gpu_refusal", "hedge", "counters",
+                            # t2480: espera por motivo (F-217) e VRAM do companheiro (F-219)
+                            "wait", "warm_guard"}, onde='stats.stt')
     finally:
         await rig.stop()

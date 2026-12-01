@@ -10,10 +10,8 @@ pelo caminho HTTP real do `App`:
   `dirty_wait_s` (relógio virtual) e leva 503 — a decisão t1628 continua valendo;
 * **kill switch** `dirty_wait_s: 0`: 503 imediato, sem espera.
 """
-import time
-
 from bench import PROFILE_3090_27B, make_rig
-from pool_proxy.router import RequestInfo
+from pool_proxy.routing import RequestInfo
 
 U = [{"role": "user", "content": "turno sujo " + "x" * 160}]
 
@@ -54,13 +52,15 @@ async def test_same_epoch_keeps_the_fence_and_times_out(tmp_path):
     try:
         st, _ = fence_a_slot(rig, "epoch-viva")
         rig.engines["3090"].engine_epoch = "epoch-viva"   # engine viva: sem prova de perda
-        started = time.monotonic()
+        started = rig.clock.now()
         status, _, body = await rig.chat(U)
-        elapsed = time.monotonic() - started
+        elapsed = rig.clock.now() - started
         assert status == 503
         assert "dirty" in body or "indispon" in body
         assert st.slot_dirty and st.dirty_fenced          # dirty preservado (t1628)
-        # a espera do fence ainda usa relogio real (fatia F9 migra para o Clock)
+        # onda 3 (F9/S22): a espera do fence segue o relogio **injetado** — o `dirty_wait_s`
+        # e' consumido em `clock.now()`/`clock.sleep()`, sem espera de parede (era
+        # `time.monotonic()` ate' a fatia que levou o KV sujo para `kv/dirty.py`).
         assert elapsed >= 0.15
     finally:
         await rig.stop()
@@ -72,9 +72,9 @@ async def test_dirty_wait_zero_is_the_old_immediate_503(tmp_path):
     try:
         fence_a_slot(rig, "epoch-viva")
         rig.engines["3090"].engine_epoch = "epoch-viva"
-        started = time.monotonic()
+        started = rig.clock.now()
         status, _, _ = await rig.chat(U)
         assert status == 503
-        assert time.monotonic() - started < 0.15         # sem espera: kill switch
+        assert rig.clock.now() - started < 0.15          # sem espera: kill switch
     finally:
         await rig.stop()

@@ -21,7 +21,7 @@ from conftest import Fake
 
 from pool_proxy import config as cfgmod
 from pool_proxy import testjobs as tj
-from pool_proxy.metrics import Metrics
+from pool_proxy.obs.metrics import Metrics
 from pool_proxy.testjobs_runtime import (JobRejected, TestJobsRuntime, board_signals,
                                         validate_command)
 

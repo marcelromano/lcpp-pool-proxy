@@ -8,7 +8,7 @@ import pytest
 from conftest import Proxy, be, make_cfg
 from pool_proxy.app import App
 from pool_proxy.config import from_dict
-from pool_proxy.router import RequestInfo
+from pool_proxy.routing import RequestInfo
 
 
 # O SlotEngine vive na bancada (bench/engine.py) desde a F0; o nome fica para os

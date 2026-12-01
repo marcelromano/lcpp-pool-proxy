@@ -19,10 +19,10 @@ import types
 
 import pytest
 
-from pool_proxy import request_log as rl
+from pool_proxy.obs import request_log as rl
 from pool_proxy.app import DROP_REQ, INFO_KEY, App
 from pool_proxy.config import Settings
-from pool_proxy.router import RequestInfo
+from pool_proxy.routing import RequestInfo
 
 
 def _info(model="local/pool", prompt_tokens=1000, exact=True):
@@ -149,13 +149,21 @@ def test_record_prefix_sem_probe_nao_cria_campo():
 
 
 # ------------------------------------------------------------------ caminho real
-async def _wait_record(path, timeout=5.0):
+async def _wait_record(path, timeout=5.0, pronto=None):
+    """Espera o request-log ter a linha que o teste precisa.
+
+    `pronto(rows)` decide se já dá para seguir. Sem ele, espera a PRIMEIRA linha — o que é
+    uma corrida quando o teste faz duas requisições e olha a última: o escritor do pool
+    (thread singleton, ver `pool_proxy/request_log.py`) pode já ter gravado só a 1ª linha
+    quando o laço olha. Era assim que este módulo falhava de forma intermitente quando
+    rodava depois de outros arquivos (`KeyError: 'origin'`, t2493).
+    """
     loop = asyncio.get_running_loop()
     end = loop.time() + timeout
     while loop.time() < end:
         if path.exists():
             rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
-            if rows:
+            if rows and (pronto is None or pronto(rows)):
                 return rows
         await asyncio.sleep(0.02)
     raise AssertionError(f"request-log não foi escrito em {path}")
@@ -181,7 +189,7 @@ async def test_caminho_real_grava_prefixo_backend_escolhido_e_origem(tmp_path, m
             headers={"x-park-campaign": "t2369", "x-pool-model-group": "local/pool"})
     finally:
         await rig.stop()
-    rows = await _wait_record(log)
+    rows = await _wait_record(log, pronto=lambda rs: rs[-1].get("origin") is not None)
     last = rows[-1]
     assert last["origin"] == {"model_group": "local/pool", "campaign": "t2369"}
     entry = last["prefix_reusable_tokens"]

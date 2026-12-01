@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from pool_proxy import config as cfgmod
-from pool_proxy.metrics import Metrics
+from pool_proxy.obs.metrics import Metrics
 from pool_proxy.scheduler import (
     AdmissionLease,
     BackpressureReject,
@@ -53,25 +53,9 @@ GGUF_27B_3090 = "/models/swift15-27b-gsqrco-iq3s-mtp/Swift-1.5-Qwen3.8-27B-GSQ-R
 GGUF_35B = "/models/qwen3.6-35b-a3b-iq4xs/Qwen3.6-35B-A3B-IQ4_XS-4.19bpw.gguf"
 
 
-class FakeClock:
-    def __init__(self, start: float = 100.0) -> None:
-        self.t = float(start)
-
-    def now(self) -> float:
-        return self.t
-
-    async def sleep(self, s: float) -> None:
-        self.t += max(0.0, float(s))
-        await asyncio.sleep(0)
-
-
-class FakeProbe:
-    def __init__(self, mem: float = 16384.0, load1: float = 0.5, ncpu: int = 8) -> None:
-        self.mem, self.load1, self.ncpu = mem, load1, ncpu
-
-    def sample(self) -> HostSample:
-        return HostSample(mem_available_mib=self.mem, load1=self.load1, ncpu=self.ncpu)
-
+#: t2494/S3: os duplos de relogio e de `host_probe` tem UM dono (`bench/fakes.py`); os
+#: testes que ja' importavam estes nomes daqui continuam valendo.
+from bench.fakes import FakeClock, FakeProbe  # noqa: E402
 
 class FakeParkAndTransport:
     """Duplo de ParkOps + StateTransport com latencia configuravel no FakeClock."""

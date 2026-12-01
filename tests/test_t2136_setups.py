@@ -25,6 +25,7 @@ from pathlib import Path
 
 import pytest
 
+from bench.fakes import FakePark
 from pool_proxy import config as cfgmod
 from pool_proxy.units import (EndpointFacts, HandoffRejected, HostSample, ProductUnavailable,
                               UnitRouter)
@@ -43,73 +44,6 @@ BACKENDS = ("rtx3090-27b", "rtx3090-35b", "rx-27b", "amd-block-27b", "amd-block-
             "mi50-router")
 
 
-class FakePark:
-    """Parque inteiro em memória (duplo do `ParkOps` da t2098, sem produção)."""
-
-    def __init__(self, running=(), present=None):
-        self.present = {u: True for u in ("u-3090", "u-rx", "u-mi50")}
-        self.present.update(present or {})
-        self.ready = {b: b in running for b in BACKENDS}
-        self.model: dict[str, str] = {}
-        self.resident: dict[tuple[str, str], int] = {}
-        self.saved: dict[tuple[str, str], int] = {}
-        self.events: list[tuple] = []
-        self.facts: dict[tuple[str, str], EndpointFacts] = {}
-        self.free: dict[str, int] = {}
-
-    # -- ParkOps --
-    def unit_available(self, unit):
-        return self.present.get(unit, True)
-
-    def backend_ready(self, backend):
-        return self.ready.get(backend, False)
-
-    def running_backends(self):
-        return {b for b, ok in self.ready.items() if ok}
-
-    def active_product(self, unit, candidates):
-        return self.model.get("mi50-router") if unit == "u-mi50" else None
-
-    async def endpoint_facts(self, backend, model=""):
-        return self.facts.get((backend, model))
-
-    def free_slots(self, backend, model=""):
-        return self.free.get(backend)
-
-    async def drain(self, backend, timeout):
-        self.events.append(("drain", backend))
-        return True
-
-    async def activate(self, backend, model=""):
-        self.events.append(("activate", backend, model))
-        self.ready[backend] = True
-        if model:
-            self.model[backend] = model
-
-    async def deactivate(self, backend):
-        self.events.append(("deactivate", backend))
-        self.ready[backend] = False
-
-    async def save_state(self, backend, model=""):
-        self.events.append(("save", backend, model))
-        tokens = self.resident.pop((backend, model), None)
-        if tokens is None:
-            return None
-        self.saved[(backend, model)] = tokens
-        return {"backend": backend, "model": model, "tokens": tokens}
-
-    async def restore_state(self, backend, state, model=""):
-        self.events.append(("restore", backend, model))
-        if not isinstance(state, dict):
-            return False
-        self.resident[(backend, model)] = state["tokens"]
-        return True
-
-    async def transfer_state(self, source, target, tokens, model="", timeout=180.0):
-        self.events.append(("transfer", source, target, model, tokens))
-        return True
-
-
 class Probe:
     def __init__(self, mem=16384.0, load1=0.5, ncpu=8, error=None):
         self.mem, self.load1, self.ncpu, self.error = mem, load1, ncpu, error
@@ -126,7 +60,8 @@ def load(name):
 
 
 async def router(name, running, *, present=None, host=None):
-    park = FakePark(running=running, present=present)
+    park = FakePark(running=running, present=present, backends=BACKENDS,
+                    transfer_events=True)
     cfg = load(name)
     r = UnitRouter(cfg.settings.units, park, clock=time.monotonic, host=host or Probe())
     r.sync()

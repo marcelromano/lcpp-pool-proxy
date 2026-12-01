@@ -18,6 +18,7 @@ import pytest
 
 from conftest import Fake, make_cfg
 from pool_proxy import config as cfgmod
+from bench.fakes import FakePark
 from pool_proxy.units import (HandoffRejected, HostSample, Placement, ProductUnavailable,
                               UnitRouter, units_backends)
 
@@ -94,96 +95,9 @@ def config(units=None, backends=None, **settings):
                              "settings": {**settings, "units": units or units_block()}})
 
 
-class FakePark:
-    """Duplo do `ParkOps` com o parque inteiro em memoria.
-
-    Guarda o KV "residente" por `(backend, modelo)`; `save_state` move residente -> handle
-    devolvido, `deactivate` derruba o processo (residente morre) e `restore_state` devolve.
-    A ordem dos eventos (`drain`/`deactivate`/`activate`/`save`/`restore`) fica em
-    `self.events`, que e o que prova o protocolo da troca.
-    """
-
-    def __init__(self, running=("rtx3090-27b", "mi50-router", "rx-35b"), present=None):
-        self.present = {u: True for u in ("u-3090", "u-rx", "u-mi50")}
-        self.present.update(present or {})
-        self.ready = {b: b in running for b in ("rtx3090-27b", "mi50-router", "rx-35b",
-                                                "amd-block", "rpc-3090")}
-        self.model = {}
-        self.resident = {}          # (backend, model) -> tokens
-        self.saved = {}             # (backend, model) -> tokens (arquivo)
-        self.events = []
-        self.facts = {}
-        self.free = {}
-        self.drain_delay = {}
-        self.transfers = []
-        self.state_ticks = 0
-
-    # -- ParkOps --
-    def unit_available(self, unit):
-        return self.present.get(unit, True)
-
-    def backend_ready(self, backend):
-        return self.ready.get(backend, False)
-
-    def running_backends(self):
-        return {b for b, ok in self.ready.items() if ok}
-
-    def active_product(self, unit, candidates):        # dica opcional do adapter
-        return self.model.get("mi50-router") if unit == "u-mi50" else None
-
-    async def endpoint_facts(self, backend, model=""):
-        return self.facts.get((backend, model or ""))
-
-    def free_slots(self, backend, model=""):
-        return self.free.get(backend)
-
-    async def drain(self, backend, timeout):
-        self.events.append(("drain", backend))
-        delay = self.drain_delay.get(backend, 0)
-        if delay <= 0:
-            return True
-        try:
-            await asyncio.wait_for(asyncio.sleep(delay), max(0.01, timeout))
-        except asyncio.TimeoutError:
-            return False
-        return True
-
-    async def activate(self, backend, model=""):
-        self.events.append(("activate", backend, model))
-        self.ready[backend] = True
-        if model:
-            self.model[backend] = model
-
-    async def deactivate(self, backend):
-        self.events.append(("deactivate", backend))
-        self.ready[backend] = False
-
-    async def save_state(self, backend, model=""):
-        self.events.append(("save", backend, model))
-        tokens = self.resident.pop((backend, model), None)
-        if tokens is None:
-            return None
-        self.saved[(backend, model)] = tokens
-        return {"backend": backend, "model": model, "tokens": tokens}
-
-    async def restore_state(self, backend, state, model=""):
-        self.events.append(("restore", backend, model))
-        if not isinstance(state, dict):
-            return False
-        self.resident[(backend, model)] = state["tokens"]
-        return True
-
-    async def transfer_state(self, source, target, tokens, model="", timeout=180.0):
-        self.transfers.append((source, target, tokens, model))
-        return True
-
-class AsyncFactsPark(FakePark):
-    """Alias: `endpoint_facts` e async no protocolo (o adapter real descobre no engine)."""
-
-
 @pytest.fixture
 def park():
-    p = AsyncFactsPark()
+    p = FakePark(running=("rtx3090-27b", "mi50-router", "rx-35b"))
     p.resident[("rtx3090-27b", "27b")] = 9000
     p.resident[("mi50-router", "mi50-27b")] = 12000
     p.resident[("rx-35b", "35b")] = 5000
@@ -624,7 +538,8 @@ def test_placement_dos_produtos_declara_as_unidades():
         "u-mi50": {"mi50-router", "amd-block"},
     }
     # bloco e processo unico sobre VARIAS unidades; 27B na 3090 dentro do M-HIP nao e bloco
-    m_hip = {pl.backend: pl for pl in UnitRouter(cfg.settings.units, AsyncFactsPark()
+    m_hip = {pl.backend: pl for pl in UnitRouter(cfg.settings.units,
+                                                  FakePark(running=("rtx3090-27b", "mi50-router", "rx-35b"))
                                                  ).placements("M-HIP")}
     assert m_hip["amd-block"].block is True
     assert m_hip["rtx3090-27b"].block is False

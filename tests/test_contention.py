@@ -3,7 +3,7 @@ import asyncio
 import pytest
 
 from test_handoff import setup_pair  # noqa: F401 - production HTTP slot-operation fixture
-from pool_proxy.router import RequestInfo
+from pool_proxy.routing import RequestInfo
 
 
 MESSAGES = [{"role": "system", "content": "unique session"},

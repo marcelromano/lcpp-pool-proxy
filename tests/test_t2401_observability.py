@@ -10,8 +10,11 @@ Sugestoes da t2395 aceitas aqui:
   snapshot, setup inexistente, janela `gpu-run`, startup, low, upstream).
 
 Os 503 sao testados em duas frentes: um caso funcional (setup inexistente, o mais barato de
-produzir na bancada) e uma guarda estrutural em `app.py` — todo `status=503` de decisao do
-pool precisa do header (o unico isento e o 503 repassado da engine, que ja leva o `out_h`).
+produzir na bancada) e uma guarda estrutural no **pacote** (`pool_proxy/`) — todo `status=503`
+de decisao do pool precisa do header (o unico isento e o 503 repassado da engine, que ja leva o
+`out_h`). A guarda varre o pacote inteiro desde a onda 3 (S11-S16): os 503 de decisao sairam de
+`app.py` para `http/proxy.py`/`routing/admission.py`/`routing/lowband.py`/`kvtier_boot.py`, e
+uma guarda presa a um arquivo deixaria de ver o codigo que mudou de casa.
 """
 from __future__ import annotations
 
@@ -24,9 +27,18 @@ import pytest
 
 from bench.harness import make_rig
 from pool_proxy.app import App
-from pool_proxy.metrics import Metrics
+from pool_proxy.obs.metrics import Metrics
 from pool_proxy.scheduler import GlobalScheduler
 from pool_proxy.units import SlotStateStore
+
+PKG_DIR = Path(__file__).resolve().parents[1] / "pool_proxy"
+
+
+def fontes_do_pacote() -> str:
+    """Fonte de todo o `pool_proxy/` (sem `__pycache__`), para as guardas estruturais."""
+    return "\n".join(p.read_text(encoding="utf-8")
+                    for p in sorted(PKG_DIR.rglob("*.py"))
+                    if "__pycache__" not in p.parts)
 
 BACKEND = "amd"
 
@@ -52,23 +64,27 @@ UNITS_SETTINGS = {
 
 # ---------------------------------------------------------------- X-Pool-Reason
 def test_guarda_estrutural_todo_503_de_decisao_tem_x_pool_reason():
-    fonte = Path(__file__).resolve().parents[1] / "pool_proxy" / "app.py"
-    linhas = fonte.read_text(encoding="utf-8").splitlines()
+    # Donos dos 503 **de decisao** do pedido (os que respondem ao cliente numa recusa de
+    # admissao): `app.py` (`chat`) + os que a onda 3 tirou dele. `http/endpoints.py` fica
+    # fora de proposito: o 503 de `/health` nao e' recusa de pedido e nao leva motivo.
+    donos = [PKG_DIR / "app.py", PKG_DIR / "http" / "proxy.py",
+             PKG_DIR / "routing" / "admission.py", PKG_DIR / "routing" / "lowband.py"]
     sem_motivo = []
-    for i, linha in enumerate(linhas):
-        if "status=503" not in linha:
-            continue
-        janela = "\n".join(linhas[max(0, i - 6):i + 8])
-        if "body=data" in janela:          # 503 repassado da engine: ja leva o `out_h`
-            continue
-        if "X-Pool-Reason" not in janela:
-            sem_motivo.append(i + 1)
-    assert sem_motivo == [], f"503 sem X-Pool-Reason nas linhas {sem_motivo}"
+    for fonte in donos:
+        linhas = fonte.read_text(encoding="utf-8").splitlines()
+        for i, linha in enumerate(linhas):
+            if "status=503" not in linha:
+                continue
+            janela = "\n".join(linhas[max(0, i - 6):i + 8])
+            if "body=data" in janela:          # 503 repassado da engine: ja leva o `out_h`
+                continue
+            if "X-Pool-Reason" not in janela:
+                sem_motivo.append(f"{fonte.relative_to(PKG_DIR).as_posix()}:{i + 1}")
+    assert sem_motivo == [], f"503 sem X-Pool-Reason em {sem_motivo}"
 
 
 def test_guarda_estrutural_motivos_documentados():
-    fonte = (Path(__file__).resolve().parents[1] / "pool_proxy" / "app.py").read_text(
-        encoding="utf-8")
+    fonte = fontes_do_pacote()
     motivos = set(re.findall(r'''["']X-Pool-Reason["']: ["']([a-z_:]+)["']''', fonte))
     assert {"starting", "dirty_snapshot", "gpu_window:setup_warmup", "setup_unavailable",
             "model_unavailable", "queue_timeout", "upstream_error", "low_no_slot",
@@ -96,8 +112,7 @@ async def test_503_de_setup_inexistente_traz_o_header(tmp_path):
 
 def test_503_sem_scheduler_tambem_tem_motivo_no_caminho_low():
     """`low_no_slot`/`low_upstream_error` sao 503 de decisao do pool: header obrigatorio."""
-    fonte = (Path(__file__).resolve().parents[1] / "pool_proxy" / "app.py").read_text(
-        encoding="utf-8")
+    fonte = fontes_do_pacote()
     assert fonte.count('"X-Pool-Reason": "low_no_slot"') == 1
     assert fonte.count('"X-Pool-Reason": "low_upstream_error"') == 1
 

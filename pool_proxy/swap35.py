@@ -22,12 +22,12 @@ import json
 import logging
 import os
 import time
-import uuid
 from pathlib import Path
 
 import aiohttp
 
 from .handoff import HandoffError
+from .kv import snapshot as snaps
 from .routerctl import RouterError
 from .slotops import SlotOperationError, SlotOperations
 
@@ -462,7 +462,7 @@ class Swap35:
         self.stages = {}
         stages = self.stages
         t0 = time.monotonic()
-        filename = "pp35-" + uuid.uuid4().hex + ".bin"
+        filename = snaps.swap_filename()
         held, lease, token = [], None, None
         opened = False
         close_task: asyncio.Task | None = None

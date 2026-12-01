@@ -16,7 +16,7 @@ from bench import FakeEngine, PROFILE_3090_27B, VirtualClock, make_rig
 from conftest import Fake, be, make_cfg
 from pool_proxy import config as cfgmod
 from pool_proxy.app import App
-from pool_proxy.metrics import Metrics
+from pool_proxy.obs.metrics import Metrics
 from pool_proxy.scheduler import (
     BoardHealthSample,
     BoardStatus,

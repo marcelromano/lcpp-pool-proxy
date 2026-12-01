@@ -35,7 +35,7 @@ from conftest import Fake, Proxy, be, make_cfg          # noqa: E402  (padrao do
 
 from pool_proxy.app import App                          # noqa: E402
 from pool_proxy.config.schema import DEFAULT_BRIDGE_ABSENT_HOLD_S  # noqa: E402
-from pool_proxy.router import Pool                      # noqa: E402
+from pool_proxy.routing import Pool                      # noqa: E402
 
 U = [{"role": "user", "content": "oi"}]
 
