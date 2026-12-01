@@ -53,7 +53,7 @@ settings:
     max_cached_tokens: 8192
     source: rtx3090-27b
     target: mi50-router
-    ctl_url: http://rtx3090-host:8017
+    ctl_url: http://10.0.0.66:8017
     ctl_key_env: POOL_KEY_PREFILL35
     ctl_timeout_s: 120
     open_timeout_s: 300
@@ -97,7 +97,7 @@ backends:
   model_aliases:
     local/pool: mi50-27b
     qwen3.8-27b: mi50-27b
-  url: http://rtx3090-host:8001
+  url: http://10.0.0.66:8001
   key_env: POOL_KEY_RTX3090
   vision: true
   ctx_max: 131072
@@ -112,7 +112,7 @@ backends:
   engine_id: rtx3090-27b
   engine_owner: proxy
 - name: mi50-router
-  url: http://mi50-host:8004
+  url: http://10.0.0.65:8004
   key_env: POOL_KEY_MI50
   router: true
   vision: true

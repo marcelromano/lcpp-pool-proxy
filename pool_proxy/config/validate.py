@@ -9,6 +9,7 @@ import ipaddress
 import math
 import re
 from dataclasses import fields
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -18,7 +19,8 @@ from .schema import (ActuatorCfg, ActuatorEngineCfg, AdmissionCfg, BackendCfg, C
                      Handoff35, HandoffV4Cfg, ModePolicy, OnDemandCfg, OnDemandSetupCfg,
                      ParkModeCfg, PlacementCfg, ProductCfg, ProductContractCfg, SchedulerCfg,
                      Settings, SttCfg, SttOnDemandCfg, TestJobsBoard, TestJobsCfg, TestJobsPolicy, UnitCfg,
-                     UnitModePolicy, UnitsCfg, VaultCfg, VirtSlotsCfg, HealthBridgeCfg)
+                     UnitModePolicy, UnitsCfg, VaultCfg, VaultColdCfg, VaultIndexCfg, VirtSlotsCfg,
+                     HealthBridgeCfg)
 
 #: Nome seguro para host/unit do atuador (forced-command do engine-ctl, sem shell).
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9@._-]{0,127}$")
@@ -305,6 +307,10 @@ def _units(raw: dict[str, Any], backends: set[str]) -> UnitsCfg:
     # t2155/R1d: `units.scheduler.vault` e bloco proprio (max_bytes/ttl_s de TTL+LRU do
     # cofre de snapshots v4). `_build` reprova chave desconhecida, entao o pop vem antes.
     raw_vault = dict(raw_scheduler.pop("vault", None) or {})
+    # t2503/F-298: `index` (indice duravel) e `cold` (plugin de rebaixamento) sao blocos
+    # proprios dentro de `vault`; saem antes do `_build` pelo mesmo motivo.
+    raw_vault_index = dict(raw_vault.pop("index", None) or {})
+    raw_vault_cold = dict(raw_vault.pop("cold", None) or {})
     # G4b/t2299: `units.scheduler.virtual_slots` e bloco proprio (sessoes acima de np,
     # flag OFF). Mesmo motivo do vault: `_build` reprova chave desconhecida.
     raw_virt = dict(raw_scheduler.pop("virtual_slots", None) or {})
@@ -319,12 +325,27 @@ def _units(raw: dict[str, Any], backends: set[str]) -> UnitsCfg:
     cfg.handoff = _build(HandoffV4Cfg, handoff)
     cfg.scheduler = _build(SchedulerCfg, raw_scheduler)
     cfg.scheduler.vault = _build(VaultCfg, raw_vault)
+    cfg.scheduler.vault.index = _build(VaultIndexCfg, raw_vault_index)
+    cfg.scheduler.vault.cold = _vault_cold(raw_vault_cold)
     cfg.scheduler.virtual_slots = _build(VirtSlotsCfg, raw_virt)
     cfg.scheduler.health_bridges = _health_bridges(raw_bridges, backends)
     if cfg.scheduler.vault.max_bytes < 0 or cfg.scheduler.vault.ttl_s < 0:
         raise ValueError("units.scheduler.vault: max_bytes/ttl_s nao podem ser negativos")
     if cfg.scheduler.vault.sweep_s <= 0:
         raise ValueError("units.scheduler.vault: sweep_s deve ser > 0")
+    # t2503/F-298: o orcamento do tmpfs num lugar so' (sugestao #7 da t2501). `tmpfs_bytes`
+    # > 0 = declarado: cofre + sessoes low + folga do handoff tem de caber no /kvslots.
+    if (cfg.scheduler.vault.tmpfs_bytes < 0
+            or cfg.scheduler.vault.handoff_slack_bytes < 0
+            or cfg.scheduler.vault.min_free_bytes < 0):
+        raise ValueError("units.scheduler.vault: tmpfs_bytes/handoff_slack_bytes/min_free_bytes "
+                         "nao podem ser negativos")
+    if cfg.scheduler.vault.index.max_rows <= 0:
+        raise ValueError("units.scheduler.vault.index.max_rows deve ser > 0")
+    # t2509 #4: carencia da poda de orfaos (0 = automatico: 300 s com o indice ligado).
+    grace = cfg.scheduler.vault.index.orphan_grace_s
+    if type(grace) not in (int, float) or not math.isfinite(grace) or grace < 0:
+        raise ValueError("units.scheduler.vault.index.orphan_grace_s deve ser >= 0 e finito")
     virt = cfg.scheduler.virtual_slots
     if virt.host_cap_bytes < 0 or virt.restore_mbps < 0 or virt.save_mbps < 0:
         raise ValueError("units.scheduler.virtual_slots: host_cap_bytes/MBps nao podem ser negativos")
@@ -332,6 +353,8 @@ def _units(raw: dict[str, Any], backends: set[str]) -> UnitsCfg:
         raise ValueError("units.scheduler.virtual_slots: max_park_bytes nao pode ser negativo")
     if virt.kv_bytes_per_token < 0:
         raise ValueError("units.scheduler.virtual_slots: kv_bytes_per_token nao pode ser negativo")
+    if virt.min_park_tokens < 0:
+        raise ValueError("units.scheduler.virtual_slots: min_park_tokens nao pode ser negativo")
     # t2446/F-148: os prazos da reconciliacao do boot (0 = desligado).
     for campo in ("reconcile_timeout_s", "boot_timeout_s"):
         valor = getattr(virt, campo)
@@ -549,6 +572,52 @@ def _units(raw: dict[str, Any], backends: set[str]) -> UnitsCfg:
     return cfg
 
 
+def _vault_cold(raw: dict[str, Any]) -> VaultColdCfg:
+    """t2503/F-298: bloco `units.scheduler.vault.cold` (plugin de rebaixamento).
+
+    Validado mesmo com a flag OFF (a config viva nao pode ganhar um bloco que so' quebra
+    quando alguem liga a flag — mesma regra do resto do arquivo).
+    """
+    cfg = _build(VaultColdCfg, raw)
+    if cfg.cap_bytes < 0 or cfg.ttl_s < 0:
+        raise ValueError("units.scheduler.vault.cold: cap_bytes/ttl_s nao podem ser negativos")
+    if cfg.enabled and not str(cfg.dir).strip():
+        raise ValueError("units.scheduler.vault.cold: enabled exige `dir`")
+    return cfg
+
+
+def _vault_budget(vault: VaultCfg, settings: Settings) -> None:
+    """t2503/F-298: orcamento do tmpfs num lugar so' (sugestao #7 da t2501).
+
+    Cofre + sessoes da faixa low + folga do handoff tem de caber no `/kvslots` — o 28 GiB
+    de 32 GiB que a t2501 mediu, escrito em um lugar em vez de espalhado em tres
+    comentarios. Cada valor continua no seu dono (`vault.max_bytes`,
+    `low_session_max_bytes`, `handoff_slack_bytes`); este check so' soma.
+
+    `tmpfs_bytes: 0` (default) = tamanho do mount nao declarado: a validacao fica inerte e
+    o `App` confere contra o `statvfs` real na subida (avisa, nao derruba).
+    """
+    cold = vault.cold
+    hot_dirs = {str(settings.handoff_target_dir or ''), str(settings.handoff_source_dir or '')}
+    if cold.enabled:
+        cold_dir = str(cold.dir).strip()
+        # POSIX absoluto (`/kvslots-cold/...`) vale tambem quando a config e' validada numa
+        # estacao Windows (a suite roda nos dois sistemas e o diretorio e' do control-host).
+        if not (Path(cold_dir).is_absolute() or cold_dir.startswith('/')):
+            raise ValueError("units.scheduler.vault.cold.dir deve ser absoluto")
+        if cold_dir in {d for d in hot_dirs if d}:
+            raise ValueError("units.scheduler.vault.cold.dir nao pode ser o diretorio do cofre")
+    if vault.tmpfs_bytes <= 0:
+        return
+    total = int(vault.max_bytes) + int(settings.low_session_max_bytes) + int(vault.handoff_slack_bytes)
+    if total > int(vault.tmpfs_bytes):
+        raise ValueError(
+            "units.scheduler.vault: orcamento do tmpfs estourado (cofre %d + low_session %d + "
+            "folga do handoff %d = %d > tmpfs_bytes %d); baixe um teto ou declare o tamanho "
+            "real do /kvslots" % (vault.max_bytes, settings.low_session_max_bytes,
+                                  vault.handoff_slack_bytes, total, vault.tmpfs_bytes))
+
+
 def _on_demand_block(raw: dict[str, Any]) -> OnDemandCfg:
     """Monta `units.on_demand` (t2198/P1 escalar; t2317 lista em `profiles`).
 
@@ -602,6 +671,15 @@ def _on_demand(cfg: UnitsCfg) -> None:
         if (prof.wait_s <= 0 or prof.idle_s < 0 or prof.dwell_s < 0
                 or prof.defer_max_s < 0 or prof.min_dwell_s < 0):
             raise ValueError("units.on_demand: wait_s deve ser > 0 e os demais tempos >= 0")
+        # t2487: histerese da volta (anti-flap). `flap_max_switches` conta TROCAS na janela,
+        # entao 1 e' o menor limite util ("mais de 1 troca em 15 min" = par de ida e volta).
+        if (prof.back_demand_persist_s < 0 or prof.back_min_idle_s < 0
+                or prof.min_switch_interval_s < 0 or prof.flap_cooldown_s < 0
+                or prof.flap_window_s < 0):
+            raise ValueError("units.on_demand: back_demand_persist_s, back_min_idle_s, "
+                             "min_switch_interval_s, flap_cooldown_s e flap_window_s >= 0")
+        if type(prof.flap_max_switches) is not int or prof.flap_max_switches < 1:
+            raise ValueError("units.on_demand: flap_max_switches deve ser inteiro >= 1")
         if type(prof.hold) is not bool:
             raise ValueError("units.on_demand: hold deve ser booleano (true|false)")
         if type(prof.retry_after_s) is not int or prof.retry_after_s < 1:
@@ -645,27 +723,26 @@ def _on_demand(cfg: UnitsCfg) -> None:
                              f"{prof.product} (a troca nao teria efeito)")
 
 
-def _stt(raw: dict, settings: Settings) -> SttCfg:
-    raw = dict(raw)
-    profile = _build(SttOnDemandCfg, raw.pop("on_demand", None) or {})
-    cfg = _build(SttCfg, raw)
-    cfg.on_demand = profile
-    if not cfg.cpu_url:
-        raise ValueError("stt: cpu_url obrigatório")
-    _executor_url(cfg.cpu_url, "stt.cpu_url")
-    if not isinstance(cfg.ffmpeg_path, str) or (cfg.ffmpeg_path and not cfg.ffmpeg_path.startswith('/')):
-        raise ValueError("stt: ffmpeg_path deve ser caminho absoluto")
+def _stt_leg(profile: SttOnDemandCfg, settings: Settings, *, primary: bool,
+             where: str = "stt.on_demand") -> None:
+    """Valida UMA perna de GPU do STT (t2474: a primaria e as da cadeia `backup`).
+
+    A perna primaria mantem as regras da t2437..t2471 (unit propria `whisper-turbo`,
+    companheiro declarado nos setups). As pernas da cadeia podem ter nome de unit proprio
+    (ex.: `whisper-turbo-mi50` na MI50 do mi50-host), `setups: []` (o companheiro vive em
+    OUTRO CT — o 35B `amd-block-35b` nao entra nas placements desta unit) e portao de
+    placa (`probe_url`/`min_free_mib`/`max_junction_c`).
+    """
     if type(profile.enabled) is not bool:
-        raise ValueError("stt: on_demand.enabled deve ser booleano")
-    for value in (cfg.cpu_timeout_s, cfg.upload_timeout_s, profile.ready_s,
-                  profile.inference_s, profile.idle_s):
+        raise ValueError(f"{where}: enabled deve ser booleano")
+    for value in (profile.ready_s, profile.inference_s, profile.idle_s):
         if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
-            raise ValueError("stt: tempos devem ser positivos e finitos")
+            raise ValueError(f"{where}: tempos devem ser positivos e finitos")
     # t2441: 0 desliga a espera (comportamento anterior); o teto existe para a espera
     # nunca ser a causa de um timeout do cliente (LiteLLM stt/whisper-turbo = 380 s).
     if (type(profile.wait_s) not in (int, float) or not math.isfinite(profile.wait_s)
             or not 0 <= profile.wait_s <= 120):
-        raise ValueError("stt: on_demand.wait_s deve estar entre 0 e 120 s")
+        raise ValueError(f"{where}: wait_s deve estar entre 0 e 120 s")
     # t2471/D-01 (F-184): orcamento por motivo. `None` = usa `wait_s`; 0 = nao espera por
     # aquele motivo. Mesmo teto do `wait_s` para nao virar timeout do cliente.
     for nome in ("wait_window_s", "wait_busy_s"):
@@ -674,46 +751,116 @@ def _stt(raw: dict, settings: Settings) -> SttCfg:
             continue
         if (type(valor) not in (int, float) or not math.isfinite(valor)
                 or not 0 <= valor <= 120):
-            raise ValueError(f"stt: on_demand.{nome} deve estar entre 0 e 120 s (ou nulo)")
+            raise ValueError(f"{where}.{nome} deve estar entre 0 e 120 s (ou nulo)")
     # t2471/D-02 (F-184): politica do sidecar quente. `idle_max_s` e' o teto absoluto da
     # politica `window` (sem ele a VRAM ficaria presa indefinidamente).
     if profile.idle_policy not in ("idle", "window"):
-        raise ValueError("stt: on_demand.idle_policy deve ser 'idle' ou 'window'")
+        raise ValueError(f"{where}: idle_policy deve ser 'idle' ou 'window'")
     if (type(profile.idle_max_s) not in (int, float) or not math.isfinite(profile.idle_max_s)
             or profile.idle_max_s <= 0):
-        raise ValueError("stt: on_demand.idle_max_s deve ser positivo e finito")
+        raise ValueError(f"{where}: idle_max_s deve ser positivo e finito")
     # t2447: hedge (CPU em paralelo). Booleano de verdade e um teto de ETA utilizavel.
     if type(profile.hedge) is not bool:
-        raise ValueError("stt: on_demand.hedge deve ser booleano")
+        raise ValueError(f"{where}: hedge deve ser booleano")
     if (type(profile.hedge_gpu_eta_s) not in (int, float)
             or not math.isfinite(profile.hedge_gpu_eta_s)
             or not 0 <= profile.hedge_gpu_eta_s <= 120):
-        raise ValueError("stt: on_demand.hedge_gpu_eta_s deve estar entre 0 e 120 s")
-    if (type(cfg.max_file_bytes) is not int or not 0 < cfg.max_file_bytes <= 25 * 1024**2
-            or type(cfg.max_requests) is not int or not 0 < cfg.max_requests <= 8):
-        raise ValueError("stt: limites de arquivo ou concorrência inválidos")
-    if profile.enabled:
-        _executor_url(profile.url, "stt.on_demand.url")
-        units = settings.units
-        sc = units.scheduler
-        if not (settings.client_key_env and units.enabled and sc.enabled and units.actuator.enabled
-                and profile.unit in sc.gpu_queue_sources and settings.testjobs
-                and (settings.testjobs.token_env or settings.testjobs.token_file
-                     or settings.testjobs.token_credential)):
-            raise ValueError("stt GPU exige autenticação, scheduler, fila e atuador")
-        if not all(isinstance(v, str) and _NAME_RE.fullmatch(v)
-                   for v in (profile.host, profile.service)):
-            raise ValueError("stt GPU: host/unit SSH inválidos")
-        if profile.service != "whisper-turbo" or any(
-            e.unit.removesuffix('.service') == profile.service for e in units.actuator.engines.values()
-        ):
-            raise ValueError("stt GPU requer unit própria: whisper-turbo")
-        if not isinstance(profile.setups, list) or not profile.setups or any(
+        raise ValueError(f"{where}: hedge_gpu_eta_s deve estar entre 0 e 120 s")
+    # t2474: porta da placa. `probe_url` vazio = perna sem portao; com portao, os limiares
+    # tem de ser usaveis (0 = desligado). O piso de 2600 MiB medido na t2467 e' o default
+    # do exemplo, nao do schema (a 3090 nao tem vizinho para dividir a placa).
+    if profile.probe_url:
+        # a ponte do portao e' HTTP read-only; o path (`/snapshot`) faz parte do contrato.
+        parts = urlsplit(profile.probe_url)
+        if parts.scheme not in ("http", "https") or parts.username or parts.password                 or parts.query or parts.fragment:
+            raise ValueError(f"{where}: probe_url deve ser http(s), sem credencial/query")
+    if type(profile.min_free_mib) is not int or not 0 <= profile.min_free_mib <= 64 * 1024:
+        raise ValueError(f"{where}: min_free_mib deve ser inteiro entre 0 e 65536")
+    if (type(profile.min_free_inflight_mib) is not int
+            or not 0 <= profile.min_free_inflight_mib <= 64 * 1024):
+        raise ValueError(f"{where}: min_free_inflight_mib deve ser inteiro entre 0 e 65536")
+    if type(profile.adopt_warm) is not bool:
+        raise ValueError(f"{where}: adopt_warm deve ser booleano")
+    # t2480/F-219: piso de VRAM do COMPANHEIRO para o alerta (`pool_stt_gpu_warm` sem folga).
+    if (type(profile.warm_min_free_mib) is not int
+            or not 0 <= profile.warm_min_free_mib <= 64 * 1024):
+        raise ValueError(f"{where}: warm_min_free_mib deve ser inteiro entre 0 e 65536")
+    if (type(profile.max_junction_c) not in (int, float)
+            or not math.isfinite(profile.max_junction_c)
+            or not 0 <= profile.max_junction_c <= 150):
+        raise ValueError(f"{where}: max_junction_c deve estar entre 0 e 150 C (0 = off)")
+    if not profile.enabled:
+        return
+    _executor_url(profile.url, f"{where}.url")
+    units = settings.units
+    sc = units.scheduler
+    if not (settings.client_key_env and units.enabled and sc.enabled and units.actuator.enabled
+            and profile.unit in sc.gpu_queue_sources and settings.testjobs
+            and (settings.testjobs.token_env or settings.testjobs.token_file
+                 or settings.testjobs.token_credential)):
+        raise ValueError(f"{where}: STT na GPU exige autenticação, scheduler, fila e atuador")
+    if not all(isinstance(v, str) and _NAME_RE.fullmatch(v)
+               for v in (profile.host, profile.service)):
+        raise ValueError(f"{where}: host/unit SSH inválidos")
+    # t2474: o servico do STT e' sempre unit PROPRIA — nunca a unit de uma engine (o
+    # atuador a pararia). A primaria mantem `whisper-turbo` (contrato de header desde a
+    # t2437); uma perna da cadeia pode usar nome proprio (`whisper-turbo-mi50`).
+    if primary and profile.service != "whisper-turbo":
+        raise ValueError("stt GPU requer unit própria: whisper-turbo")
+    if any(e.unit.removesuffix('.service') == profile.service
+           for e in units.actuator.engines.values()):
+        raise ValueError(f"{where}: STT requer unit própria (fora das engines): "
+                         f"{profile.service}")
+    # `setups: []` = perna sem gate de setup: o companheiro pode estar em OUTRO CT/unit
+    # (a MI50 e' parceira do 35B `amd-block-35b`, que nao entra nas placements desta unit).
+    if profile.setups:
+        if not isinstance(profile.setups, list) or any(
             not isinstance(mode, str) or mode not in units.modes or not any(
                 p.backend == profile.companion and profile.unit in p.units
                 for p in units.modes[mode].placements) for mode in profile.setups
         ):
-            raise ValueError("stt GPU: setups devem conter o backend companheiro")
+            raise ValueError(f"{where}: setups devem conter o backend companheiro")
+
+
+def _stt(raw: dict, settings: Settings) -> SttCfg:
+    raw = dict(raw)
+    legs = raw.pop("backup", None) or []
+    profile = _build(SttOnDemandCfg, raw.pop("on_demand", None) or {})
+    cfg = _build(SttCfg, raw)
+    cfg.on_demand = profile
+    if not cfg.cpu_url:
+        raise ValueError("stt: cpu_url obrigatório")
+    _executor_url(cfg.cpu_url, "stt.cpu_url")
+    if not isinstance(cfg.ffmpeg_path, str) or (cfg.ffmpeg_path and not cfg.ffmpeg_path.startswith('/')):
+        raise ValueError("stt: ffmpeg_path deve ser caminho absoluto")
+    if type(cfg.one_engine) is not bool:
+        raise ValueError("stt: one_engine deve ser booleano")
+    for value in (cfg.cpu_timeout_s, cfg.upload_timeout_s):
+        if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+            raise ValueError("stt: tempos devem ser positivos e finitos")
+    if (type(cfg.max_file_bytes) is not int or not 0 < cfg.max_file_bytes <= 25 * 1024**2
+            or type(cfg.max_requests) is not int or not 0 < cfg.max_requests <= 8):
+        raise ValueError("stt: limites de arquivo ou concorrência inválidos")
+    _stt_leg(profile, settings, primary=True)
+    # t2474: cadeia de pernas. Uma perna por unit e sem repetir a primaria, senao a cadeia
+    # tentaria a MESMA placa duas vezes e o contador de leg mentiria. A chave e'
+    # (host, service): a 3090 e a MI50 usam o MESMO nome de unit no seu proprio LXC.
+    cfg.backup = []
+    seen = {profile.unit}
+    seen_hosts = {(profile.host, profile.service)}
+    for i, item in enumerate(legs):
+        if not isinstance(item, dict):
+            raise ValueError(f"stt.backup[{i}]: mapa esperado")
+        leg = _build(SttOnDemandCfg, item)
+        where = f"stt.backup[{i}]"
+        _stt_leg(leg, settings, primary=False, where=where)
+        # perna desligada e' preparo: nao entra na cadeia e nao precisa de unit propria.
+        if leg.enabled and (leg.unit in seen or (leg.host, leg.service) in seen_hosts):
+            raise ValueError(f"{where}: unit/service repetido na cadeia")
+        if leg.enabled:
+            seen.add(leg.unit)
+            seen_hosts.add((leg.host, leg.service))
+        cfg.backup.append(leg)
     return cfg
 
 
@@ -750,6 +897,11 @@ def from_dict(d: dict[str, Any]) -> Config:
                 raise ValueError(f"settings.model_body_defaults.{model}.{key}: valor escalar esperado")
     if raw_units:
         settings.units = _units(raw_units, {b.name for b in backends})
+    # t2509 #7: a folga unica do tmpfs (0 = nao declarada; ver `kv/snapshot.py`).
+    if settings.min_free_bytes < 0:
+        raise ValueError("settings.min_free_bytes nao pode ser negativo (0 = nao declarada)")
+    # t2503/F-298: orcamento do tmpfs (so' quando declarado; ver `_vault_budget`).
+    _vault_budget(settings.units.scheduler.vault, settings)
     if settings.kv_tiers_prefetch_mode not in ('pagecache', 'tmpfs'):
         raise ValueError('settings.kv_tiers_prefetch_mode deve ser pagecache ou tmpfs')
     for name in ('kv_tiers_prefetch_chunk_bytes', 'kv_tiers_prefetch_max_bytes',

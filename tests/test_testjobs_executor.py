@@ -20,7 +20,7 @@ from conftest import Fake
 
 from pool_proxy import config as cfgmod
 from pool_proxy import testjobs as tj
-from pool_proxy.metrics import Metrics
+from pool_proxy.obs.metrics import Metrics
 from pool_proxy.testjobs_runtime import (JobRejected, TestJobsRuntime, validate_remote_command)
 
 TOKEN = "chave-de-testjob-do-pool"
@@ -220,15 +220,15 @@ def test_config_allow_gpu_jobs_sem_executor_fica_no_caminho_local(tmp_path):
 
 def test_config_executor_url_so_rede_interna(tmp_path):
     for bad in ("http://8.8.8.8:8110", "http://0.0.0.0:8110", "http://user:senha@mi50-host:8110",
-                "ftp://mi50-host:8110", "http://mi50-host:8110/v1"):
+                "ftp://mi50-host:8110", "http://10.0.0.65:8110/v1"):
         with pytest.raises(ValueError, match="executor_url"):
             _cfg(tmp_path, boards={"mi50": _remote_board(tmp_path, bad)})
-    cfg = _cfg(tmp_path, boards={"mi50": _remote_board(tmp_path, "http://mi50-host:8110")})
-    assert cfg.boards["mi50"].executor_url == "http://mi50-host:8110"
+    cfg = _cfg(tmp_path, boards={"mi50": _remote_board(tmp_path, "http://10.0.0.65:8110")})
+    assert cfg.boards["mi50"].executor_url == "http://10.0.0.65:8110"
 
 
 def test_config_executor_sem_job_root_reprova(tmp_path):
-    board = _remote_board(tmp_path, "http://mi50-host:8110")
+    board = _remote_board(tmp_path, "http://10.0.0.65:8110")
     board["executor_job_root"] = ""
     with pytest.raises(ValueError, match="executor_job_root"):
         _cfg(tmp_path, boards={"mi50": board})

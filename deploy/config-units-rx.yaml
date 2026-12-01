@@ -148,7 +148,7 @@ backends:
   # rx-host `amd-rdna3` esta em **DHCP** (rx-host em 21/11 03:35Z, `hostname -I`). Antes
   # da Fase B: fixar o IP (ou reservar no DHCP) e so entao apontar o backend — um lease novo
   # derruba o backend sem o pool saber por que.
-  url: http://rx-host:8002
+  url: http://10.0.0.167:8002
   key_env: POOL_KEY_RX
   # Mesmo contrato do 27B das outras pontas: o handoff v4 exige GGUF+KV identicos.
   models:
@@ -176,7 +176,7 @@ backends:
   # 18,91 GiB de pico medidos em 19,98 GiB (folga 1,07 GiB): sem segundo modelo na placa.
   no_slot_save: []
 - name: mi50-router
-  url: http://mi50-host:8004
+  url: http://10.0.0.65:8004
   key_env: POOL_KEY_MI50
   router: true
   vision: true
@@ -226,7 +226,7 @@ backends:
     mi50-35b: proxy
     mi50-27b: proxy
 - name: rtx3090-27b
-  url: http://rtx3090-host:8001
+  url: http://10.0.0.66:8001
   key_env: POOL_KEY_RTX3090
   models:
   - local/pool

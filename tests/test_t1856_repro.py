@@ -19,7 +19,7 @@ import pytest
 
 from conftest import Proxy, be, make_cfg
 from pool_proxy.app import App, DirtySnapshotUnavailable
-from pool_proxy.router import RequestInfo
+from pool_proxy.routing import RequestInfo
 from test_handoff import SlotEngine, setup_pair  # noqa: F401  (fixture setup_pair)
 
 U = [{"role": "user", "content": "oi"}]

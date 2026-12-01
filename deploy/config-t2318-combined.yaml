@@ -55,23 +55,80 @@ models:
 settings:
   client_key_env: POOL_CLIENT_KEY
   # F-104: STT lateral, não é placement LLM. Começa somente com o small.
+  #
+  # t2474 (aplicado na VIVA do control-host em 29/11 com `deploy-stt.py --apply`): a rota do dono é
+  # 3090 -> MI50 -> CPU. `on_demand` é a 1ª perna (rtx3090-host, 3090) e `backup[]` a 2ª (mi50-host,
+  # MI50), tentada SÓ quando a 1ª recusa/está fora; o CPU segue como piso (e como hedge da
+  # t2447). Este bloco é a cópia fiel da viva: se divergir, é drift (`pool-proxy.sh apply`
+  # recusa sobrescrever a viva por causa disso — ver `docs/operations.md`).
   stt:
-    cpu_url: http://pool-host:8098
+    cpu_url: http://10.0.0.201:8098
     ffmpeg_path: /usr/bin/ffmpeg
+    # t2474: UMA engine whisper por vez. A perna que vai subir derruba (`stop`) as outras
+    # antes; se a outra estiver com pedido em voo ela RECUSA (`exclusive`) em vez de matar a
+    # transcrição (o CPU responde). `false` só para medir duas pernas ao mesmo tempo.
+    one_engine: true
+    # 1a perna: 3090 do rtx3090-host (rota normal 3090 -> CPU).
     on_demand:
       enabled: true  # 29/11 coordenador: nota de voz esporádica (RTF 0,01); custo no 27B <1 s/nota; fallback CPU
-      url: http://rtx3090-host:8097
+      # t2474: nome do backend no header `X-Pool-STT-Backend` (contrato da t2437).
+      name: whisper-turbo
+      url: http://10.0.0.66:8097
       host: root@rtx3090-host
+      # t2474: unit/serviço que o pool sobe/derruba pelo atuador (`engine-ctl unit start|stop`).
+      unit: u-3090
+      service: whisper-turbo
+      # t2474: companheiro na MESMA placa — com ele em voo a perna recusa (como hoje).
+      companion: rtx3090-27b
+      # t2474: setups em que a perna pode rodar (`[]` = sem gate de setup).
+      setups:
+      - S-MIX
+      # t2474: TTL curto do sidecar (a política do idle é a da t2471/D-02, abaixo).
+      idle_s: 120
+      # t2471/D-02: o sidecar quente não é derrubado por ociosidade — é a janela que precisa
+      # da VRAM. `idle_max_s` é o teto absoluto de segurança (o `fence` da troca de setup
+      # continua derrubando na hora). Rollback: `idle_policy: idle` (comportamento da t2441).
+      idle_policy: window
+      # t2474: teto absoluto do sidecar quente (1800 s = 30 min).
+      idle_max_s: 1800
+      # t2474: custo de subida e de inferência da perna (orçamento do pedido).
+      ready_s: 4
+      inference_s: 35
       # t2471/D-01 (F-184, fecha F-146): orçamento de espera POR MOTIVO. `window` (janela
       # `gpu-run`/fila, duração arbitrária) espera 3 s; `busy` (um turno do 27B, segundos)
       # continua valendo os 10 s da t2441. Com o hedge o prazo deixou de ser "prazo + CPU":
       # o CPU fica pronto em 5,5-6,5 s e é entregue no instante do prazo.
       wait_s: 3
       wait_busy_s: 10
-      # t2471/D-02: o sidecar quente não é derrubado por ociosidade — é a janela que precisa
-      # da VRAM. `idle_max_s` é o teto absoluto de segurança (o `fence` da troca de setup
-      # continua derrubando na hora). Rollback: `idle_policy: idle` (comportamento da t2441).
-      idle_policy: window
+      # t2447: o CPU corre em paralelo com a espera e é entregue no instante do prazo.
+      hedge: true
+      # t2480/F-219: alerta de folga da placa do COMPANHEIRO com o sidecar quente. 4096 MiB é
+      # o mesmo `WHISPER_MIN_FREE_MIB` da unit do rtx3090-host: abaixo dele o próximo `start` do
+      # sidecar falharia (e o 27B pode estar a caminho do OOM). Só observa
+      # (`pool_stt_leg_warm_vram_low` no `/metrics` + warning no journal), não derruba nada.
+      # Rollback: `warm_min_free_mib: 0` (ou tirar a folha) + restart.
+      warm_min_free_mib: 4096
+    # 2a perna: MI50 do mi50-host, SÓ quando a 3090 recusa/está fora. A placa é emprestada do
+    # 35B do rx-host: TTL curto e portão de VRAM/junção próprios (t2474).
+    backup:
+    - name: whisper-turbo-mi50
+      enabled: true
+      url: http://10.0.0.65:8097
+      host: root@mi50-host
+      unit: u-mi50
+      service: whisper-turbo-mi50  # unit própria no mi50-host (sem [Install]: só o pool sobe)
+      companion: amd-block-35b     # o 35B que divide a placa: recusa com ele em voo
+      setups: []                   # companheiro em outro CT/unit: sem gate de setup
+      idle_s: 20                   # t2474: TTL curto, a MI50 é emprestada do 35B
+      idle_policy: idle
+      ready_s: 12                  # carga do f16 na MI50 ~2-3 s (t2467/t2474)
+      inference_s: 90              # RTF 0,032 (t2467); headroom para áudio longo
+      wait_s: 0                    # não espera pela MI50: se ela recusa, o CPU é o piso
+      hedge: false                 # o hedge já correu na 1ª perna (3090)
+      probe_url: http://10.0.0.167:8010/snapshot  # ponte read-only do rx-host (bloco `mi50`)
+      min_free_mib: 2600           # t2474: piso de SUBIDA (livre ANTES de carregar; o exec repete)
+      min_free_inflight_mib: 600   # t2474: piso EM VOO = reserva que tem de sobrar para o 35B
+      max_junction_c: 92           # t2474: veto térmico (o vigia alerta em 95 °C, para em 100 °C)
   # t2423/F-095: defaults de CORPO por modelo da fachada, injetados no `chat()` com
   # `setdefault` (o cliente vence). `inkling-2-mini-doc` = o MESMO engine do
   # `inkling-2-mini` (sem segunda engine, preset do `inkling-2-mini` intacto) com
@@ -218,8 +275,14 @@ settings:
       #   * `idle_s: 900`: montar o S-INK e' caro (migracao do 27B + 21,4 GB de VRAM) e
       #     mante-lo ocioso e' barato; 15 min sem uso do Inkling antes de devolver a 3090 ao
       #     S-MIX (o 35B do S-MIX volta do cofre v4 no restore da troca).
+      # t2487: o perfil aponta para o `S-INK-35` (Inkling na 3090 + 35B intacto no par AMD) e
+      # cobra o CUSTO DA TROCA de quem pede a volta. O incidente de 29/11 foi exatamente
+      # isto: um pedido de 35B na fila (o `hold` o segura por `wait_s`) virava "demanda
+      # atual" e derrubava o Inkling 60 s depois de montado (`on-demand-back` em
+      # `min_dwell_s`), o 35B era servido, o cliente do Inkling repetia e pagava a volta —
+      # 4 trocas em 9 min. `idle_s: 900` nunca chegava a valer.
       - product: inkling
-        setup: S-INK
+        setup: S-INK-35
         back_setup: S-MIX
         hold: false
         retry_after_s: 300
@@ -229,6 +292,22 @@ settings:
         defer_max_s: 120     # nao corta prefill de 35B em voo por mais que isto
         min_dwell_s: 60
         idle_s: 900
+        # t2487: a volta por demanda do produto do `back_setup` (27B no S-INK-35) so' quando
+        # ela esta' na fila ha' 120 s (persistencia) E o Inkling esta' 120 s sem uso (nao
+        # derruba sessao viva do dono por um turno isolado de outro produto).
+        back_demand_persist_s: 120
+        back_min_idle_s: 120
+        # t2487: piso entre duas trocas (nas duas direcoes) = 300 s, o mesmo `Retry-After`
+        # que o cliente sob demanda ja' recebe: nesse tempo o Inkling fica no ar de verdade
+        # em vez de morrer no primeiro minuto.
+        min_switch_interval_s: 300
+        # t2487: >2 trocas em 15 min = flapping (a definicao do alerta
+        # `pool_setup_switches_15m`). Ao disparar, a ENTRADA no S-INK-35 fica bloqueada
+        # 600 s: a producao (S-MIX) manda e o cliente do Inkling leva 503 + Retry-After
+        # com o tempo que falta do cooldown.
+        flap_window_s: 900
+        flap_max_switches: 2
+        flap_cooldown_s: 600
     modes:
       # M-sep: fora do escopo do scheduler (mantido apenas para declarar exclusao mutua de u-rx com :8002).
       M-sep:
@@ -282,6 +361,22 @@ settings:
         placements:
         - {product: inkling, backend: rtx3090-inkling, units: [u-3090], model: inkling-2-mini, ctx: 131072}
         - {product: "27b", backend: rx-27b, units: [u-rx], model: qwen3.8-27b-rx7900xt, ctx: 131072}
+      S-INK-35:
+        # t2487: o setup do Inkling que NAO paga a conta no 35B. Mesmo lugar do Inkling (3090
+        # so' dele: 20,89 GiB de 24 medidos na entrada do S-INK em 29/11 22:57:42Z) e o par
+        # AMD INTACTO com o 35B do S-MIX (backend, units, modelo e ctx IDENTICOS ao S-MIX —
+        # e' isso que faz o `switch_setup` o manter: `kept_backends` nao drena, nao para e nao
+        # restaura cofre). O 27B nao entra: a `u-rx-27b` (RX solo, :8002) tem `Conflicts=`
+        # com a `u-hip-35b`, e o 27B da 3090 nao coexiste com o Inkling (21,4 GB dos 24).
+        # Custo declarado: enquanto o Inkling esta' montado o 27B responde 503 +
+        # Retry-After (o pedido dele espera na fila e a volta por `on-demand-back` acontece
+        # com a histerese do perfil). E' a regra do dono: indisponibilidade pontual de um
+        # modelo numa tarefa e' aceitavel; troca cara repetida nao.
+        description: "Inkling-2-Mini + DSpark na 3090 (sob demanda) + 35B M-HIP intacto na RX+MI50; 27B indisponivel"
+        block: true
+        placements:
+        - {product: inkling, backend: rtx3090-inkling, units: [u-3090], model: inkling-2-mini, ctx: 131072}
+        - {product: "35b", backend: amd-block-35b, units: [u-rx, u-mi50], model: qwen3.6-35b-mhip, ctx: 262144}
       S-35N:
         # t2160: 35B IQ3_S 3.06 sem offload na 3090 (gate t2158 confirmado na t2159) e o
         # 27B Swift na RX solo (:8002). Uma placa, um produto: o 27B da 3090 migra quente
@@ -438,13 +533,13 @@ settings:
       # (A forma antiga `health_bridge_url`+`health_bridge_engines` continua valendo para
       # uma unica ponte, mas as duas formas juntas sao recusadas na validacao.)
       health_bridges:
-      - url: http://rx-host:8010/health
+      - url: http://10.0.0.167:8010/health
         engines: {rx-27b: u-rx-27b, amd-block-27b: u-hip-35b, amd-block-35b: u-hip-35b,
                   rx-flashnext: u-rx-flashnext}
         timeout_s: 2.0
         max_age_s: 10.0
         expected_uuid: GPU-2d4056c3af2f7817
-      - url: http://rtx3090-host:8011/health
+      - url: http://10.0.0.66:8011/health
         # t2317: a ponte do rtx3090-host passou a publicar tambem a `nvidia-ik-inkling`
         # (`DEFAULT_ENGINES`/`--engine` do pacote health-bridge); sem isso o board
         # `rtx3090-inkling` nasceria ABSENT com `require_engine_on_gpu: true`.
@@ -527,7 +622,7 @@ settings:
         holds: file
         holds_dir: /var/lib/pool-proxy/testjobs/holds
         allow_gpu_jobs: false          # observacao apenas; nada e' submetido
-        executor_url: http://rx-host:8110
+        executor_url: http://10.0.0.167:8110
         executor_job_root: /var/lib/gpu-executor/jobs
         executor_timeout_s: 10
         executor_probe_s: 3
@@ -536,7 +631,7 @@ settings:
         holds: file
         holds_dir: /var/lib/pool-proxy/testjobs/holds
         allow_gpu_jobs: false
-        executor_url: http://rtx3090-host:8110
+        executor_url: http://10.0.0.66:8110
         executor_job_root: /var/lib/gpu-executor/jobs
         executor_timeout_s: 10
         executor_probe_s: 3
@@ -545,7 +640,7 @@ settings:
         holds: file
         holds_dir: /var/lib/pool-proxy/testjobs/holds
         allow_gpu_jobs: false
-        executor_url: http://mi50-host:8110
+        executor_url: http://10.0.0.65:8110
         executor_job_root: /var/lib/gpu-executor/jobs
         executor_timeout_s: 10
         executor_probe_s: 3
@@ -576,7 +671,7 @@ settings:
         holds: file
         holds_dir: /var/lib/pool-proxy/testjobs/holds
         allow_gpu_jobs: false          # observacao apenas; nada e' submetido
-        executor_url: http://rx-host:8110
+        executor_url: http://10.0.0.167:8110
         executor_job_root: /var/lib/gpu-executor/jobs
         executor_timeout_s: 10
         executor_probe_s: 3
@@ -585,7 +680,7 @@ settings:
         holds: file
         holds_dir: /var/lib/pool-proxy/testjobs/holds
         allow_gpu_jobs: false
-        executor_url: http://rtx3090-host:8110
+        executor_url: http://10.0.0.66:8110
         executor_job_root: /var/lib/gpu-executor/jobs
         executor_timeout_s: 10
         executor_probe_s: 3
@@ -594,7 +689,7 @@ settings:
         holds: file
         holds_dir: /var/lib/pool-proxy/testjobs/holds
         allow_gpu_jobs: false
-        executor_url: http://mi50-host:8110
+        executor_url: http://10.0.0.65:8110
         executor_job_root: /var/lib/gpu-executor/jobs
         executor_timeout_s: 10
         executor_probe_s: 3
@@ -616,7 +711,7 @@ backends:
   # sessoes pelo pool (t2213 §4.4). Com np 2 e `U_FN_CTX=98304` o ctx/KV POR SLOT nao muda
   # (49 152) e o KV total cai de 4 735 para ~2 397 MiB; `--cache-ram` 4096 e margem de arena
   # 22 528 MiB fecham o orcamento de RAM (ver containers/amd/rx-flashnext/flashnext.env).
-  url: http://rx-host:8003
+  url: http://10.0.0.167:8003
   key_env: POOL_KEY_RX
   vision: false
   ctx_max: 49152
@@ -642,7 +737,7 @@ backends:
   slot_pick: proxy
   permit_wait: deadline
 - name: rtx3090-27b
-  url: http://rtx3090-host:8001
+  url: http://10.0.0.66:8001
   key_env: POOL_KEY_RTX3090
   vision: true
   ctx_max: 131072
@@ -664,7 +759,7 @@ backends:
   # t2160/S-35N: o MESMO processo :8001 do rtx3090-host, com a unit `nvidia-ik-35b`
   # (Qwen3.6-35B-A3B IQ3_S 3.06, sem offload — gate t2158 confirmado na t2159). As duas
   # units se excluem (`Conflicts=`), entao o atuador nunca as tem de pe ao mesmo tempo.
-  url: http://rtx3090-host:8001
+  url: http://10.0.0.66:8001
   key_env: POOL_KEY_RTX3090
   vision: true
   ctx_max: 262144  # t2269: ctx por slot, total efetivo 524288 / np 2
@@ -688,7 +783,7 @@ backends:
   # Numeros do preset MEDIDO na t2310 §3/§6 (nao estimativa): pp32k 1 140 t/s; decode 99,7
   # t/s em codigo (1,77x sem draft), 92,1 em prosa EN, 73,8 em PT; aceitacao do DSpark
   # 91,2 / 81,1 / 60,0 %; VRAM 21 393 MiB (folga 3,1 GiB).
-  url: http://rtx3090-host:8001
+  url: http://10.0.0.66:8001
   key_env: POOL_KEY_RTX3090
   # Sem visao: o mmproj BF16 existe em /models, mas visao NAO foi medida no preset (t2310)
   # — anunciar `supports_vision` sem medicao seria prometer o que nao foi provado.
@@ -717,7 +812,7 @@ backends:
   handoff_gguf_path: /models/inkling-2-mini-gsq-rco/Inkling-2-Mini-GSQ-RCO-IQ4_XS.published.gguf
   handoff_preset: {cache-type-k: q8_0, cache-type-v: q8_0, kv-unified: 'false'}
 - name: rx-27b
-  url: http://rx-host:8002
+  url: http://10.0.0.167:8002
   key_env: POOL_KEY_RX
   vision: true
   ctx_max: 131072
@@ -738,7 +833,7 @@ backends:
   handoff_preset: {cache-type-k: q8_0, cache-type-v: q4_0, kv-unified: 'true'}
   slotops_ledger_dir: /var/lib/pool-proxy/slot-operations
 - name: amd-block-27b
-  url: http://rx-host:8005
+  url: http://10.0.0.167:8005
   key_env: POOL_KEY_AMD_BLOCK
   vision: true
   ctx_max: 131072
@@ -762,7 +857,7 @@ backends:
   # `amd-block-35b`). O `engine_id` abaixo tem de ser o MESMO
   # `--slot-operation-engine-id` da engine, e o `handoff_preset` abaixo (q8_0/q8_0,
   # `kv-unified: false`) e o contrato que o pool cobra dos dois lados.
-  url: http://rx-host:8005
+  url: http://10.0.0.167:8005
   key_env: POOL_KEY_AMD_BLOCK
   vision: true
   # t2240: `ctx_max` e o ctx POR SLOT (o mesmo numero do placement acima): com

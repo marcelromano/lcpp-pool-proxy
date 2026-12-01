@@ -27,7 +27,7 @@ from pool_proxy.health_bridges import (
     build_health_collector,
     make_collectors,
 )
-from pool_proxy.metrics import Metrics
+from pool_proxy.obs.metrics import Metrics
 from pool_proxy.scheduler import (
     BoardState,
     BoardStatus,
@@ -44,11 +44,11 @@ R1_CANDIDATE = DEPLOY_DIR / "config-r1-candidate.yaml"
 UUID_RX = "GPU-2d4056c3af2f7817"
 UUID_3090 = "GPU-63063a5a-39b7-6276-8837-53730aefc19d"
 BRIDGES = {
-    "rx": {"url": "http://rx-host:8010/health",
+    "rx": {"url": "http://10.0.0.167:8010/health",
            "engines": {"rx-27b": "u-rx-27b", "amd-block-27b": "u-hip-35b",
                        "amd-block-35b": "u-hip-35b"},
            "expected_uuid": UUID_RX},
-    "3090": {"url": "http://rtx3090-host:8011/health",
+    "3090": {"url": "http://10.0.0.66:8011/health",
              "engines": {"rtx3090-27b": "nvidia-ik"},
              "expected_uuid": UUID_3090},
 }
@@ -205,7 +205,7 @@ def test_config_accepts_multi_bridge_list():
     cfg = cfgmod.load(str(R1_CANDIDATE))
     sc = cfg.settings.units.scheduler
     assert [b.url for b in sc.health_bridges] == [
-        "http://rx-host:8010/health", "http://rtx3090-host:8011/health"]
+        "http://10.0.0.167:8010/health", "http://10.0.0.66:8011/health"]
     assert sc.health_bridges[0].engines["rx-27b"] == "u-rx-27b"
     # t2160: a ponte do rtx3090-host tambem publica a engine de 35B do S-35N.
     assert sc.health_bridges[1].engines == {"rtx3090-27b": "nvidia-ik",
@@ -221,7 +221,7 @@ def test_config_accepts_multi_bridge_list():
 
 def test_config_keeps_legacy_single_bridge():
     cfg = cfgmod.from_dict(_base_cfg(
-        health_bridge_url="http://rx-host:8010/health",
+        health_bridge_url="http://10.0.0.167:8010/health",
         health_bridge_engines={"rx-27b": "u-rx-27b"},
         health_bridge_expected_uuid=UUID_RX,
     ))
@@ -229,7 +229,7 @@ def test_config_keeps_legacy_single_bridge():
     assert sc.health_bridges == []
     bridges = bridges_from_scheduler_cfg(sc)
     assert len(bridges) == 1
-    assert bridges[0].url == "http://rx-host:8010/health"
+    assert bridges[0].url == "http://10.0.0.167:8010/health"
     assert bridges[0].engines == {"rx-27b": "u-rx-27b"}
     assert bridges[0].expected_uuid == UUID_RX
 
@@ -437,7 +437,7 @@ def test_app_builds_multi_collector_from_r1_config():
     app = App(cfg)
     col = app.scheduler.health_collector
     assert isinstance(col, MultiBridgeHealthCollector)
-    assert col.urls == ["http://rx-host:8010/health", "http://rtx3090-host:8011/health"]
+    assert col.urls == ["http://10.0.0.167:8010/health", "http://10.0.0.66:8011/health"]
     assert col.collector_for("rtx3090-27b").expected_uuid == (
         UUID_3090.removeprefix("GPU-").lower())
     assert col.collector_for("rx-27b").expected_uuid == UUID_RX.removeprefix("GPU-").lower()

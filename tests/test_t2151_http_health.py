@@ -20,7 +20,7 @@ import pytest
 
 from pool_proxy import config as cfgmod
 from pool_proxy.app import App
-from pool_proxy.metrics import Metrics
+from pool_proxy.obs.metrics import Metrics
 from pool_proxy.scheduler import (
     BoardHealthSample,
     BoardState,
@@ -117,7 +117,7 @@ def board_for(name: str = "rx-27b", *, thermal_required: bool = True) -> BoardSt
 
 def collector(payload: dict | None, **kwargs) -> HttpHealthCollector:
     return HttpHealthCollector(
-        "http://rx-host:8010/health",
+        "http://10.0.0.167:8010/health",
         engines=kwargs.pop("engines", BRIDGE_ENGINES),
         fetcher=lambda url, timeout: payload,
         **kwargs,
@@ -342,7 +342,7 @@ async def test_scheduler_board_available_via_bridge():
         [{"name": "rx-27b", "url": "http://127.0.0.1:1", "np": 2, "ctx_max": 131072},
          {"name": "amd-block-35b", "url": "http://127.0.0.1:2", "np": 2, "ctx_max": 262144}],
         {"enabled": True, "rx_thermal_units": ["u-rx"],
-         "health_bridge_url": "http://rx-host:8010/health",
+         "health_bridge_url": "http://10.0.0.167:8010/health",
          "health_bridge_engines": {"rx-27b": "u-rx-27b"},
          "health_bridge_expected_uuid": UUID},
     )
@@ -428,7 +428,7 @@ def test_r1_candidate_config_points_to_bridge():
     cfg = cfgmod.load(str(R1_CANDIDATE))
     sc = cfg.settings.units.scheduler
     bridges = {b.url: b for b in sc.health_bridges}
-    rx = bridges["http://rx-host:8010/health"]
+    rx = bridges["http://10.0.0.167:8010/health"]
     assert rx.engines == {
         "rx-27b": "u-rx-27b",
         "amd-block-27b": "u-hip-35b",
@@ -440,7 +440,7 @@ def test_r1_candidate_config_points_to_bridge():
     assert rx.expected_uuid == UUID
     assert rx.timeout_s == pytest.approx(2.0)
     assert rx.max_age_s == pytest.approx(10.0)
-    rtx3090 = bridges["http://rtx3090-host:8011/health"]
+    rtx3090 = bridges["http://10.0.0.66:8011/health"]
     # t2160: engine de 35B (S-35N) entra na mesma ponte do rtx3090-host (:8001).
     assert rtx3090.engines == {"rtx3090-27b": "nvidia-ik",
                             "rtx3090-35b": "nvidia-ik-35b"}
@@ -457,11 +457,11 @@ def test_app_builds_http_collector_from_config():
     col = app.scheduler.health_collector
     assert isinstance(col, MultiBridgeHealthCollector)
     rx = col.collector_for("rx-27b")
-    assert rx.url == "http://rx-host:8010/health"
+    assert rx.url == "http://10.0.0.167:8010/health"
     assert rx.expected_uuid == "2d4056c3af2f7817"
     assert rx.engines["amd-block-35b"] == "u-hip-35b"
     gpu = col.collector_for("rtx3090-27b")
-    assert gpu.url == "http://rtx3090-host:8011/health"
+    assert gpu.url == "http://10.0.0.66:8011/health"
     assert gpu.expected_uuid == "63063a5a-39b7-6276-8837-53730aefc19d"
     assert isinstance(col.fallback, CompositeHealthCollector)
 

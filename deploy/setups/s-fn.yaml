@@ -269,13 +269,13 @@ settings:
       # (A forma antiga `health_bridge_url`+`health_bridge_engines` continua valendo para
       # uma unica ponte, mas as duas formas juntas sao recusadas na validacao.)
       health_bridges:
-      - url: http://rx-host:8010/health
+      - url: http://10.0.0.167:8010/health
         engines: {rx-27b: u-rx-27b, amd-block-27b: u-hip-35b, amd-block-35b: u-hip-35b,
                   rx-flashnext: u-rx-flashnext}
         timeout_s: 2.0
         max_age_s: 10.0
         expected_uuid: GPU-2d4056c3af2f7817
-      - url: http://rtx3090-host:8011/health
+      - url: http://10.0.0.66:8011/health
         engines: {rtx3090-27b: nvidia-ik, rtx3090-35b: nvidia-ik-35b}
         timeout_s: 2.0
         max_age_s: 10.0
@@ -309,7 +309,7 @@ backends:
   # e `np` = concorrencia; `prefill_tps`/`decode_tps` medidos na t2195 §1/§4 (cache de prompt
   # 6144 MiB: hit 66,5 %, TTFT do 2o turno p50 14,4 s). Sem par de contrato v4 no parque
   # (GGUF/arquitetura proprios), entao nao declara handoff.
-  url: http://rx-host:8003
+  url: http://10.0.0.167:8003
   key_env: POOL_KEY_RX
   vision: false
   ctx_max: 49152
@@ -337,7 +337,7 @@ backends:
   slot_pick: proxy
   permit_wait: deadline
 - name: rtx3090-27b
-  url: http://rtx3090-host:8001
+  url: http://10.0.0.66:8001
   key_env: POOL_KEY_RTX3090
   vision: true
   ctx_max: 131072
@@ -359,7 +359,7 @@ backends:
   # t2160/S-35N: o MESMO processo :8001 do rtx3090-host, com a unit `nvidia-ik-35b`
   # (Qwen3.6-35B-A3B IQ3_S 3.06, sem offload — gate t2158 confirmado na t2159). As duas
   # units se excluem (`Conflicts=`), entao o atuador nunca as tem de pe ao mesmo tempo.
-  url: http://rtx3090-host:8001
+  url: http://10.0.0.66:8001
   key_env: POOL_KEY_RTX3090
   vision: true
   ctx_max: 262144  # t2269: ctx por slot, total efetivo 524288 / np 2
@@ -376,7 +376,7 @@ backends:
   handoff_preset: {cache-type-k: q8_0, cache-type-v: q8_0, kv-unified: 'false'}
   slotops_ledger_dir: /var/lib/pool-proxy/slot-operations
 - name: rx-27b
-  url: http://rx-host:8002
+  url: http://10.0.0.167:8002
   key_env: POOL_KEY_RX
   vision: true
   ctx_max: 131072
@@ -397,7 +397,7 @@ backends:
   handoff_preset: {cache-type-k: q8_0, cache-type-v: q4_0, kv-unified: 'true'}
   slotops_ledger_dir: /var/lib/pool-proxy/slot-operations
 - name: amd-block-27b
-  url: http://rx-host:8005
+  url: http://10.0.0.167:8005
   key_env: POOL_KEY_AMD_BLOCK
   vision: true
   ctx_max: 131072
@@ -421,7 +421,7 @@ backends:
   # `amd-block-35b`). O `engine_id` abaixo tem de ser o MESMO
   # `--slot-operation-engine-id` da engine, e o `handoff_preset` abaixo (q8_0/q8_0,
   # `kv-unified: false`) e o contrato que o pool cobra dos dois lados.
-  url: http://rx-host:8005
+  url: http://10.0.0.167:8005
   key_env: POOL_KEY_AMD_BLOCK
   vision: true
   ctx_max: 262144  # por slot: 786432 / 3, KV nao unificado

@@ -13,7 +13,7 @@ from typing import Any, Callable, Iterable
 
 
 import aiohttp
-from .paths import state_path
+from .obs.paths import state_path
 from .slotops import SlotOperations
 
 RUNNING = ("loaded", "loading", "sleeping")

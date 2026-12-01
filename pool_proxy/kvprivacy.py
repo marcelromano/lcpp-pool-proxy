@@ -11,7 +11,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from .paths import state_path
+from .obs.paths import state_path
 
 
 class KVPrivacy:

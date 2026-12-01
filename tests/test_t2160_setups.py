@@ -14,7 +14,7 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
 from pool_proxy import config as cfgmod
-from pool_proxy.metrics import Metrics
+from pool_proxy.obs.metrics import Metrics
 from pool_proxy.scheduler import BoardHealthSample, GlobalScheduler, ThermalState
 from pool_proxy.units import EngineActuator, EndpointFacts, HostSample
 
@@ -31,22 +31,9 @@ GGUF_35B_IQ4 = "/models/qwen3.6-35b-a3b-iq4xs/Qwen3.6-35B-A3B-IQ4_XS-4.19bpw.ggu
 GGUF_35B_IQ3 = "/models/qwen3.6-35b-a3b-iq3s/Qwen3.6-35B-A3B-IQ3_S-3.06bpw.gguf"
 
 
-class FakeClock:
-    def __init__(self, start: float = 100.0) -> None:
-        self.t = float(start)
-
-    def now(self) -> float:
-        return self.t
-
-    async def sleep(self, s: float) -> None:
-        self.t += max(0.0, float(s))
-        await asyncio.sleep(0)
-
-
-class FakeProbe:
-    def sample(self):
-        return HostSample(mem_available_mib=16384.0, load1=0.5, ncpu=8)
-
+#: t2494/S3: `FakeClock`/`FakeProbe` vem da bancada (um dono por duplo); este modulo
+#: continua reexportando os dois nomes porque seis arquivos de teste os importam daqui.
+from bench.fakes import FakeClock, FakeProbe  # noqa: E402
 
 class Park:
     """Duplo de ParkOps + StateTransport; `controls_engines` = o atuador esta ligado."""
@@ -455,12 +442,10 @@ async def test_pool_setup_endpoint_auth_e_agendamento(monkeypatch):
         r = await client.post("/pool/setup", headers=headers, json={"setup": "S-MIX"})
         assert r.status == 202
         assert (await r.json())["to"] == "S-MIX"
-        # a troca corre em background: espera o scheduler terminar
-        for _ in range(200):
-            if sched.switching is None and sched.setup == "S-MIX":
-                break
-            await asyncio.sleep(0.01)
-        assert sched.setup == "S-MIX"
+        # a troca corre em background: espera as tasks do scheduler (relogio virtual, sem
+        # poll de parede); t2497/sug. 4 da onda 1.
+        await asyncio.gather(*list(sched._switch_tasks))
+        assert sched.switching is None and sched.setup == "S-MIX"
         assert sched.last_switch["ok"] is True
         assert sched.last_switch["reason"] == "manual"
     finally:

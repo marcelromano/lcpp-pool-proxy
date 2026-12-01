@@ -1,0 +1,1840 @@
+{
+  "ActuatorCfg": {
+    "action_timeout_s": {
+      "default": "90.0",
+      "type": "float"
+    },
+    "command": {
+      "default": "['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', '{host}', 'unit', '{action}', '{unit}']",
+      "type": "list[str]"
+    },
+    "enabled": {
+      "default": "False",
+      "type": "bool"
+    },
+    "engines": {
+      "default": "{}",
+      "type": "dict[str, ActuatorEngineCfg]"
+    },
+    "start_timeout_s": {
+      "default": "300.0",
+      "type": "float"
+    },
+    "stop_timeout_s": {
+      "default": "150.0",
+      "type": "float"
+    }
+  },
+  "ActuatorEngineCfg": {
+    "host": {
+      "default": "''",
+      "type": "str"
+    },
+    "unit": {
+      "default": "''",
+      "type": "str"
+    }
+  },
+  "AdmissionCfg": {
+    "cpu_load_max": {
+      "default": "0.85",
+      "type": "float"
+    },
+    "enabled": {
+      "default": "False",
+      "type": "bool"
+    },
+    "fail_open": {
+      "default": "False",
+      "type": "bool"
+    },
+    "mem_floor_mib": {
+      "default": "4096.0",
+      "type": "float"
+    },
+    "offload_backends": {
+      "default": "[]",
+      "type": "list[str]"
+    },
+    "sample_ttl_s": {
+      "default": "1.0",
+      "type": "float"
+    }
+  },
+  "BackendCfg": {
+    "ctx_max": {
+      "default": "0",
+      "type": "int"
+    },
+    "decode_tps": {
+      "default": "30.0",
+      "type": "float"
+    },
+    "default_mode": {
+      "default": "''",
+      "type": "str"
+    },
+    "default_model": {
+      "default": "''",
+      "type": "str"
+    },
+    "engine_id": {
+      "default": "''",
+      "type": "str"
+    },
+    "engine_owner": {
+      "default": "''",
+      "type": "str"
+    },
+    "handoff_gguf_path": {
+      "default": "''",
+      "type": "str"
+    },
+    "handoff_model": {
+      "default": "''",
+      "type": "str"
+    },
+    "handoff_model_path": {
+      "default": "''",
+      "type": "str"
+    },
+    "handoff_preset": {
+      "default": "{}",
+      "type": "dict[str, str]"
+    },
+    "handoff_state_format": {
+      "default": "''",
+      "type": "str"
+    },
+    "key_env": {
+      "default": "''",
+      "type": "str"
+    },
+    "kv_unified_ctx": {
+      "default": "0",
+      "type": "int"
+    },
+    "mode_policy": {
+      "default": "ModePolicy(demand_window_s=300.0, switch_min_dwell_s=60.0, switch_min_requests=1, min_mode_s=600.0, switch_margin_requests=0, busy_threshold_requests=2, drain_timeout_s=120.0, switch_timeout_s=120.0, load_timeout_s=300.0, unload_timeout_s=180.0, op_timeout_s=60.0, poll_s=0.5, eval_interval_s=5.0, fail_backoff_s=30.0, recover_interval_s=30.0, save_slots=True, save_min_tokens=256, swap_estimate_s=30.0, alive_check_s=15.0, low_switch=False, low_switch_dwell_s=60.0, low_switch_min_requests=1)",
+      "type": "ModePolicy"
+    },
+    "model_aliases": {
+      "default": "{}",
+      "type": "dict[str, str]"
+    },
+    "model_engine_ids": {
+      "default": "{}",
+      "type": "dict[str, str]"
+    },
+    "model_engine_owners": {
+      "default": "{}",
+      "type": "dict[str, str]"
+    },
+    "model_gguf_paths": {
+      "default": "{}",
+      "type": "dict[str, str]"
+    },
+    "model_state_formats": {
+      "default": "{}",
+      "type": "dict[str, str]"
+    },
+    "models": {
+      "default": "[]",
+      "type": "list[str]"
+    },
+    "modes": {
+      "default": "{}",
+      "type": "dict[str, list[str]]"
+    },
+    "name": {
+      "default": "<required>",
+      "type": "str"
+    },
+    "no_slot_save": {
+      "default": "[]",
+      "type": "list[str]"
+    },
+    "nontext_idle_s": {
+      "default": "0.0",
+      "type": "float"
+    },
+    "nontext_modes": {
+      "default": "[]",
+      "type": "list[str]"
+    },
+    "np": {
+      "default": "1",
+      "type": "int"
+    },
+    "overflow": {
+      "default": "False",
+      "type": "bool"
+    },
+    "permit_wait": {
+      "default": "'legacy'",
+      "type": "str"
+    },
+    "prefill_tps": {
+      "default": "500.0",
+      "type": "float"
+    },
+    "router": {
+      "default": "False",
+      "type": "bool"
+    },
+    "slot_pick": {
+      "default": "'proxy'",
+      "type": "str"
+    },
+    "slotops_ledger_dir": {
+      "default": "'<state>/slot-operations'",
+      "type": "str"
+    },
+    "url": {
+      "default": "<required>",
+      "type": "str"
+    },
+    "vision": {
+      "default": "False",
+      "type": "bool"
+    },
+    "weight": {
+      "default": "1.0",
+      "type": "float"
+    }
+  },
+  "Config": {
+    "backends": {
+      "default": "<required>",
+      "type": "list[BackendCfg]"
+    },
+    "host": {
+      "default": "'0.0.0.0'",
+      "type": "str"
+    },
+    "models": {
+      "default": "['pool']",
+      "type": "list[str]"
+    },
+    "port": {
+      "default": "8100",
+      "type": "int"
+    },
+    "settings": {
+      "default": "Settings(stt=SttCfg(cpu_url='', cpu_timeout_s=260, ffmpeg_path='', upload_timeout_s=30, max_file_bytes=26214400, max_requests=4, on_demand=SttOnDemandCfg(enabled=False, url='', unit='u-3090', companion='rtx3090-27b', host='', service='whisper-turbo', setups=['S-MIX'], idle_s=120, ready_s=4, inference_s=35, wait_s=3.0, wait_window_s=None, wait_busy_s=None, hedge=True, hedge_gpu_eta_s=0.0, idle_policy='idle', idle_max_s=1800.0, name='', probe_url='', min_free_mib=0, min_free_inflight_mib=0, max_junction_c=0.0, warm_min_free_mib=0, adopt_warm=False), backup=[], one_engine=True), kv_tiers_enabled=False, kv_tiers_hot='/kvslots/handoff/tiers', kv_tiers_cold='/kvslots-cold', kv_tiers_hot_bytes=8589934592, kv_tiers_cold_bytes=274877906944, kv_tiers_margin_bytes=268435456, kv_tiers_low_water_bytes=6442450944, kv_tiers_save_bytes=4294967296, kv_tiers_require_mounts=True, kv_tiers_migrate_policy=False, kv_tiers_retry_s=120.0, kv_tiers_handshake_timeout_s=15.0, kv_tiers_inflight_accounting=False, kv_tiers_prefix_protect=False, kv_tiers_prefix_spare_age_s=3600, kv_tiers_phase_log=True, kv_tiers_phase_samples=400, kv_tiers_stat_verify=False, kv_tiers_demote_outside_lock=False, kv_tiers_audit_queue=64, kv_tiers_audit_retry_s=30.0, kv_tiers_audit_sweep_s=3600.0, kv_tiers_prefetch=False, kv_tiers_prefetch_mode='pagecache', kv_tiers_prefetch_wait_s=0.0, kv_tiers_prefetch_chunk_bytes=4194304, kv_tiers_prefetch_max_bytes=4294967296, kv_tiers_prefetch_queue=8, kv_tiers_prefetch_tmpfs='', kv_tiers_handoff=False, hot_ttl_s=7200, cold_ttl_s=172800, nontext_enabled=False, affinity_max_wait_s=30.0, spill_after_s=60.0, queue_timeout_s=120.0, long_prompt_tokens=3000, chars_per_token=3.5, image_tokens=1000, default_max_tokens=512, default_service_s=10.0, ema_alpha=0.2, health_interval_s=10.0, health_timeout_s=5.0, start_timeout_s=120.0, health_failures=2, health_absent_hold_s=45.0, connect_timeout_s=5.0, max_attempts=3, affinity_capacity=50000, probe_enabled=True, probe_slots_timeout_s=0.8, probe_slots_ttl_s=1.5, probe_tokenize_timeout_s=3.0, probe_cache_size=256, probe_recheck_s=300.0, low_priority_header='x-pool-priority', low_idle_s=15.0, low_max_inflight=1, low_sticky_tokens=8192, low_sticky_wait_s=30.0, low_session=False, low_session_min_tokens=8192, low_session_max_bytes=6442450944, low_session_ttl_s=7200, state_layout_legacy_refuse=True, low_session_save_every_tokens=0, low_handoff=False, low_handoff_min_tokens=8192, low_handoff_est_factor=1.0, low_handoff_wait_s=0.0, low_session_min_free_bytes=2147483648, min_free_bytes=0, low_session_save_from=[], low_wait_s=1800.0, low_poll_s=2.0, dirty_wait_s=120.0, dirty_poll_s=0.5, fence_epoch_exit=True, schema_normalize=True, schema_minmax_cap=1000, model_body_defaults={}, client_key_env='', nontext_routes={}, nontext_wait_s=600.0, nontext_max_queue=32, contention_handoff=False, contention_disable_file='<state>/contention.disabled', contention_slot_sticky=True, handoff_enabled=False, handoff_source='', handoff_target='', handoff_models=[], handoff_min_tokens=8192, handoff_timeout_s=180.0, handoff_prefill_margin=1.6, handoff_stage_overhead_s=60.0, handoff_quiesce_s=5.0, handoff_transport='shared', handoff_source_dir='', handoff_target_dir='', handoff_switch_overlap=True, handoff_35b=Handoff35(enabled=False, models=['qwen3.6-35b', 'batch/35b'], router_model='mi50-35b', min_tokens=64000, max_cached_tokens=8192, source='rtx3090-27b', target='mi50-router', ctl_url='http://10.0.0.66:8017', ctl_key_env='POOL_KEY_PREFILL35', ctl_timeout_s=120.0, open_timeout_s=300.0, close_timeout_s=300.0, lease_timeout_s=150.0, reconcile_timeout_s=20.0, tokens_timeout_s=120.0, stage_timeout_s=180.0, open_ttl_s=900.0, hold_wait_s=90.0, health_interval_s=30.0, engine_id='prefill35-3090', engine_owner='proxy', source_np=2, target_np=2, source_ctx_slot=131072, expected_preset={'cache-type-k': 'q8_0', 'cache-type-v': 'q8_0'}, prefills_tps=1800.0, prefill_margin=1.6, stage_overhead_s=90.0, ledger_dir='<state>/slot-operations'), testjobs=TestJobsCfg(enabled=False, disable_file='<state>/testjobs.disable', header='x-pool-test-token', token_env='', token_file='', token_credential='', job_root='<state>/testjobs', max_jobs=32, policy=TestJobsPolicy(min_idle_s=300.0, ttft_p95_ceiling_s=30.0, cpu_min_idle_s=15.0, queue_short_s=20.0, retry_after_s=15.0, retry_after_max_s=60.0, drain_s=20.0, kill_grace_s=10.0, settle_s=10.0, tick_s=2.0, ttft_window_n=50, require_engine_stopped=False, cpu_requires_healthy=True), boards={}), units=UnitsCfg(enabled=False, default_mode='M-sep', units={}, modes={}, products={}, policy=UnitModePolicy(demand_window_s=300.0, switch_min_dwell_s=10.0, switch_min_requests=1, min_mode_s=120.0, busy_threshold_requests=4, drain_timeout_s=180.0, switch_timeout_s=180.0, fail_backoff_s=120.0, eval_interval_s=5.0), admission=AdmissionCfg(enabled=False, mem_floor_mib=4096.0, cpu_load_max=0.85, sample_ttl_s=1.0, fail_open=False, offload_backends=[]), handoff=HandoffV4Cfg(enabled=False, min_tokens=8192, family='mainline-v1.0.0+fork', kv_layout='upstream-v1.0.0-rotation', state_version=4, state_versions_aceitos=[], cache_type_k='q8_0', cache_type_v='q4_0', allow_same_unit=False, timeout_s=180.0, per_product={}), scheduler=SchedulerCfg(enabled=False, max_queue_depth=128, interactive_timeout_s=120.0, batch_timeout_s=1800.0, batch_max_wait_boost_s=30.0, max_consecutive_interactive=4, migration_saturation_wait_s=5.0, allow_cold_fallback=True, checkpoint_on_turn=True, require_engine_on_gpu=True, health_fail_closed=False, rx_thermal_gate=True, rx_thermal_power_cap_w=238.0, rx_thermal_sclk_mhz=2075, rx_thermal_sclk_levels=['2'], rx_thermal_units=['u-rx'], rx_sysfs_root='', rx_expected_uuid='', gpu_log_paths={}, gpu_vram_min_gib=0.5, health_bridge_url='', health_bridge_engines={}, health_bridge_timeout_s=2.0, health_bridge_max_age_s=10.0, health_bridge_expected_uuid='', health_bridge_absent_after=2, health_bridge_absent_hold_s=45.0, health_bridges=[], gpu_queue_sources={}, gpu_window_restore_s=30.0, gpu_window_unknown_retry_s=60, gpu_window_poll_s=0.5, gpu_window_demand_hold_s=90.0, gpu_window_idle_return_s=300.0, gpu_window_products={}, request_id_ttl_s=300.0, request_id_max_entries=4096, vault=VaultCfg(max_bytes=21474836480, ttl_s=21600.0, sweep_s=30.0, tmpfs_bytes=0, handoff_slack_bytes=2147483648, min_free_bytes=2147483648, index=VaultIndexCfg(enabled=False, history=True, dir='', max_rows=20000, orphan_grace_s=0.0), cold=VaultColdCfg(enabled=False, dir='/kvslots-cold/vault', cap_bytes=103079215104, ttl_s=172800.0, verify_async=True)), virtual_slots=VirtSlotsCfg(enabled=False, host_cap_bytes=0, min_park_tokens=4096, max_park_bytes=3758096384, restore_mbps=950.0, save_mbps=1030.0, profile='', kv_bytes_per_token=0, backends=[], products=[], refuse_on_save_failure=True, reconcile_timeout_s=5.0, boot_timeout_s=20.0, reconcile_parallel=True)), actuator=ActuatorCfg(enabled=False, start_timeout_s=300.0, stop_timeout_s=150.0, action_timeout_s=90.0, command=['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', '{host}', 'unit', '{action}', '{unit}'], engines={}), on_demand=OnDemandCfg(enabled=False, profiles=[]), mode_min_s=120.0, mode_dwell_s=10.0, mode_switch_timeout_s=180.0, drain_timeout_s=180.0, mode_fail_backoff_s=120.0, eval_interval_s=5.0))",
+      "type": "Settings"
+    }
+  },
+  "Handoff35": {
+    "close_timeout_s": {
+      "default": "300.0",
+      "type": "float"
+    },
+    "ctl_key_env": {
+      "default": "'POOL_KEY_PREFILL35'",
+      "type": "str"
+    },
+    "ctl_timeout_s": {
+      "default": "120.0",
+      "type": "float"
+    },
+    "ctl_url": {
+      "default": "'http://10.0.0.66:8017'",
+      "type": "str"
+    },
+    "enabled": {
+      "default": "False",
+      "type": "bool"
+    },
+    "engine_id": {
+      "default": "'prefill35-3090'",
+      "type": "str"
+    },
+    "engine_owner": {
+      "default": "'proxy'",
+      "type": "str"
+    },
+    "expected_preset": {
+      "default": "{'cache-type-k': 'q8_0', 'cache-type-v': 'q8_0'}",
+      "type": "dict[str, str]"
+    },
+    "health_interval_s": {
+      "default": "30.0",
+      "type": "float"
+    },
+    "hold_wait_s": {
+      "default": "90.0",
+      "type": "float"
+    },
+    "lease_timeout_s": {
+      "default": "150.0",
+      "type": "float"
+    },
+    "ledger_dir": {
+      "default": "'<state>/slot-operations'",
+      "type": "str"
+    },
+    "max_cached_tokens": {
+      "default": "8192",
+      "type": "int"
+    },
+    "min_tokens": {
+      "default": "64000",
+      "type": "int"
+    },
+    "models": {
+      "default": "['qwen3.6-35b', 'batch/35b']",
+      "type": "list[str]"
+    },
+    "open_timeout_s": {
+      "default": "300.0",
+      "type": "float"
+    },
+    "open_ttl_s": {
+      "default": "900.0",
+      "type": "float"
+    },
+    "prefill_margin": {
+      "default": "1.6",
+      "type": "float"
+    },
+    "prefills_tps": {
+      "default": "1800.0",
+      "type": "float"
+    },
+    "reconcile_timeout_s": {
+      "default": "20.0",
+      "type": "float"
+    },
+    "router_model": {
+      "default": "'mi50-35b'",
+      "type": "str"
+    },
+    "source": {
+      "default": "'rtx3090-27b'",
+      "type": "str"
+    },
+    "source_ctx_slot": {
+      "default": "131072",
+      "type": "int"
+    },
+    "source_np": {
+      "default": "2",
+      "type": "int"
+    },
+    "stage_overhead_s": {
+      "default": "90.0",
+      "type": "float"
+    },
+    "stage_timeout_s": {
+      "default": "180.0",
+      "type": "float"
+    },
+    "target": {
+      "default": "'mi50-router'",
+      "type": "str"
+    },
+    "target_np": {
+      "default": "2",
+      "type": "int"
+    },
+    "tokens_timeout_s": {
+      "default": "120.0",
+      "type": "float"
+    }
+  },
+  "HandoffV4Cfg": {
+    "allow_same_unit": {
+      "default": "False",
+      "type": "bool"
+    },
+    "cache_type_k": {
+      "default": "'q8_0'",
+      "type": "str"
+    },
+    "cache_type_v": {
+      "default": "'q4_0'",
+      "type": "str"
+    },
+    "enabled": {
+      "default": "False",
+      "type": "bool"
+    },
+    "family": {
+      "default": "'mainline-v1.0.0+fork'",
+      "type": "str"
+    },
+    "kv_layout": {
+      "default": "'upstream-v1.0.0-rotation'",
+      "type": "str"
+    },
+    "min_tokens": {
+      "default": "8192",
+      "type": "int"
+    },
+    "per_product": {
+      "default": "{}",
+      "type": "dict[str, ProductContractCfg]"
+    },
+    "state_version": {
+      "default": "4",
+      "type": "int"
+    },
+    "state_versions_aceitos": {
+      "default": "[]",
+      "type": "list[int]"
+    },
+    "timeout_s": {
+      "default": "180.0",
+      "type": "float"
+    }
+  },
+  "HealthBridgeCfg": {
+    "absent_after": {
+      "default": "2",
+      "type": "int"
+    },
+    "absent_hold_s": {
+      "default": "45.0",
+      "type": "float"
+    },
+    "engines": {
+      "default": "{}",
+      "type": "dict[str, str]"
+    },
+    "expected_uuid": {
+      "default": "''",
+      "type": "str"
+    },
+    "max_age_s": {
+      "default": "10.0",
+      "type": "float"
+    },
+    "min_vram_gib": {
+      "default": "0.5",
+      "type": "float"
+    },
+    "timeout_s": {
+      "default": "2.0",
+      "type": "float"
+    },
+    "url": {
+      "default": "''",
+      "type": "str"
+    }
+  },
+  "ModePolicy": {
+    "alive_check_s": {
+      "default": "15.0",
+      "type": "float"
+    },
+    "busy_threshold_requests": {
+      "default": "2",
+      "type": "int"
+    },
+    "demand_window_s": {
+      "default": "300.0",
+      "type": "float"
+    },
+    "drain_timeout_s": {
+      "default": "120.0",
+      "type": "float"
+    },
+    "eval_interval_s": {
+      "default": "5.0",
+      "type": "float"
+    },
+    "fail_backoff_s": {
+      "default": "30.0",
+      "type": "float"
+    },
+    "load_timeout_s": {
+      "default": "300.0",
+      "type": "float"
+    },
+    "low_switch": {
+      "default": "False",
+      "type": "bool"
+    },
+    "low_switch_dwell_s": {
+      "default": "60.0",
+      "type": "float"
+    },
+    "low_switch_min_requests": {
+      "default": "1",
+      "type": "int"
+    },
+    "min_mode_s": {
+      "default": "600.0",
+      "type": "float"
+    },
+    "op_timeout_s": {
+      "default": "60.0",
+      "type": "float"
+    },
+    "poll_s": {
+      "default": "0.5",
+      "type": "float"
+    },
+    "recover_interval_s": {
+      "default": "30.0",
+      "type": "float"
+    },
+    "save_min_tokens": {
+      "default": "256",
+      "type": "int"
+    },
+    "save_slots": {
+      "default": "True",
+      "type": "bool"
+    },
+    "swap_estimate_s": {
+      "default": "30.0",
+      "type": "float"
+    },
+    "switch_margin_requests": {
+      "default": "0",
+      "type": "int"
+    },
+    "switch_min_dwell_s": {
+      "default": "60.0",
+      "type": "float"
+    },
+    "switch_min_requests": {
+      "default": "1",
+      "type": "int"
+    },
+    "switch_timeout_s": {
+      "default": "120.0",
+      "type": "float"
+    },
+    "unload_timeout_s": {
+      "default": "180.0",
+      "type": "float"
+    }
+  },
+  "OnDemandCfg": {
+    "enabled": {
+      "default": "False",
+      "type": "bool"
+    },
+    "profiles": {
+      "default": "[]",
+      "type": "list[OnDemandSetupCfg]"
+    }
+  },
+  "OnDemandSetupCfg": {
+    "back_demand_persist_s": {
+      "default": "0.0",
+      "type": "float"
+    },
+    "back_min_idle_s": {
+      "default": "0.0",
+      "type": "float"
+    },
+    "back_setup": {
+      "default": "''",
+      "type": "str"
+    },
+    "defer_max_s": {
+      "default": "120.0",
+      "type": "float"
+    },
+    "demand_ttl_s": {
+      "default": "600.0",
+      "type": "float"
+    },
+    "dwell_s": {
+      "default": "0.0",
+      "type": "float"
+    },
+    "enabled": {
+      "default": "False",
+      "type": "bool"
+    },
+    "flap_cooldown_s": {
+      "default": "0.0",
+      "type": "float"
+    },
+    "flap_max_switches": {
+      "default": "2",
+      "type": "int"
+    },
+    "flap_window_s": {
+      "default": "900.0",
+      "type": "float"
+    },
+    "hold": {
+      "default": "True",
+      "type": "bool"
+    },
+    "idle_s": {
+      "default": "600.0",
+      "type": "float"
+    },
+    "min_dwell_s": {
+      "default": "60.0",
+      "type": "float"
+    },
+    "min_switch_interval_s": {
+      "default": "0.0",
+      "type": "float"
+    },
+    "product": {
+      "default": "''",
+      "type": "str"
+    },
+    "retry_after_s": {
+      "default": "30",
+      "type": "int"
+    },
+    "setup": {
+      "default": "''",
+      "type": "str"
+    },
+    "wait_s": {
+      "default": "900.0",
+      "type": "float"
+    }
+  },
+  "ParkModeCfg": {
+    "block": {
+      "default": "False",
+      "type": "bool"
+    },
+    "description": {
+      "default": "''",
+      "type": "str"
+    },
+    "placements": {
+      "default": "[]",
+      "type": "list[PlacementCfg]"
+    }
+  },
+  "PlacementCfg": {
+    "backend": {
+      "default": "<required>",
+      "type": "str"
+    },
+    "ctx": {
+      "default": "0",
+      "type": "int"
+    },
+    "model": {
+      "default": "''",
+      "type": "str"
+    },
+    "offload": {
+      "default": "False",
+      "type": "bool"
+    },
+    "product": {
+      "default": "<required>",
+      "type": "str"
+    },
+    "units": {
+      "default": "[]",
+      "type": "list[str]"
+    },
+    "working_set_mib": {
+      "default": "0.0",
+      "type": "float"
+    }
+  },
+  "ProductCfg": {
+    "ctx_min": {
+      "default": "0",
+      "type": "int"
+    },
+    "models": {
+      "default": "[]",
+      "type": "list[str]"
+    },
+    "prefer": {
+      "default": "[]",
+      "type": "list[str]"
+    }
+  },
+  "ProductContractCfg": {
+    "allow_cold_fallback": {
+      "default": "True",
+      "type": "bool"
+    },
+    "cache_type_k": {
+      "default": "'q8_0'",
+      "type": "str"
+    },
+    "cache_type_v": {
+      "default": "'q4_0'",
+      "type": "str"
+    },
+    "family": {
+      "default": "'mainline-v1.0.0+fork'",
+      "type": "str"
+    },
+    "kv_layout": {
+      "default": "'upstream-v1.0.0-rotation'",
+      "type": "str"
+    },
+    "state_version": {
+      "default": "4",
+      "type": "int"
+    },
+    "state_versions_aceitos": {
+      "default": "[]",
+      "type": "list[int]"
+    }
+  },
+  "SchedulerCfg": {
+    "allow_cold_fallback": {
+      "default": "True",
+      "type": "bool"
+    },
+    "batch_max_wait_boost_s": {
+      "default": "30.0",
+      "type": "float"
+    },
+    "batch_timeout_s": {
+      "default": "1800.0",
+      "type": "float"
+    },
+    "checkpoint_on_turn": {
+      "default": "True",
+      "type": "bool"
+    },
+    "enabled": {
+      "default": "False",
+      "type": "bool"
+    },
+    "gpu_log_paths": {
+      "default": "{}",
+      "type": "dict[str, str]"
+    },
+    "gpu_queue_sources": {
+      "default": "{}",
+      "type": "dict[str, str]"
+    },
+    "gpu_vram_min_gib": {
+      "default": "0.5",
+      "type": "float"
+    },
+    "gpu_window_demand_hold_s": {
+      "default": "90.0",
+      "type": "float"
+    },
+    "gpu_window_idle_return_s": {
+      "default": "300.0",
+      "type": "float"
+    },
+    "gpu_window_poll_s": {
+      "default": "0.5",
+      "type": "float"
+    },
+    "gpu_window_products": {
+      "default": "{}",
+      "type": "dict[str, dict]"
+    },
+    "gpu_window_restore_s": {
+      "default": "30.0",
+      "type": "float"
+    },
+    "gpu_window_unknown_retry_s": {
+      "default": "60",
+      "type": "int"
+    },
+    "health_bridge_absent_after": {
+      "default": "2",
+      "type": "int"
+    },
+    "health_bridge_absent_hold_s": {
+      "default": "45.0",
+      "type": "float"
+    },
+    "health_bridge_engines": {
+      "default": "{}",
+      "type": "dict[str, str]"
+    },
+    "health_bridge_expected_uuid": {
+      "default": "''",
+      "type": "str"
+    },
+    "health_bridge_max_age_s": {
+      "default": "10.0",
+      "type": "float"
+    },
+    "health_bridge_timeout_s": {
+      "default": "2.0",
+      "type": "float"
+    },
+    "health_bridge_url": {
+      "default": "''",
+      "type": "str"
+    },
+    "health_bridges": {
+      "default": "[]",
+      "type": "list[HealthBridgeCfg]"
+    },
+    "health_fail_closed": {
+      "default": "False",
+      "type": "bool"
+    },
+    "interactive_timeout_s": {
+      "default": "120.0",
+      "type": "float"
+    },
+    "max_consecutive_interactive": {
+      "default": "4",
+      "type": "int"
+    },
+    "max_queue_depth": {
+      "default": "128",
+      "type": "int"
+    },
+    "migration_saturation_wait_s": {
+      "default": "5.0",
+      "type": "float"
+    },
+    "request_id_max_entries": {
+      "default": "4096",
+      "type": "int"
+    },
+    "request_id_ttl_s": {
+      "default": "300.0",
+      "type": "float"
+    },
+    "require_engine_on_gpu": {
+      "default": "True",
+      "type": "bool"
+    },
+    "rx_expected_uuid": {
+      "default": "''",
+      "type": "str"
+    },
+    "rx_sysfs_root": {
+      "default": "''",
+      "type": "str"
+    },
+    "rx_thermal_gate": {
+      "default": "True",
+      "type": "bool"
+    },
+    "rx_thermal_power_cap_w": {
+      "default": "238.0",
+      "type": "float"
+    },
+    "rx_thermal_sclk_levels": {
+      "default": "['2']",
+      "type": "list[str]"
+    },
+    "rx_thermal_sclk_mhz": {
+      "default": "2075",
+      "type": "int"
+    },
+    "rx_thermal_units": {
+      "default": "['u-rx']",
+      "type": "list[str]"
+    },
+    "vault": {
+      "default": "VaultCfg(max_bytes=21474836480, ttl_s=21600.0, sweep_s=30.0, tmpfs_bytes=0, handoff_slack_bytes=2147483648, min_free_bytes=2147483648, index=VaultIndexCfg(enabled=False, history=True, dir='', max_rows=20000, orphan_grace_s=0.0), cold=VaultColdCfg(enabled=False, dir='/kvslots-cold/vault', cap_bytes=103079215104, ttl_s=172800.0, verify_async=True))",
+      "type": "VaultCfg"
+    },
+    "virtual_slots": {
+      "default": "VirtSlotsCfg(enabled=False, host_cap_bytes=0, min_park_tokens=4096, max_park_bytes=3758096384, restore_mbps=950.0, save_mbps=1030.0, profile='', kv_bytes_per_token=0, backends=[], products=[], refuse_on_save_failure=True, reconcile_timeout_s=5.0, boot_timeout_s=20.0, reconcile_parallel=True)",
+      "type": "VirtSlotsCfg"
+    }
+  },
+  "Settings": {
+    "affinity_capacity": {
+      "default": "50000",
+      "type": "int"
+    },
+    "affinity_max_wait_s": {
+      "default": "30.0",
+      "type": "float"
+    },
+    "chars_per_token": {
+      "default": "3.5",
+      "type": "float"
+    },
+    "client_key_env": {
+      "default": "''",
+      "type": "str"
+    },
+    "cold_ttl_s": {
+      "default": "172800",
+      "type": "int"
+    },
+    "connect_timeout_s": {
+      "default": "5.0",
+      "type": "float"
+    },
+    "contention_disable_file": {
+      "default": "'<state>/contention.disabled'",
+      "type": "str"
+    },
+    "contention_handoff": {
+      "default": "False",
+      "type": "bool"
+    },
+    "contention_slot_sticky": {
+      "default": "True",
+      "type": "bool"
+    },
+    "default_max_tokens": {
+      "default": "512",
+      "type": "int"
+    },
+    "default_service_s": {
+      "default": "10.0",
+      "type": "float"
+    },
+    "dirty_poll_s": {
+      "default": "0.5",
+      "type": "float"
+    },
+    "dirty_wait_s": {
+      "default": "120.0",
+      "type": "float"
+    },
+    "ema_alpha": {
+      "default": "0.2",
+      "type": "float"
+    },
+    "fence_epoch_exit": {
+      "default": "True",
+      "type": "bool"
+    },
+    "handoff_35b": {
+      "default": "Handoff35(enabled=False, models=['qwen3.6-35b', 'batch/35b'], router_model='mi50-35b', min_tokens=64000, max_cached_tokens=8192, source='rtx3090-27b', target='mi50-router', ctl_url='http://10.0.0.66:8017', ctl_key_env='POOL_KEY_PREFILL35', ctl_timeout_s=120.0, open_timeout_s=300.0, close_timeout_s=300.0, lease_timeout_s=150.0, reconcile_timeout_s=20.0, tokens_timeout_s=120.0, stage_timeout_s=180.0, open_ttl_s=900.0, hold_wait_s=90.0, health_interval_s=30.0, engine_id='prefill35-3090', engine_owner='proxy', source_np=2, target_np=2, source_ctx_slot=131072, expected_preset={'cache-type-k': 'q8_0', 'cache-type-v': 'q8_0'}, prefills_tps=1800.0, prefill_margin=1.6, stage_overhead_s=90.0, ledger_dir='<state>/slot-operations')",
+      "type": "Handoff35"
+    },
+    "handoff_enabled": {
+      "default": "False",
+      "type": "bool"
+    },
+    "handoff_min_tokens": {
+      "default": "8192",
+      "type": "int"
+    },
+    "handoff_models": {
+      "default": "[]",
+      "type": "list[str]"
+    },
+    "handoff_prefill_margin": {
+      "default": "1.6",
+      "type": "float"
+    },
+    "handoff_quiesce_s": {
+      "default": "5.0",
+      "type": "float"
+    },
+    "handoff_source": {
+      "default": "''",
+      "type": "str"
+    },
+    "handoff_source_dir": {
+      "default": "''",
+      "type": "str"
+    },
+    "handoff_stage_overhead_s": {
+      "default": "60.0",
+      "type": "float"
+    },
+    "handoff_switch_overlap": {
+      "default": "True",
+      "type": "bool"
+    },
+    "handoff_target": {
+      "default": "''",
+      "type": "str"
+    },
+    "handoff_target_dir": {
+      "default": "''",
+      "type": "str"
+    },
+    "handoff_timeout_s": {
+      "default": "180.0",
+      "type": "float"
+    },
+    "handoff_transport": {
+      "default": "'shared'",
+      "type": "str"
+    },
+    "health_absent_hold_s": {
+      "default": "45.0",
+      "type": "float"
+    },
+    "health_failures": {
+      "default": "2",
+      "type": "int"
+    },
+    "health_interval_s": {
+      "default": "10.0",
+      "type": "float"
+    },
+    "health_timeout_s": {
+      "default": "5.0",
+      "type": "float"
+    },
+    "hot_ttl_s": {
+      "default": "7200",
+      "type": "int"
+    },
+    "image_tokens": {
+      "default": "1000",
+      "type": "int"
+    },
+    "kv_tiers_audit_queue": {
+      "default": "64",
+      "type": "int"
+    },
+    "kv_tiers_audit_retry_s": {
+      "default": "30.0",
+      "type": "float"
+    },
+    "kv_tiers_audit_sweep_s": {
+      "default": "3600.0",
+      "type": "float"
+    },
+    "kv_tiers_cold": {
+      "default": "'/kvslots-cold'",
+      "type": "str"
+    },
+    "kv_tiers_cold_bytes": {
+      "default": "274877906944",
+      "type": "int"
+    },
+    "kv_tiers_demote_outside_lock": {
+      "default": "False",
+      "type": "bool"
+    },
+    "kv_tiers_enabled": {
+      "default": "False",
+      "type": "bool"
+    },
+    "kv_tiers_handoff": {
+      "default": "False",
+      "type": "bool"
+    },
+    "kv_tiers_handshake_timeout_s": {
+      "default": "15.0",
+      "type": "float"
+    },
+    "kv_tiers_hot": {
+      "default": "'/kvslots/handoff/tiers'",
+      "type": "str"
+    },
+    "kv_tiers_hot_bytes": {
+      "default": "8589934592",
+      "type": "int"
+    },
+    "kv_tiers_inflight_accounting": {
+      "default": "False",
+      "type": "bool"
+    },
+    "kv_tiers_low_water_bytes": {
+      "default": "6442450944",
+      "type": "int"
+    },
+    "kv_tiers_margin_bytes": {
+      "default": "268435456",
+      "type": "int"
+    },
+    "kv_tiers_migrate_policy": {
+      "default": "False",
+      "type": "bool"
+    },
+    "kv_tiers_phase_log": {
+      "default": "True",
+      "type": "bool"
+    },
+    "kv_tiers_phase_samples": {
+      "default": "400",
+      "type": "int"
+    },
+    "kv_tiers_prefetch": {
+      "default": "False",
+      "type": "bool"
+    },
+    "kv_tiers_prefetch_chunk_bytes": {
+      "default": "4194304",
+      "type": "int"
+    },
+    "kv_tiers_prefetch_max_bytes": {
+      "default": "4294967296",
+      "type": "int"
+    },
+    "kv_tiers_prefetch_mode": {
+      "default": "'pagecache'",
+      "type": "str"
+    },
+    "kv_tiers_prefetch_queue": {
+      "default": "8",
+      "type": "int"
+    },
+    "kv_tiers_prefetch_tmpfs": {
+      "default": "''",
+      "type": "str"
+    },
+    "kv_tiers_prefetch_wait_s": {
+      "default": "0.0",
+      "type": "float"
+    },
+    "kv_tiers_prefix_protect": {
+      "default": "False",
+      "type": "bool"
+    },
+    "kv_tiers_prefix_spare_age_s": {
+      "default": "3600",
+      "type": "int"
+    },
+    "kv_tiers_require_mounts": {
+      "default": "True",
+      "type": "bool"
+    },
+    "kv_tiers_retry_s": {
+      "default": "120.0",
+      "type": "float"
+    },
+    "kv_tiers_save_bytes": {
+      "default": "4294967296",
+      "type": "int"
+    },
+    "kv_tiers_stat_verify": {
+      "default": "False",
+      "type": "bool"
+    },
+    "long_prompt_tokens": {
+      "default": "3000",
+      "type": "int"
+    },
+    "low_handoff": {
+      "default": "False",
+      "type": "bool"
+    },
+    "low_handoff_est_factor": {
+      "default": "1.0",
+      "type": "float"
+    },
+    "low_handoff_min_tokens": {
+      "default": "8192",
+      "type": "int"
+    },
+    "low_handoff_wait_s": {
+      "default": "0.0",
+      "type": "float"
+    },
+    "low_idle_s": {
+      "default": "15.0",
+      "type": "float"
+    },
+    "low_max_inflight": {
+      "default": "1",
+      "type": "int"
+    },
+    "low_poll_s": {
+      "default": "2.0",
+      "type": "float"
+    },
+    "low_priority_header": {
+      "default": "'x-pool-priority'",
+      "type": "str"
+    },
+    "low_session": {
+      "default": "False",
+      "type": "bool"
+    },
+    "low_session_max_bytes": {
+      "default": "6442450944",
+      "type": "int"
+    },
+    "low_session_min_free_bytes": {
+      "default": "2147483648",
+      "type": "int"
+    },
+    "low_session_min_tokens": {
+      "default": "8192",
+      "type": "int"
+    },
+    "low_session_save_every_tokens": {
+      "default": "0",
+      "type": "int"
+    },
+    "low_session_save_from": {
+      "default": "[]",
+      "type": "list[str]"
+    },
+    "low_session_ttl_s": {
+      "default": "7200",
+      "type": "int"
+    },
+    "low_sticky_tokens": {
+      "default": "8192",
+      "type": "int"
+    },
+    "low_sticky_wait_s": {
+      "default": "30.0",
+      "type": "float"
+    },
+    "low_wait_s": {
+      "default": "1800.0",
+      "type": "float"
+    },
+    "max_attempts": {
+      "default": "3",
+      "type": "int"
+    },
+    "min_free_bytes": {
+      "default": "0",
+      "type": "int"
+    },
+    "model_body_defaults": {
+      "default": "{}",
+      "type": "dict[str, dict[str, object]]"
+    },
+    "nontext_enabled": {
+      "default": "False",
+      "type": "bool"
+    },
+    "nontext_max_queue": {
+      "default": "32",
+      "type": "int"
+    },
+    "nontext_routes": {
+      "default": "{}",
+      "type": "dict[str, dict[str, str]]"
+    },
+    "nontext_wait_s": {
+      "default": "600.0",
+      "type": "float"
+    },
+    "probe_cache_size": {
+      "default": "256",
+      "type": "int"
+    },
+    "probe_enabled": {
+      "default": "True",
+      "type": "bool"
+    },
+    "probe_recheck_s": {
+      "default": "300.0",
+      "type": "float"
+    },
+    "probe_slots_timeout_s": {
+      "default": "0.8",
+      "type": "float"
+    },
+    "probe_slots_ttl_s": {
+      "default": "1.5",
+      "type": "float"
+    },
+    "probe_tokenize_timeout_s": {
+      "default": "3.0",
+      "type": "float"
+    },
+    "queue_timeout_s": {
+      "default": "120.0",
+      "type": "float"
+    },
+    "schema_minmax_cap": {
+      "default": "1000",
+      "type": "int"
+    },
+    "schema_normalize": {
+      "default": "True",
+      "type": "bool"
+    },
+    "spill_after_s": {
+      "default": "60.0",
+      "type": "float"
+    },
+    "start_timeout_s": {
+      "default": "120.0",
+      "type": "float"
+    },
+    "state_layout_legacy_refuse": {
+      "default": "True",
+      "type": "bool"
+    },
+    "stt": {
+      "default": "SttCfg(cpu_url='', cpu_timeout_s=260, ffmpeg_path='', upload_timeout_s=30, max_file_bytes=26214400, max_requests=4, on_demand=SttOnDemandCfg(enabled=False, url='', unit='u-3090', companion='rtx3090-27b', host='', service='whisper-turbo', setups=['S-MIX'], idle_s=120, ready_s=4, inference_s=35, wait_s=3.0, wait_window_s=None, wait_busy_s=None, hedge=True, hedge_gpu_eta_s=0.0, idle_policy='idle', idle_max_s=1800.0, name='', probe_url='', min_free_mib=0, min_free_inflight_mib=0, max_junction_c=0.0, warm_min_free_mib=0, adopt_warm=False), backup=[], one_engine=True)",
+      "type": "SttCfg"
+    },
+    "testjobs": {
+      "default": "TestJobsCfg(enabled=False, disable_file='<state>/testjobs.disable', header='x-pool-test-token', token_env='', token_file='', token_credential='', job_root='<state>/testjobs', max_jobs=32, policy=TestJobsPolicy(min_idle_s=300.0, ttft_p95_ceiling_s=30.0, cpu_min_idle_s=15.0, queue_short_s=20.0, retry_after_s=15.0, retry_after_max_s=60.0, drain_s=20.0, kill_grace_s=10.0, settle_s=10.0, tick_s=2.0, ttft_window_n=50, require_engine_stopped=False, cpu_requires_healthy=True), boards={})",
+      "type": "TestJobsCfg"
+    },
+    "units": {
+      "default": "UnitsCfg(enabled=False, default_mode='M-sep', units={}, modes={}, products={}, policy=UnitModePolicy(demand_window_s=300.0, switch_min_dwell_s=10.0, switch_min_requests=1, min_mode_s=120.0, busy_threshold_requests=4, drain_timeout_s=180.0, switch_timeout_s=180.0, fail_backoff_s=120.0, eval_interval_s=5.0), admission=AdmissionCfg(enabled=False, mem_floor_mib=4096.0, cpu_load_max=0.85, sample_ttl_s=1.0, fail_open=False, offload_backends=[]), handoff=HandoffV4Cfg(enabled=False, min_tokens=8192, family='mainline-v1.0.0+fork', kv_layout='upstream-v1.0.0-rotation', state_version=4, state_versions_aceitos=[], cache_type_k='q8_0', cache_type_v='q4_0', allow_same_unit=False, timeout_s=180.0, per_product={}), scheduler=SchedulerCfg(enabled=False, max_queue_depth=128, interactive_timeout_s=120.0, batch_timeout_s=1800.0, batch_max_wait_boost_s=30.0, max_consecutive_interactive=4, migration_saturation_wait_s=5.0, allow_cold_fallback=True, checkpoint_on_turn=True, require_engine_on_gpu=True, health_fail_closed=False, rx_thermal_gate=True, rx_thermal_power_cap_w=238.0, rx_thermal_sclk_mhz=2075, rx_thermal_sclk_levels=['2'], rx_thermal_units=['u-rx'], rx_sysfs_root='', rx_expected_uuid='', gpu_log_paths={}, gpu_vram_min_gib=0.5, health_bridge_url='', health_bridge_engines={}, health_bridge_timeout_s=2.0, health_bridge_max_age_s=10.0, health_bridge_expected_uuid='', health_bridge_absent_after=2, health_bridge_absent_hold_s=45.0, health_bridges=[], gpu_queue_sources={}, gpu_window_restore_s=30.0, gpu_window_unknown_retry_s=60, gpu_window_poll_s=0.5, gpu_window_demand_hold_s=90.0, gpu_window_idle_return_s=300.0, gpu_window_products={}, request_id_ttl_s=300.0, request_id_max_entries=4096, vault=VaultCfg(max_bytes=21474836480, ttl_s=21600.0, sweep_s=30.0, tmpfs_bytes=0, handoff_slack_bytes=2147483648, min_free_bytes=2147483648, index=VaultIndexCfg(enabled=False, history=True, dir='', max_rows=20000, orphan_grace_s=0.0), cold=VaultColdCfg(enabled=False, dir='/kvslots-cold/vault', cap_bytes=103079215104, ttl_s=172800.0, verify_async=True)), virtual_slots=VirtSlotsCfg(enabled=False, host_cap_bytes=0, min_park_tokens=4096, max_park_bytes=3758096384, restore_mbps=950.0, save_mbps=1030.0, profile='', kv_bytes_per_token=0, backends=[], products=[], refuse_on_save_failure=True, reconcile_timeout_s=5.0, boot_timeout_s=20.0, reconcile_parallel=True)), actuator=ActuatorCfg(enabled=False, start_timeout_s=300.0, stop_timeout_s=150.0, action_timeout_s=90.0, command=['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', '{host}', 'unit', '{action}', '{unit}'], engines={}), on_demand=OnDemandCfg(enabled=False, profiles=[]), mode_min_s=120.0, mode_dwell_s=10.0, mode_switch_timeout_s=180.0, drain_timeout_s=180.0, mode_fail_backoff_s=120.0, eval_interval_s=5.0)",
+      "type": "UnitsCfg"
+    }
+  },
+  "SttCfg": {
+    "backup": {
+      "default": "[]",
+      "type": "list[SttOnDemandCfg]"
+    },
+    "cpu_timeout_s": {
+      "default": "260",
+      "type": "float"
+    },
+    "cpu_url": {
+      "default": "''",
+      "type": "str"
+    },
+    "ffmpeg_path": {
+      "default": "''",
+      "type": "str"
+    },
+    "max_file_bytes": {
+      "default": "26214400",
+      "type": "int"
+    },
+    "max_requests": {
+      "default": "4",
+      "type": "int"
+    },
+    "on_demand": {
+      "default": "SttOnDemandCfg(enabled=False, url='', unit='u-3090', companion='rtx3090-27b', host='', service='whisper-turbo', setups=['S-MIX'], idle_s=120, ready_s=4, inference_s=35, wait_s=3.0, wait_window_s=None, wait_busy_s=None, hedge=True, hedge_gpu_eta_s=0.0, idle_policy='idle', idle_max_s=1800.0, name='', probe_url='', min_free_mib=0, min_free_inflight_mib=0, max_junction_c=0.0, warm_min_free_mib=0, adopt_warm=False)",
+      "type": "SttOnDemandCfg"
+    },
+    "one_engine": {
+      "default": "True",
+      "type": "bool"
+    },
+    "upload_timeout_s": {
+      "default": "30",
+      "type": "float"
+    }
+  },
+  "SttOnDemandCfg": {
+    "adopt_warm": {
+      "default": "False",
+      "type": "bool"
+    },
+    "companion": {
+      "default": "'rtx3090-27b'",
+      "type": "str"
+    },
+    "enabled": {
+      "default": "False",
+      "type": "bool"
+    },
+    "hedge": {
+      "default": "True",
+      "type": "bool"
+    },
+    "hedge_gpu_eta_s": {
+      "default": "0.0",
+      "type": "float"
+    },
+    "host": {
+      "default": "''",
+      "type": "str"
+    },
+    "idle_max_s": {
+      "default": "1800.0",
+      "type": "float"
+    },
+    "idle_policy": {
+      "default": "'idle'",
+      "type": "str"
+    },
+    "idle_s": {
+      "default": "120",
+      "type": "float"
+    },
+    "inference_s": {
+      "default": "35",
+      "type": "float"
+    },
+    "max_junction_c": {
+      "default": "0.0",
+      "type": "float"
+    },
+    "min_free_inflight_mib": {
+      "default": "0",
+      "type": "int"
+    },
+    "min_free_mib": {
+      "default": "0",
+      "type": "int"
+    },
+    "name": {
+      "default": "''",
+      "type": "str"
+    },
+    "probe_url": {
+      "default": "''",
+      "type": "str"
+    },
+    "ready_s": {
+      "default": "4",
+      "type": "float"
+    },
+    "service": {
+      "default": "'whisper-turbo'",
+      "type": "str"
+    },
+    "setups": {
+      "default": "['S-MIX']",
+      "type": "list[str]"
+    },
+    "unit": {
+      "default": "'u-3090'",
+      "type": "str"
+    },
+    "url": {
+      "default": "''",
+      "type": "str"
+    },
+    "wait_busy_s": {
+      "default": "None",
+      "type": "float | None"
+    },
+    "wait_s": {
+      "default": "3.0",
+      "type": "float"
+    },
+    "wait_window_s": {
+      "default": "None",
+      "type": "float | None"
+    },
+    "warm_min_free_mib": {
+      "default": "0",
+      "type": "int"
+    }
+  },
+  "TestJobsBoard": {
+    "allow_gpu_jobs": {
+      "default": "False",
+      "type": "bool"
+    },
+    "backends": {
+      "default": "[]",
+      "type": "list[str]"
+    },
+    "cpu_max_inflight": {
+      "default": "1",
+      "type": "int"
+    },
+    "cpu_weight": {
+      "default": "0",
+      "type": "int"
+    },
+    "executor_job_root": {
+      "default": "''",
+      "type": "str"
+    },
+    "executor_probe_s": {
+      "default": "3.0",
+      "type": "float"
+    },
+    "executor_timeout_s": {
+      "default": "10.0",
+      "type": "float"
+    },
+    "executor_url": {
+      "default": "''",
+      "type": "str"
+    },
+    "holds": {
+      "default": "'file'",
+      "type": "str"
+    },
+    "holds_dir": {
+      "default": "'<state>/testjobs/holds'",
+      "type": "str"
+    },
+    "max_daily_s": {
+      "default": "3600.0",
+      "type": "float"
+    },
+    "vram_cache_s": {
+      "default": "30.0",
+      "type": "float"
+    },
+    "vram_cmd": {
+      "default": "[]",
+      "type": "list[str]"
+    },
+    "vram_timeout_s": {
+      "default": "3.0",
+      "type": "float"
+    }
+  },
+  "TestJobsCfg": {
+    "boards": {
+      "default": "{}",
+      "type": "dict[str, TestJobsBoard]"
+    },
+    "disable_file": {
+      "default": "'<state>/testjobs.disable'",
+      "type": "str"
+    },
+    "enabled": {
+      "default": "False",
+      "type": "bool"
+    },
+    "header": {
+      "default": "'x-pool-test-token'",
+      "type": "str"
+    },
+    "job_root": {
+      "default": "'<state>/testjobs'",
+      "type": "str"
+    },
+    "max_jobs": {
+      "default": "32",
+      "type": "int"
+    },
+    "policy": {
+      "default": "TestJobsPolicy(min_idle_s=300.0, ttft_p95_ceiling_s=30.0, cpu_min_idle_s=15.0, queue_short_s=20.0, retry_after_s=15.0, retry_after_max_s=60.0, drain_s=20.0, kill_grace_s=10.0, settle_s=10.0, tick_s=2.0, ttft_window_n=50, require_engine_stopped=False, cpu_requires_healthy=True)",
+      "type": "TestJobsPolicy"
+    },
+    "token_credential": {
+      "default": "''",
+      "type": "str"
+    },
+    "token_env": {
+      "default": "''",
+      "type": "str"
+    },
+    "token_file": {
+      "default": "''",
+      "type": "str"
+    }
+  },
+  "TestJobsPolicy": {
+    "cpu_min_idle_s": {
+      "default": "15.0",
+      "type": "float"
+    },
+    "cpu_requires_healthy": {
+      "default": "True",
+      "type": "bool"
+    },
+    "drain_s": {
+      "default": "20.0",
+      "type": "float"
+    },
+    "kill_grace_s": {
+      "default": "10.0",
+      "type": "float"
+    },
+    "min_idle_s": {
+      "default": "300.0",
+      "type": "float"
+    },
+    "queue_short_s": {
+      "default": "20.0",
+      "type": "float"
+    },
+    "require_engine_stopped": {
+      "default": "False",
+      "type": "bool"
+    },
+    "retry_after_max_s": {
+      "default": "60.0",
+      "type": "float"
+    },
+    "retry_after_s": {
+      "default": "15.0",
+      "type": "float"
+    },
+    "settle_s": {
+      "default": "10.0",
+      "type": "float"
+    },
+    "tick_s": {
+      "default": "2.0",
+      "type": "float"
+    },
+    "ttft_p95_ceiling_s": {
+      "default": "30.0",
+      "type": "float"
+    },
+    "ttft_window_n": {
+      "default": "50",
+      "type": "int"
+    }
+  },
+  "UnitCfg": {
+    "arch": {
+      "default": "'cuda'",
+      "type": "str"
+    },
+    "host": {
+      "default": "''",
+      "type": "str"
+    },
+    "rpc": {
+      "default": "''",
+      "type": "str"
+    },
+    "shared": {
+      "default": "False",
+      "type": "bool"
+    },
+    "thermal_gate": {
+      "default": "False",
+      "type": "bool"
+    },
+    "thermal_power_cap_w": {
+      "default": "238.0",
+      "type": "float"
+    },
+    "thermal_sclk_mhz": {
+      "default": "2075",
+      "type": "int"
+    },
+    "vram_gib": {
+      "default": "0.0",
+      "type": "float"
+    }
+  },
+  "UnitModePolicy": {
+    "busy_threshold_requests": {
+      "default": "4",
+      "type": "int"
+    },
+    "demand_window_s": {
+      "default": "300.0",
+      "type": "float"
+    },
+    "drain_timeout_s": {
+      "default": "180.0",
+      "type": "float"
+    },
+    "eval_interval_s": {
+      "default": "5.0",
+      "type": "float"
+    },
+    "fail_backoff_s": {
+      "default": "120.0",
+      "type": "float"
+    },
+    "min_mode_s": {
+      "default": "120.0",
+      "type": "float"
+    },
+    "switch_min_dwell_s": {
+      "default": "10.0",
+      "type": "float"
+    },
+    "switch_min_requests": {
+      "default": "1",
+      "type": "int"
+    },
+    "switch_timeout_s": {
+      "default": "180.0",
+      "type": "float"
+    }
+  },
+  "UnitsCfg": {
+    "actuator": {
+      "default": "ActuatorCfg(enabled=False, start_timeout_s=300.0, stop_timeout_s=150.0, action_timeout_s=90.0, command=['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', '{host}', 'unit', '{action}', '{unit}'], engines={})",
+      "type": "ActuatorCfg"
+    },
+    "admission": {
+      "default": "AdmissionCfg(enabled=False, mem_floor_mib=4096.0, cpu_load_max=0.85, sample_ttl_s=1.0, fail_open=False, offload_backends=[])",
+      "type": "AdmissionCfg"
+    },
+    "default_mode": {
+      "default": "'M-sep'",
+      "type": "str"
+    },
+    "drain_timeout_s": {
+      "default": "180.0",
+      "type": "float"
+    },
+    "enabled": {
+      "default": "False",
+      "type": "bool"
+    },
+    "eval_interval_s": {
+      "default": "5.0",
+      "type": "float"
+    },
+    "handoff": {
+      "default": "HandoffV4Cfg(enabled=False, min_tokens=8192, family='mainline-v1.0.0+fork', kv_layout='upstream-v1.0.0-rotation', state_version=4, state_versions_aceitos=[], cache_type_k='q8_0', cache_type_v='q4_0', allow_same_unit=False, timeout_s=180.0, per_product={})",
+      "type": "HandoffV4Cfg"
+    },
+    "mode_dwell_s": {
+      "default": "10.0",
+      "type": "float"
+    },
+    "mode_fail_backoff_s": {
+      "default": "120.0",
+      "type": "float"
+    },
+    "mode_min_s": {
+      "default": "120.0",
+      "type": "float"
+    },
+    "mode_switch_timeout_s": {
+      "default": "180.0",
+      "type": "float"
+    },
+    "modes": {
+      "default": "{}",
+      "type": "dict[str, ParkModeCfg]"
+    },
+    "on_demand": {
+      "default": "OnDemandCfg(enabled=False, profiles=[])",
+      "type": "OnDemandCfg"
+    },
+    "policy": {
+      "default": "UnitModePolicy(demand_window_s=300.0, switch_min_dwell_s=10.0, switch_min_requests=1, min_mode_s=120.0, busy_threshold_requests=4, drain_timeout_s=180.0, switch_timeout_s=180.0, fail_backoff_s=120.0, eval_interval_s=5.0)",
+      "type": "UnitModePolicy"
+    },
+    "products": {
+      "default": "{}",
+      "type": "dict[str, ProductCfg]"
+    },
+    "scheduler": {
+      "default": "SchedulerCfg(enabled=False, max_queue_depth=128, interactive_timeout_s=120.0, batch_timeout_s=1800.0, batch_max_wait_boost_s=30.0, max_consecutive_interactive=4, migration_saturation_wait_s=5.0, allow_cold_fallback=True, checkpoint_on_turn=True, require_engine_on_gpu=True, health_fail_closed=False, rx_thermal_gate=True, rx_thermal_power_cap_w=238.0, rx_thermal_sclk_mhz=2075, rx_thermal_sclk_levels=['2'], rx_thermal_units=['u-rx'], rx_sysfs_root='', rx_expected_uuid='', gpu_log_paths={}, gpu_vram_min_gib=0.5, health_bridge_url='', health_bridge_engines={}, health_bridge_timeout_s=2.0, health_bridge_max_age_s=10.0, health_bridge_expected_uuid='', health_bridge_absent_after=2, health_bridge_absent_hold_s=45.0, health_bridges=[], gpu_queue_sources={}, gpu_window_restore_s=30.0, gpu_window_unknown_retry_s=60, gpu_window_poll_s=0.5, gpu_window_demand_hold_s=90.0, gpu_window_idle_return_s=300.0, gpu_window_products={}, request_id_ttl_s=300.0, request_id_max_entries=4096, vault=VaultCfg(max_bytes=21474836480, ttl_s=21600.0, sweep_s=30.0, tmpfs_bytes=0, handoff_slack_bytes=2147483648, min_free_bytes=2147483648, index=VaultIndexCfg(enabled=False, history=True, dir='', max_rows=20000, orphan_grace_s=0.0), cold=VaultColdCfg(enabled=False, dir='/kvslots-cold/vault', cap_bytes=103079215104, ttl_s=172800.0, verify_async=True)), virtual_slots=VirtSlotsCfg(enabled=False, host_cap_bytes=0, min_park_tokens=4096, max_park_bytes=3758096384, restore_mbps=950.0, save_mbps=1030.0, profile='', kv_bytes_per_token=0, backends=[], products=[], refuse_on_save_failure=True, reconcile_timeout_s=5.0, boot_timeout_s=20.0, reconcile_parallel=True))",
+      "type": "SchedulerCfg"
+    },
+    "units": {
+      "default": "{}",
+      "type": "dict[str, UnitCfg]"
+    }
+  },
+  "VaultCfg": {
+    "cold": {
+      "default": "VaultColdCfg(enabled=False, dir='/kvslots-cold/vault', cap_bytes=103079215104, ttl_s=172800.0, verify_async=True)",
+      "type": "VaultColdCfg"
+    },
+    "handoff_slack_bytes": {
+      "default": "2147483648",
+      "type": "int"
+    },
+    "index": {
+      "default": "VaultIndexCfg(enabled=False, history=True, dir='', max_rows=20000, orphan_grace_s=0.0)",
+      "type": "VaultIndexCfg"
+    },
+    "max_bytes": {
+      "default": "21474836480",
+      "type": "int"
+    },
+    "min_free_bytes": {
+      "default": "2147483648",
+      "type": "int"
+    },
+    "sweep_s": {
+      "default": "30.0",
+      "type": "float"
+    },
+    "tmpfs_bytes": {
+      "default": "0",
+      "type": "int"
+    },
+    "ttl_s": {
+      "default": "21600.0",
+      "type": "float"
+    }
+  },
+  "VaultColdCfg": {
+    "cap_bytes": {
+      "default": "103079215104",
+      "type": "int"
+    },
+    "dir": {
+      "default": "'/kvslots-cold/vault'",
+      "type": "str"
+    },
+    "enabled": {
+      "default": "False",
+      "type": "bool"
+    },
+    "ttl_s": {
+      "default": "172800.0",
+      "type": "float"
+    },
+    "verify_async": {
+      "default": "True",
+      "type": "bool"
+    }
+  },
+  "VaultIndexCfg": {
+    "dir": {
+      "default": "''",
+      "type": "str"
+    },
+    "enabled": {
+      "default": "False",
+      "type": "bool"
+    },
+    "history": {
+      "default": "True",
+      "type": "bool"
+    },
+    "max_rows": {
+      "default": "20000",
+      "type": "int"
+    },
+    "orphan_grace_s": {
+      "default": "0.0",
+      "type": "float"
+    }
+  },
+  "VirtSlotsCfg": {
+    "backends": {
+      "default": "[]",
+      "type": "list[str]"
+    },
+    "boot_timeout_s": {
+      "default": "20.0",
+      "type": "float"
+    },
+    "enabled": {
+      "default": "False",
+      "type": "bool"
+    },
+    "host_cap_bytes": {
+      "default": "0",
+      "type": "int"
+    },
+    "kv_bytes_per_token": {
+      "default": "0",
+      "type": "int"
+    },
+    "max_park_bytes": {
+      "default": "3758096384",
+      "type": "int"
+    },
+    "min_park_tokens": {
+      "default": "4096",
+      "type": "int"
+    },
+    "products": {
+      "default": "[]",
+      "type": "list[str]"
+    },
+    "profile": {
+      "default": "''",
+      "type": "str"
+    },
+    "reconcile_parallel": {
+      "default": "True",
+      "type": "bool"
+    },
+    "reconcile_timeout_s": {
+      "default": "5.0",
+      "type": "float"
+    },
+    "refuse_on_save_failure": {
+      "default": "True",
+      "type": "bool"
+    },
+    "restore_mbps": {
+      "default": "950.0",
+      "type": "float"
+    },
+    "save_mbps": {
+      "default": "1030.0",
+      "type": "float"
+    }
+  }
+}

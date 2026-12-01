@@ -38,7 +38,7 @@ import pytest
 from pool_proxy.app import App, slot_payload
 from pool_proxy import config as cfgmod
 from pool_proxy.config import validate as cfgvalidate
-from pool_proxy.router import Pool, QueueTimeout
+from pool_proxy.routing import Pool, QueueTimeout
 from pool_proxy.scheduler import AdmissionLease
 
 CONFIG = "deploy/config-r1-candidate.yaml"

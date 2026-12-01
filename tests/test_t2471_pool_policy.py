@@ -29,13 +29,14 @@ import pytest
 import yaml
 
 from bench.harness import make_rig
-from pool_proxy import counters as countersmod
+from pool_proxy.obs import counters as countersmod
 from pool_proxy.config import from_dict
 from pool_proxy.config.schema import SttOnDemandCfg
 from pool_proxy.scheduler import GlobalScheduler
 from pool_proxy.stt import SMALL
 from test_stt import form, mock_gpu, post, service  # noqa: F401 (fixtures reexportadas)
 from test_t2441_stt_wait import table, timed
+from conftest import assert_subset
 from test_t2447_stt_hedge import table_until
 
 LIVE = Path(__file__).resolve().parents[1] / 'deploy/config-t2318-combined.yaml'
@@ -234,7 +235,9 @@ async def test_hedge_totals_go_into_the_counters_snapshot(service, monkeypatch, 
             # importa é o RETRATO levar os dois números
             stt.discarded_cpu_s = 1.25
             bloco = stt.counters_payload()
-            assert bloco == {'discarded_cpu_s': 1.25, 'hedges_total': 1}
+            # t2480/F-220: o retrato e' aditivo (o lote novo pode acrescentar chaves)
+            assert_subset(bloco, {'discarded_cpu_s': 1.25, 'hedges_total': 1},
+                          onde='counters_payload.stt')
             # o retrato do App carrega o bloco...
             fake = p.app.scheduler
             p.app.scheduler = None        # este teste não sobe `virtual_slots`
@@ -438,8 +441,12 @@ async def test_start_watchdog_off_keeps_the_old_behaviour(tmp_path, monkeypatch)
         assert rig.app.startup['timed_out'] is False and rig.app.startup['cause'] is None
         async with rig.http.get(rig.url + '/stats') as r:
             body = await r.json()
-        assert body['startup'] == {'timeout_s': 0.0, 'stage': 'ready',
-                                   'timed_out': False, 'cause': None}
+        assert_subset(body['startup'], {'timeout_s': 0.0, 'stage': 'ready',
+                                        'timed_out': False, 'cause': None,
+                                        # t2480/F-218: um retry unico, usado ou nao
+                                        'attempts': 1, 'retried': False,
+                                        'stages_pending': []},
+                      onde='stats.startup')
     finally:
         await rig.stop()
 

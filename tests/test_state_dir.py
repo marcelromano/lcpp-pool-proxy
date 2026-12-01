@@ -1,6 +1,7 @@
 import pytest
 
-from pool_proxy import config as cfgmod, paths, routerctl
+from pool_proxy import config as cfgmod, routerctl
+from pool_proxy.obs import paths
 
 
 @pytest.fixture

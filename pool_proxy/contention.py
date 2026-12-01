@@ -12,8 +12,10 @@ import sqlite3
 import time
 from pathlib import Path
 
-from . import request_log, slot_affinity
-from .router import mark_dirty, forget_dirty
+from .kv import snapshot as snaps
+from .obs import request_log
+from .routing import slotselect
+from .routing.pool import forget_dirty, mark_dirty
 
 log = logging.getLogger("pool_proxy.contention")
 
@@ -79,7 +81,7 @@ class ContentionHandoff:
         if slot not in candidates:
             # Sem prova de onde o prefixo desta conversa esta: o slot menos recente e' o que
             # menos se perde. Nunca escolher um slot que ja' se sabe ocupado por ela.
-            slot = slot_affinity.lru_slot(candidates, st.slot_used)
+            slot = slotselect.lru_slot(candidates, st.slot_used)
         st.slot_busy.add(slot)
         return slot
 
@@ -88,24 +90,14 @@ class ContentionHandoff:
 
         Sem isso o LRU alterna os slots a cada turno (t1843: `selected slot by id 0,1,0,1,0`
         no mi50-router, ~10,7k tokens de prefill repetido por turno). A ordem da prova mora
-        no modulo unico `slot_affinity` (probe -> `slot_sid` -> indice de sessoes), o mesmo
-        usado pelo caminho low (`App._low_session_slot`): as duas copias divergiram na t1843.
+        no dono unico `routing/slotselect.py` (probe -> `slot_sid` -> indice de sessoes), o
+        mesmo usado pelo caminho low (`LowBandMixin._low_session_slot`): as duas copias
+        divergiram na t1843 e a evidencia tambem passou a ser coletada la' (S17).
         """
         if not getattr(self.s, 'contention_slot_sticky', True):
             return None
-        free = [k for k in range(st.cfg.np) if k not in st.slot_busy]
-        if not free:
-            return None
-        sessions = getattr(self.app, 'sessions', None)
-        sid = sessions.sid(info) if sessions is not None else None
-        snapshot_slot = None
-        if sid is not None:
-            entry = sessions.lookup(info)
-            if entry and entry.get('origin') == st.cfg.name:
-                snapshot_slot = (entry.get('origin_slot') or (None, None))[1]
-        return slot_affinity.choose_slot(
-            free, name=st.cfg.name, info=info, sid=sid, slot_sid=st.slot_sid,
-            slot_used=st.slot_used, snapshot_slot=snapshot_slot).slot
+        choice = slotselect.choose_for(self.app, st, info)
+        return choice.slot
 
     async def save(self, st, info, slot):
         if slot is None or not self.enabled():
@@ -131,8 +123,8 @@ class ContentionHandoff:
                 if tiers:
                     usage = (await asyncio.to_thread(tiers.store.stats))['hot_bytes']
                 else:
-                    root = Path(self.s.handoff_source_dir)
-                    usage = sum(p.stat().st_size for p in root.glob("sess-*") if p.is_file())
+                    # t2509/S18: uso REAL do namespace `sess-*` (familia inteira) num dono so'
+                    usage = snaps.usage_bytes(self.s.handoff_source_dir, snaps.SESSION_PREFIX)
             except OSError:
                 usage = -1
             log.info("contention: snapshot backend=%s slot=%s tokens=%s save_s=%.3f bytes=%s disk_bytes=%s limit_bytes=%s",

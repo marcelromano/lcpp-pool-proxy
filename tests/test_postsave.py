@@ -5,7 +5,7 @@ import pytest
 
 from test_contention import prepared, release, MESSAGES, NEXT, setup_pair
 from pool_proxy.postsave import PostResponseSaves
-from pool_proxy.router import RequestInfo
+from pool_proxy.routing import RequestInfo
 
 
 @pytest.mark.parametrize('stream', [False, True])

@@ -13,7 +13,7 @@ settings:
   spill_after_s: 600
 backends:
   - name: mi50-router
-    url: http://mi50-host:8024
+    url: http://10.0.0.65:8024
     key_env: POOL_KEY_MI50      # vazio no teste (router sem --api-key)
     router: true
     slotops_ledger_dir: /var/lib/pool-proxy/slot-operations

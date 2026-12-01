@@ -41,7 +41,7 @@ from test_r0_scheduler import (  # noqa: E402  (harness do R0 reaproveitado)
 )
 
 from pool_proxy import config as cfgmod  # noqa: E402
-from pool_proxy.metrics import Metrics  # noqa: E402
+from pool_proxy.obs.metrics import Metrics  # noqa: E402
 from pool_proxy.scheduler import GlobalScheduler  # noqa: E402
 from pool_proxy.units import UnitRouter  # noqa: E402
 

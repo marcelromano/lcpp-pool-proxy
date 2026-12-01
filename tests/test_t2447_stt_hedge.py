@@ -24,6 +24,7 @@ import yaml
 
 from pool_proxy.config import from_dict
 from pool_proxy.config.schema import SttOnDemandCfg
+from conftest import assert_subset
 from pool_proxy.stt import SMALL, TURBO
 from test_stt import form, mock_gpu, post, service  # noqa: F401 (fixtures reexportadas)
 from test_t2441_stt_wait import table, timed
@@ -341,10 +342,13 @@ async def test_stats_stt_hedge_block_reports_the_last_outcome(service, monkeypat
         try:
             await post(p)
             bloco = stt.snapshot()['hedge']
-            assert bloco == {'enabled': True, 'eta_limit_s': 4.0, 'last': stt.hedge_last,
-                             # t2460/F-163: custo acumulado e hedges da ultima hora
-                             # t2471/F-198: total acumulado (sobrevive ao restart)
-                             'discarded_cpu_s': 0.0, 'hedges_1h': 1, 'hedges_total': 1}
+            # t2480/F-220: contrato aditivo — o lote novo que acrescentar chave nao reprova
+            assert_subset(bloco, {
+                'enabled': True, 'eta_limit_s': 4.0, 'last': stt.hedge_last,
+                # t2460/F-163: custo acumulado e hedges da ultima hora
+                # t2471/F-198: total acumulado (sobrevive ao restart)
+                'discarded_cpu_s': 0.0, 'hedges_1h': 1, 'hedges_total': 1,
+            }, onde='stats.stt.hedge')
             assert bloco['last']['backend'] == 'cpu'
             assert bloco['last']['reason'] == 'window'
             assert bloco['last']['cpu_s'] is not None

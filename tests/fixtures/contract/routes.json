@@ -1,0 +1,16 @@
+[
+  "GET /health",
+  "GET /metrics",
+  "GET /pool/setup",
+  "GET /slots",
+  "GET /stats",
+  "GET /v1/models",
+  "POST /inference",
+  "POST /pool/drain",
+  "POST /pool/resume",
+  "POST /pool/setup",
+  "POST /v1/audio/transcriptions",
+  "POST /v1/chat/completions",
+  "POST /v1/embeddings",
+  "POST /v1/ocr"
+]

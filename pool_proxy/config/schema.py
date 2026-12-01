@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from ..paths import state_path
+from ..obs.paths import state_path
 
 
 @dataclass
@@ -102,7 +102,7 @@ class Handoff35:
     max_cached_tokens: int = 8192        # cache util no MI50: acima disto nao vale a troca
     source: str = "rtx3090-27b"          # backend que cede a placa (parado com dreno)
     target: str = "mi50-router"          # backend que decodifica
-    ctl_url: str = "http://rtx3090-host:8017"    # prefill35-ctl no LXC rtx3090-host
+    ctl_url: str = "http://10.0.0.66:8017"    # prefill35-ctl no LXC rtx3090-host
     ctl_key_env: str = "POOL_KEY_PREFILL35"
     ctl_timeout_s: float = 120.0
     open_timeout_s: float = 300.0        # stop 27B + load 35B (~13 s medidos; folga p/ VRAM fria)
@@ -172,7 +172,7 @@ class TestJobsBoard:
     # t1767: executor co-localizado com a placa (mi50-host/rtx3090-host). Sem ele o pool no control-host nao tem
     # como rodar um job de GPU (t1762 §5.1): `allow_gpu_jobs` so pode ser true com executor.
     allow_gpu_jobs: bool = False
-    executor_url: str = ""              # ex.: http://mi50-host:8110 (so IP interno)
+    executor_url: str = ""              # ex.: http://10.0.0.65:8110 (so IP interno)
     executor_job_root: str = ""         # allowlist do comando NO CT da placa (mesma regra do job_root)
     executor_timeout_s: float = 10.0    # teto por chamada HTTP ao executor
     executor_probe_s: float = 3.0       # cache do /health do executor (sinal de admissao)
@@ -329,6 +329,65 @@ class HandoffV4Cfg:
 
 
 @dataclass
+class VaultIndexCfg:
+    """t2503/F-298: indice **duravel** do cofre, reusando a tabela `snapshot_index`.
+
+    O indice do cofre (`SessionVault`) e' em memoria: todo restart do pool esquece as
+    sessoes e o `prune_orphan_snapshots` apaga os `unit-*.bin` 60 s depois (88 snapshots
+    em 7 dias, medido na t2501 §1.2). Com `enabled`, cada snapshot indexado e' gravado em
+    `snapshot_index` (`kind='session'`) num sqlite proprio dentro do diretorio do cofre e o
+    boot **recupera** as sessoes antes de qualquer poda.
+
+    Flag OFF por padrao: recuperar sessoes muda o comportamento do restart (deixa de
+    apagar KV bom), o que nao e' inerte; o criterio de ligar esta' no RESULT da t2503.
+    Qualquer erro de leitura/escrita cai no comportamento anterior (nada de novo e'
+    apagado por causa do indice).
+
+    `dir` vazio = `<estado do processo>/vault-index` (disco, nao o tmpfs do cofre): o
+    indice tem de sobreviver ao restart do processo **e** ao remount do `/kvslots`, e o
+    tmpfs de 32 GiB e' o recurso escasso que a feature existe para aliviar.
+
+    `history` (independente de `enabled`) grava o historico de despejos por motivo no
+    mesmo sqlite: `vault.evictions` zera a cada restart e a t2501 §1 precisou de `grep` no
+    journal para agregar 7 dias.
+    """
+    enabled: bool = False
+    history: bool = True
+    dir: str = ""                    # vazio = `<estado>/vault-index`
+    max_rows: int = 20000             # teto de linhas do historico (poda as mais velhas)
+    #: t2509 #4: carencia da poda de orfaos (`prune_orphan_snapshots`) quando o indice
+    #: esta' ligado. `0` = automatico: **300 s** com o indice (o padrao de 60 s continua
+    #: com ele desligado). Com o indice, a posse e' decidida pela lista gravada no sqlite,
+    #: mas o arquivo existe no tmpfs ANTES da linha (o `_vault_index_put` acontece depois
+    #: do save — ate ~20 s para 262k no 35B, mais a cadencia de 30 s da varredura): uma
+    #: janela maior impede que um save em curso pareca orfao. Nome citado pelo indice
+    #: nunca e' podado em nenhum dos casos.
+    orphan_grace_s: float = 0.0
+
+
+@dataclass
+class VaultColdCfg:
+    """t2503/F-298: rebaixamento do cofre para o tier frio (plugin, flag OFF).
+
+    Em vez de `unlink()` no `_evict_snapshot`, o snapshot vira uma **geracao imutavel** em
+    `<dir>/<generation>/state.bin` + `manifest.json` (mecanica do `TierStore` t1780-t1784,
+    sem o contrato de engine que as engines nao anunciam). O teto/TTL do frio apagam **so**
+    o expirado: apagar o frio e' perder a sessao, que e' o que o plugin existe para evitar.
+
+    Kill switch: `enabled: false` (volta ao `unlink()` de hoje; o diretorio frio nao e'
+    tocado). `cap_bytes`/`ttl_s` <= 0 desligam o teto/TTL correspondentes.
+
+    O dono condicionou o LIGAR a' recuperacao da redundancia do `tank` (F-305: 1 disco
+    FAULTED em raidz1): implementado e desligado, como pedido.
+    """
+    enabled: bool = False
+    dir: str = "/kvslots-cold/vault"    # namespace proprio (nao colide com o do tier)
+    cap_bytes: int = 96 * 1024 ** 3     # 96 GiB (pior semana medida = 49,41 GiB)
+    ttl_s: float = 48 * 3600.0          # 48 h cobre 100% dos retornos observados (t2501 §1.5)
+    verify_async: bool = True           # sha256 fora do caminho quente; falha = quarentena
+
+
+@dataclass
 class VaultCfg:
     """Cofre de snapshots v4 do scheduler: TTL, LRU e teto em bytes (t2155).
 
@@ -336,10 +395,64 @@ class VaultCfg:
     host, dividido com o handoff legado). Sem politica, cada sessao guardava o seu arquivo
     (~1,2 GB) para sempre e o tmpfs enchia. `max_bytes`/`ttl_s` <= 0 desligam a politica
     correspondente (kill switch); o despejo so cai sobre snapshot de sessao ociosa.
+
+    t2503: o orcamento do tmpfs passa a morar **num lugar so'** (`budget_report()`):
+    `max_bytes` (cofre) + `settings.low_session_max_bytes` (sessoes da faixa low) +
+    `handoff_slack_bytes` (folga do handoff legado) <= `tmpfs_bytes`. O valor de
+    `tmpfs_bytes` e' declarado na config (`0` = nao declarado: o App confere contra o mount
+    real na subida e so' avisa). Nenhum valor vivo muda.
     """
     max_bytes: int = 20 * 1024 ** 3   # 20 GiB
     ttl_s: float = 6 * 3600.0         # 6 h desde o ultimo acesso
     sweep_s: float = 30.0             # intervalo da varredura no ciclo do scheduler
+    # t2503/F-298: orcamento explicito do tmpfs (sugestao #7 da t2501). `tmpfs_bytes` = 0
+    # desliga a validacao de config (o App ainda confere contra `statvfs` e avisa).
+    tmpfs_bytes: int = 0
+    handoff_slack_bytes: int = 2 * 1024 ** 3   # folga do handoff legado (t2154)
+    #: t2503 passo 0 (b): folga **viva** exigida no tmpfs antes de qualquer save/park do
+    #: cofre. Sem ela o save nao chama a engine: despeja LRU e, se ainda faltar, recusa
+    #: (`no_space`). Em 30/11 18:21 o `/kvslots` chegou a 32/32 GiB e o save caiu em ENOSPC
+    #: (27B e 35B) com 503 para o cliente. `0` desliga a guarda (comportamento anterior).
+    #: O default espelha `settings.low_session_min_free_bytes` (a mesma folga do handoff).
+    min_free_bytes: int = 2 * 1024 ** 3
+    index: VaultIndexCfg = field(default_factory=VaultIndexCfg)
+    cold: VaultColdCfg = field(default_factory=VaultColdCfg)
+
+    def budget_report(self, low_session_max_bytes: int, floor_bytes: int = 0,
+                      floor_source: str = "") -> dict:
+        """Retrato do orcamento do tmpfs (t2503/F-298; sugestao #7 da t2501).
+
+        Uma conta, um lugar: `cofre + low_session + folga do handoff + folga viva` contra o
+        tamanho do `/kvslots`. `fits` e' `None` quando o tamanho do mount nao foi declarado
+        — nesse caso o `App` confere contra o `statvfs` real na subida.
+
+        t2511 #4 (sugestao #4 da t2509): a **folga viva** do tmpfs (`min_free_bytes`
+        resolvido por `kv/snapshot.py::min_free_bytes`, o mesmo numero que o save exige)
+        entra na conta. Antes ela ficava de fora: com 28 GiB de tetos + 2 GiB de folga em
+        32 GiB o relatorio dizia "cabe" e o primeiro save que precisasse dos 2 GiB de folga
+        recusava (`no_space`) com o `/stats` afirmando o contrario. A validacao de config
+        (`config/validate.py::_vault_budget`) continua sobre os **tetos declarados**: a
+        folga e' resolvida em tempo de execucao (settings > vault > low_session) e um erro
+        de config ali impediria o boot por um numero que ainda pode mudar.
+        """
+        low = max(0, int(low_session_max_bytes or 0))
+        folga = max(0, int(floor_bytes or 0))
+        total = (max(0, int(self.max_bytes)) + low + max(0, int(self.handoff_slack_bytes))
+                 + folga)
+        tmpfs = int(self.tmpfs_bytes or 0)
+        return {
+            "declared": tmpfs > 0,
+            "tmpfs_bytes": tmpfs,
+            "vault_max_bytes": int(self.max_bytes),
+            "low_session_max_bytes": low,
+            "handoff_slack_bytes": int(self.handoff_slack_bytes),
+            # t2511 #4: a folga viva exigida pelo save (`min_free_bytes` resolvido) e a
+            # chave que a decidiu, as mesmas do `/stats.scheduler.vault.floor`.
+            "min_free_bytes": folga,
+            "min_free_source": str(floor_source or ""),
+            "budget_bytes": total,
+            "fits": None if tmpfs <= 0 else bool(total <= tmpfs),
+        }
 
 
 @dataclass
@@ -363,6 +476,12 @@ class VirtSlotsCfg:
     """
     enabled: bool = False
     host_cap_bytes: int = 0            # 0 = teto do cofre (vault.max_bytes)
+    #: t2503 passo 0 (a): sessao menor que isto **nao** e' estacionada no cofre — o slot e'
+    #: liberado sem save. O Hermes faz ~100 chamadas one-shot/2 h (prompt ~560 tokens) e cada
+    #: uma virava uma sessao que estacionava ~200 MB (o overhead fixo de 188,5 MiB do 35B
+    #: medido na t2311): 61 arquivos = 13,6 GiB de tmpfs em 30/11. `0` desliga a regra
+    #: (comportamento anterior) e tokens desconhecidos (0) tambem nao sao descartados.
+    min_park_tokens: int = 4096
     #: Teto por sessao despejada (0 = sem teto). Default = pior caso medido do 35B: o slot
     #: cheio (262 144 tokens) tem 3 433 MiB de snapshot (`188,5 MiB + 12 980 B/token`) e
     #: volta em ~3,8 s (~950 MB/s); 3,5 GiB = 3 758 096 384 B cobrem o teto com folga.
@@ -576,6 +695,32 @@ class OnDemandSetupCfg:
     hold: bool = True
     retry_after_s: int = 30
     demand_ttl_s: float = 600.0
+    # ---- t2487: histerese da VOLTA (anti-flap) --------------------------------
+    # O incidente de 29/11 (4 trocas medidas em 9 min, 74-118 s cada) tem uma causa unica:
+    # um pedido do produto do setup de VOLTA que entra na fila durante o setup novo (o 35B
+    # que o `hold` segura por `wait_s`) derrubava o setup assim que `min_dwell_s` passava —
+    # `idle_s` nunca chegava a valer. Os tres campos abaixo sao o custo da troca cobrado
+    # de quem pede a volta; zero em todos eles = comportamento antigo (t2198/t2317).
+    #: A volta por demanda do setup de volta (`on-demand-back`) so' acontece quando essa
+    #: demanda JA' esta' na fila ha' pelo menos isto (persistencia real, nao um turno
+    #: isolado). E' a idade do pedido mais antigo do produto de volta, nao "desde que o
+    #: ciclo olhou". 0 = volta no primeiro ciclo apos `min_dwell_s` (comportamento antigo).
+    back_demand_persist_s: float = 0.0
+    #: A volta (por demanda OU por ociosidade) tambem espera o produto EXCLUSIVO do setup
+    #: atual ficar isto sem uso: nao se derruba uma sessao viva do dono por um turno de
+    #: outro produto. 0 = nao olha o uso (comportamento antigo).
+    back_min_idle_s: float = 0.0
+    #: Piso de tempo entre DUAS trocas automaticas deste perfil, contado do FIM da
+    #: anterior; vale nas duas direcoes. 0 = desligado. Ver `flap_*` para o cooldown.
+    min_switch_interval_s: float = 0.0
+    #: Detector de flapping: mais de `flap_max_switches` trocas em `flap_window_s` sao
+    #: flapping (a definicao operacional da metrica, 2 em 15 min). Ao disparar, a ENTRADA
+    #: no setup sob demanda fica bloqueada `flap_cooldown_s`: quem manda no parque e' a
+    #: producao (`back_setup`) e o cliente do produto sob demanda leva o 503 + Retry-After
+    #: que o perfil ja' declara. 0 = sem cooldown.
+    flap_window_s: float = 900.0
+    flap_max_switches: int = 2
+    flap_cooldown_s: float = 0.0
 
 
 @dataclass
@@ -726,6 +871,32 @@ class SttOnDemandCfg:
     # continua derrubando o sidecar na hora.
     idle_policy: str = "idle"
     idle_max_s: float = 1800.0
+    # t2474: nome da perna na cadeia (`X-Pool-STT-Backend` e `/stats.stt.chain`). Vazio =
+    # o nome do servico. A perna primaria precisa continuar respondendo `whisper-turbo`
+    # enquanto houver cliente lendo o header.
+    name: str = ""
+    # t2474: PORTAO DA PLACA da perna (default desligado = comportamento da t2437..t2471).
+    # A MI50 do mi50-host divide os 16 GiB com o 35B do rx-host: a perna so' sobe se a ponte
+    # read-only publicar `vram_free_mib >= min_free_mib` e `junction_c < max_junction_c`
+    # (e o vigia de juncao sem alerta). Leitura ausente/ilegivel = `gate_unknown`
+    # (fail-closed): a cadeia responde pela proxima perna / CPU.
+    probe_url: str = ""
+    min_free_mib: int = 0
+    #: t2474: piso de VRAM livre EM VOO (com o sidecar quente). E' outro numero: o piso de
+    #: subida vale ANTES de carregar o modelo (~2 GiB de delta, t2467/t2474); em voo o que
+    #: precisa sobrar e' a reserva do VIZINHO (o 35B). 0 = sem piso em voo.
+    min_free_inflight_mib: int = 0
+    max_junction_c: float = 0.0
+    #: t2480/F-219: ALERTA de VRAM do COMPANHEIRO com este sidecar quente (MiB; 0 = off).
+    #: E' o mesmo numero da unit do sidecar (`WHISPER_MIN_FREE_MIB=4096` no rtx3090-host): com o
+    #: sidecar quente ja' consumindo ~2 GiB, abaixo disso o proximo `start` falharia e o 27B
+    #: pode estar a caminho do OOM. So' observa (`pool_stt_leg_warm_vram_low` + warning): nao
+    #: derruba nada — quem derruba o sidecar em voo e' o `min_free_inflight_mib`.
+    warm_min_free_mib: int = 0
+    #: t2474: adota um sidecar de TERCEIRO que ja' responde `/health` (staging/medicao ou
+    #: unit gerida fora do pool): nao sobe/derruba, so' usa (com o veto de juncao e o piso
+    #: em voo). `false` (default) = o pool e' o dono do sidecar e reconcilia parando antes.
+    adopt_warm: bool = False
 
 
 @dataclass
@@ -737,6 +908,16 @@ class SttCfg:
     max_file_bytes: int = 25 * 1024**2
     max_requests: int = 4
     on_demand: SttOnDemandCfg = field(default_factory=SttOnDemandCfg)
+    # t2474: cadeia de pernas de GPU tentadas DEPOIS de `on_demand`, na ordem declarada
+    # (ex.: `whisper-turbo-mi50` na MI50 do mi50-host). A proxima perna so' e' tentada quando
+    # a anterior recusa/esta' indisponivel; o CPU (`cpu_url`) e' o piso e o hedge (t2447)
+    # dispara a perna da CPU quando TODAS as pernas de GPU recusam.
+    backup: list[SttOnDemandCfg] = field(default_factory=list)
+    # t2474: regra do dono (29/11) — nunca 3090 e MI50 com o whisper ligado ao mesmo
+    # tempo. `true` (default) faz a perna que vai subir derrubar as outras (`stop`) e
+    # recusar (`exclusive`) se alguma estiver com pedido em voo. `false` so' para medicao
+    # de duas pernas simultaneas.
+    one_engine: bool = True
 
 
 @dataclass
@@ -821,6 +1002,9 @@ class Settings:
     affinity_capacity: int = 50000
     probe_enabled: bool = True          # SlotProbe exp24 (sem exp24 cai no espelho local)
     probe_slots_timeout_s: float = 0.8  # /slots passa pela fila do servidor: timeout baixo
+    #: Cache do `/slots` do `ServerSlotProbe` — e, desde a t2511, tambem do piso de park do
+    #: cofre (`virtual_slots.min_park_tokens`): num lote de despejos a mesma leitura decide
+    #: sobre N vitimas, entao N despejos custam 1 RTT em vez de N. `0` desliga o cache.
     probe_slots_ttl_s: float = 1.5
     probe_tokenize_timeout_s: float = 3.0
     probe_cache_size: int = 256         # LRU de tokenizacao por hash do corpo
@@ -845,7 +1029,15 @@ class Settings:
     low_handoff_min_tokens: int = 8192
     low_handoff_est_factor: float = 1.0  # estimativa sem tokenizar sai 30-40% abaixo do real em contexto de agente
     low_handoff_wait_s: float = 0.0       # espera a origem ociosa (turnos low na 3090 duram segundos; prefill frio nas MI50, minutos)   # tokens a prefillar no destino (estimativa - estado restauravel) para valer
-    low_session_min_free_bytes: int = 2 * 1024**3  # folga minima no tmpfs antes de salvar (handoff usa o mesmo)
+    low_session_min_free_bytes: int = 2 * 1024**3  # folga minima no tmpfs antes de salvar (LEGADO: ver min_free_bytes)
+    #: t2509 #7 (sugestao #7 da t2501): a folga do tmpfs em UM lugar. `0` = nao declarada:
+    #: o valor sai de `units.scheduler.vault.min_free_bytes` (quando difere do default) ou
+    #: de `low_session_min_free_bytes` (nome legado) e, sem nenhum dos dois, do default de
+    #: 2 GiB — a resolucao mora em `kv/snapshot.py::min_free_bytes` e aparece no
+    #: `/stats.scheduler.vault.floor` com a chave que decidiu (`source`). Vale para todo
+    #: escritor de snapshot (cofre e sessoes da faixa low): antes eram dois numeros com o
+    #: mesmo significado e a divergencia encheu o tmpfs na t2154.
+    min_free_bytes: int = 0
     low_session_save_from: list[str] = field(default_factory=list)  # backends cujo save e seguro (MI50 split tensor: assert t43)
     low_wait_s: float = 1800.0          # espera maxima de um pedido low por um vao (inclui janelas de GPU)
     low_poll_s: float = 2.0

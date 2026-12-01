@@ -3,7 +3,7 @@ import asyncio
 from aiohttp import web
 
 from conftest import Fake
-from pool_proxy.probe import usable_prefix
+from pool_proxy.routing.probe import usable_prefix
 
 BLK = 256
 

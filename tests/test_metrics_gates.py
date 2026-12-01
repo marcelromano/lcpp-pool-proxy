@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import pytest
 from aiohttp import web
 from pool_proxy.app import App
-from pool_proxy.metrics import Metrics
+from pool_proxy.obs.metrics import Metrics
 from conftest import make_cfg
 
 ROUTE = '/v1/chat/completions'

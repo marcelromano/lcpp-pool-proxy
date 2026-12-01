@@ -23,6 +23,7 @@ from pathlib import Path
 
 import pytest
 
+from bench.fakes import FakePark
 from pool_proxy import config as cfgmod
 from pool_proxy.units import EndpointFacts, HostSample, ProductUnavailable, UnitRouter
 
@@ -36,69 +37,6 @@ GGUF_FN = ("/models/qwen3.8-flashnext-avalon-iq3ks/"
 
 BACKENDS = ("rtx3090-27b", "rtx3090-35b", "rx-27b", "amd-block-27b", "amd-block-35b",
             "mi50-router", "rx-flashnext")
-
-
-class FakePark:
-    def __init__(self, running=()):
-        self.present = {u: True for u in ("u-3090", "u-rx", "u-mi50")}
-        self.ready = {b: b in running for b in BACKENDS}
-        self.model: dict[str, str] = {}
-        self.resident: dict[tuple[str, str], int] = {}
-        self.saved: dict[tuple[str, str], int] = {}
-        self.events: list[tuple] = []
-        self.facts: dict[tuple[str, str], EndpointFacts] = {}
-        self.free: dict[str, int] = {}
-
-    def unit_available(self, unit):
-        return self.present.get(unit, True)
-
-    def backend_ready(self, backend):
-        return self.ready.get(backend, False)
-
-    def running_backends(self):
-        return {b for b, ok in self.ready.items() if ok}
-
-    def active_product(self, unit, candidates):
-        return self.model.get("mi50-router") if unit == "u-mi50" else None
-
-    async def endpoint_facts(self, backend, model=""):
-        return self.facts.get((backend, model))
-
-    def free_slots(self, backend, model=""):
-        return self.free.get(backend)
-
-    async def drain(self, backend, timeout):
-        self.events.append(("drain", backend))
-        return True
-
-    async def activate(self, backend, model=""):
-        self.events.append(("activate", backend, model))
-        self.ready[backend] = True
-        if model:
-            self.model[backend] = model
-
-    async def deactivate(self, backend):
-        self.events.append(("deactivate", backend))
-        self.ready[backend] = False
-
-    async def save_state(self, backend, model=""):
-        self.events.append(("save", backend, model))
-        tokens = self.resident.pop((backend, model), None)
-        if tokens is None:
-            return None
-        self.saved[(backend, model)] = tokens
-        return {"backend": backend, "model": model, "tokens": tokens}
-
-    async def restore_state(self, backend, state, model=""):
-        self.events.append(("restore", backend, model))
-        if not isinstance(state, dict):
-            return False
-        self.resident[(backend, model)] = state["tokens"]
-        return True
-
-    async def transfer_state(self, source, target, tokens, model="", timeout=180.0):
-        self.events.append(("transfer", source, target, model, tokens))
-        return True
 
 
 class Probe:
@@ -115,7 +53,7 @@ def load(path=LIVE):
 
 
 async def router(running=("rtx3090-27b", "amd-block-35b")):
-    park = FakePark(running=running)
+    park = FakePark(running=running, backends=BACKENDS, transfer_events=True)
     cfg = load()
     r = UnitRouter(cfg.settings.units, park, clock=__import__("time").monotonic,
                    host=Probe())
@@ -150,7 +88,7 @@ def test_modo_sfn_no_contrato_vivo():
 def test_backend_rx_flashnext_aponta_para_a_unit_e_a_porta_certas():
     cfg = load()
     be = [b for b in cfg.backends if b.name == "rx-flashnext"][0]
-    assert be.url == "http://rx-host:8003"
+    assert be.url == "http://10.0.0.167:8003"
     assert be.engine_id == "rx-flashnext"
     # t2216: ctx_max e' o ctx POR SLOT da engine (98304/2 = 49 152) e np 2 e' a admissao
     # (max_concurrency do backend: `Semaphore(np)` no BackendState). O np 4/c196608 da t2196

@@ -41,7 +41,7 @@ fenced. Engine health remains distinct from an intentional maintenance pause.
 The MI50/RTX3090 `Board.drain_cmd` invokes
 `python3 /usr/local/lib/parkpipe/parkpipe/window.py pool-drain <backend> --until-drained`;
 `resume_cmd` invokes `pool-resume`. It uses root-only `/etc/parkpipe-pool.env` containing
-`POOL_URL=http://pool-host:8100` and the dedicated `POOL_DRAIN_KEY` (plain unquoted
+`POOL_URL=http://10.0.0.201:8100` and the dedicated `POOL_DRAIN_KEY` (plain unquoted
 values, no shell expansion). Provision through the secret-management procedure, never
 in this repository.
 

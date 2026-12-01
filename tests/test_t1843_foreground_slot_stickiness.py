@@ -78,7 +78,7 @@ async def test_probe_que_viu_os_slots_manda_no_registro_local(env, tmp_path):
     convo = await turn(p, PROMPT)
     st = p.app.pool.states["mi50"]
     body = {"model": "pool", "messages": convo}
-    from pool_proxy.router import RequestInfo
+    from pool_proxy.routing import RequestInfo
     info = RequestInfo.from_body(body, p.app.cfg.settings)
     info.reuse = {"mi50": 0}          # probe leu os slots e nao achou o prefixo
     info.slot = {"mi50": None}
@@ -138,7 +138,7 @@ async def test_sequencia_do_incidente_nao_repete_prefill(env, tmp_path):
 async def test_indice_de_sessao_nao_rouba_slot_de_outra_conversa(env, tmp_path):
     """O `origin_slot` do snapshot publicado (que sobrevive a restart) so' vale enquanto o
     `slot_sid` deste processo nao disser que o slot ja' e' de outra sessao."""
-    from pool_proxy.router import RequestInfo
+    from pool_proxy.routing import RequestInfo
     p, fake = await node(env, tmp_path)
     convo = await turn(p, PROMPT)
     st = p.app.pool.states["mi50"]

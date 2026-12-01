@@ -1,0 +1,525 @@
+{
+  "budget": "value",
+  "drain": {
+    "amd-block-27b": {
+      "fenced": "value",
+      "inflight": "value",
+      "paused": "value",
+      "queued": "value",
+      "ttl_s": "value"
+    },
+    "amd-block-35b": {
+      "fenced": "value",
+      "inflight": "value",
+      "paused": "value",
+      "queued": "value",
+      "ttl_s": "value"
+    },
+    "rtx3090-27b": {
+      "fenced": "value",
+      "inflight": "value",
+      "paused": "value",
+      "queued": "value",
+      "ttl_s": "value"
+    },
+    "rtx3090-35b": {
+      "fenced": "value",
+      "inflight": "value",
+      "paused": "value",
+      "queued": "value",
+      "ttl_s": "value"
+    },
+    "rtx3090-inkling": {
+      "fenced": "value",
+      "inflight": "value",
+      "paused": "value",
+      "queued": "value",
+      "ttl_s": "value"
+    },
+    "rx-27b": {
+      "fenced": "value",
+      "inflight": "value",
+      "paused": "value",
+      "queued": "value",
+      "ttl_s": "value"
+    },
+    "rx-flashnext": {
+      "fenced": "value",
+      "inflight": "value",
+      "paused": "value",
+      "queued": "value",
+      "ttl_s": "value"
+    }
+  },
+  "flags": {
+    "audit_retry_s": "value",
+    "audit_sweep_s": "value",
+    "handoff_tier": "value",
+    "prefetch": "value",
+    "prefetch_mode": "value",
+    "prefetch_wait_s": "value"
+  },
+  "health": {
+    "amd-block-27b": {
+      "absent_after": "value",
+      "absent_hold_s": "value",
+      "healthy": "value",
+      "last_ok_s": "value",
+      "state": "value",
+      "streak": "value"
+    },
+    "amd-block-35b": {
+      "absent_after": "value",
+      "absent_hold_s": "value",
+      "healthy": "value",
+      "last_ok_s": "value",
+      "state": "value",
+      "streak": "value"
+    },
+    "rtx3090-27b": {
+      "absent_after": "value",
+      "absent_hold_s": "value",
+      "healthy": "value",
+      "last_ok_s": "value",
+      "state": "value",
+      "streak": "value"
+    },
+    "rtx3090-35b": {
+      "absent_after": "value",
+      "absent_hold_s": "value",
+      "healthy": "value",
+      "last_ok_s": "value",
+      "state": "value",
+      "streak": "value"
+    },
+    "rtx3090-inkling": {
+      "absent_after": "value",
+      "absent_hold_s": "value",
+      "healthy": "value",
+      "last_ok_s": "value",
+      "state": "value",
+      "streak": "value"
+    },
+    "rx-27b": {
+      "absent_after": "value",
+      "absent_hold_s": "value",
+      "healthy": "value",
+      "last_ok_s": "value",
+      "state": "value",
+      "streak": "value"
+    },
+    "rx-flashnext": {
+      "absent_after": "value",
+      "absent_hold_s": "value",
+      "healthy": "value",
+      "last_ok_s": "value",
+      "state": "value",
+      "streak": "value"
+    }
+  },
+  "phases": {},
+  "scheduler": {
+    "backpressure_rejects": "value",
+    "backpressure_waits": "value",
+    "boards": {
+      "amd-block-35b": {
+        "arch": "value",
+        "backend": "value",
+        "engine_epoch": "value",
+        "engine_on_gpu": "value",
+        "gpu_window": "value",
+        "healthy": "value",
+        "http_healthy": "value",
+        "inflight": "value",
+        "model": "value",
+        "product": "value",
+        "queued": "value",
+        "reason": "value",
+        "resident_sessions": {},
+        "setup": "value",
+        "slotops_epoch": "value",
+        "slots_free": "value",
+        "slots_occupied": "value",
+        "slots_total": "value",
+        "status": "value",
+        "thermal": {
+          "in_contract": "value",
+          "junction_c": "value",
+          "perf_level": "value",
+          "power_cap_w": "value",
+          "required": "value",
+          "sclk_level": "value",
+          "sclk_mhz": "value"
+        },
+        "thermal_ok": "value",
+        "units": {
+          "[]": "value"
+        },
+        "vram_free_gib": "value",
+        "vram_total_gib": "value",
+        "vram_used_gib": "value"
+      },
+      "rtx3090-27b": {
+        "arch": "value",
+        "backend": "value",
+        "engine_epoch": "value",
+        "engine_on_gpu": "value",
+        "gpu_window": "value",
+        "healthy": "value",
+        "http_healthy": "value",
+        "inflight": "value",
+        "model": "value",
+        "product": "value",
+        "queued": "value",
+        "reason": "value",
+        "resident_sessions": {},
+        "setup": "value",
+        "slotops_epoch": "value",
+        "slots_free": "value",
+        "slots_occupied": "value",
+        "slots_total": "value",
+        "status": "value",
+        "thermal": {
+          "in_contract": "value",
+          "junction_c": "value",
+          "perf_level": "value",
+          "power_cap_w": "value",
+          "required": "value",
+          "sclk_level": "value",
+          "sclk_mhz": "value"
+        },
+        "thermal_ok": "value",
+        "units": {
+          "[]": "value"
+        },
+        "vram_free_gib": "value",
+        "vram_total_gib": "value",
+        "vram_used_gib": "value"
+      }
+    },
+    "duplicate_requests_blocked": "value",
+    "enabled": "value",
+    "gpu_windows": {
+      "active": "value",
+      "clear_since": "value",
+      "demand_s": {},
+      "displaced": {},
+      "enabled": "value",
+      "fine": {
+        "active": "value",
+        "tickets": {
+          "[]": "empty"
+        },
+        "units": {
+          "[]": "empty"
+        }
+      },
+      "idle_s": {},
+      "last_refresh_s": "value",
+      "observed_active": "value",
+      "reconciled": "value",
+      "refusals": {
+        "[]": "empty"
+      },
+      "restore_events": "value",
+      "retry_after_s": "value",
+      "return_setup": "value",
+      "units": {
+        "u-3090": "value",
+        "u-mi50": "value",
+        "u-rx": "value"
+      }
+    },
+    "last_switch": "value",
+    "migrations": {
+      "cold_fallback": "value",
+      "parked_v4": "value",
+      "tokens_saved": "value",
+      "total": "value",
+      "warm_v4": "value"
+    },
+    "on_demand": {
+      "enabled": "value",
+      "fails": "value",
+      "members": {
+        "[]": "value"
+      },
+      "profiles": {
+        "[]": {
+          "back_demand_age_s": "value",
+          "back_demand_persist_s": "value",
+          "back_min_idle_s": "value",
+          "back_setup": "value",
+          "defer_max_s": "value",
+          "demand_age_s": "value",
+          "enabled": "value",
+          "fails": "value",
+          "flap_cooldown_left_s": "value",
+          "flap_cooldown_s": "value",
+          "flap_max_switches": "value",
+          "flap_window_s": "value",
+          "flapping": "value",
+          "hold": "value",
+          "idle_s": "value",
+          "last_error": "value",
+          "last_use_age_s": "value",
+          "members": {
+            "[]": "value"
+          },
+          "min_dwell_s": "value",
+          "min_switch_interval_s": "value",
+          "product": "value",
+          "retry_after_s": "value",
+          "setup": "value",
+          "switches_in_window": "value",
+          "wait_s": "value",
+          "waiting": "value"
+        }
+      },
+      "waiting": "value"
+    },
+    "queue_depth": "value",
+    "sessions_tracked": "value",
+    "setup": "value",
+    "setup_declared": "value",
+    "switch_modes": {
+      "[]": "value"
+    },
+    "switching": "value",
+    "vault": {
+      "budget": {
+        "budget_bytes": "value",
+        "declared": "value",
+        "fits": "value",
+        "handoff_slack_bytes": "value",
+        "low_session_max_bytes": "value",
+        "min_free_bytes": "value",
+        "min_free_source": "value",
+        "tmpfs_bytes": "value",
+        "vault_max_bytes": "value"
+      },
+      "bytes": "value",
+      "cold": {
+        "bytes": "value",
+        "cap_bytes": "value",
+        "demotions": "value",
+        "dir": "value",
+        "enabled": "value",
+        "expired": "value",
+        "failed": "value",
+        "failures": "value",
+        "generations": "value",
+        "last_error": "value",
+        "pending_bytes": "value",
+        "promotions": "value",
+        "quarantined": "value",
+        "recovered": "value",
+        "ttl_s": "value"
+      },
+      "deferred": {
+        "lru_admission": "value",
+        "lru_bytes": "value",
+        "min_park_tokens": "value",
+        "orphan": "value",
+        "ttl": "value",
+        "unlink_failed": "value"
+      },
+      "evictions": {},
+      "evictions_history": {
+        "lru_admission": {
+          "bytes": "value",
+          "n": "value"
+        },
+        "lru_bytes": {
+          "bytes": "value",
+          "n": "value"
+        },
+        "min_park_tokens": {
+          "bytes": "value",
+          "n": "value"
+        },
+        "orphan": {
+          "bytes": "value",
+          "n": "value"
+        },
+        "ttl": {
+          "bytes": "value",
+          "n": "value"
+        },
+        "unlink_failed": {
+          "bytes": "value",
+          "n": "value"
+        }
+      },
+      "floor": {
+        "bytes": "value",
+        "source": "value"
+      },
+      "index": {
+        "enabled": "value",
+        "history": "value",
+        "last_error": "value",
+        "orphan_grace_s": "value",
+        "path": "value",
+        "reads": "value",
+        "recovered": "value",
+        "sessions": "value",
+        "writes": "value"
+      },
+      "index_restored": "value",
+      "max_bytes": "value",
+      "saves": {
+        "ok": "value",
+        "refused": {
+          "engine": "value",
+          "envelope": "value",
+          "no_space": "value",
+          "precheck": "value",
+          "transport": "value"
+        },
+        "refused_total": "value"
+      },
+      "sessions": "value",
+      "snapshots": "value",
+      "sweep_s": "value",
+      "ttl_s": "value"
+    },
+    "virtual_slots": {
+      "enabled": "value",
+      "hand": {},
+      "host": "value",
+      "host_bytes": "value",
+      "host_cap_bytes": "value",
+      "reconcile_pending": {
+        "[]": "empty"
+      },
+      "reconciled": "value",
+      "resident": "value",
+      "scope": {
+        "backends": {
+          "[]": "value"
+        },
+        "products": {
+          "[]": "value"
+        }
+      },
+      "sessions": "value",
+      "sessions_state": {},
+      "slots_view_timeouts": {},
+      "stats": {
+        "discarded_small": "value",
+        "evictions": "value",
+        "park_failures": "value",
+        "parks": "value",
+        "reconciled": "value",
+        "refused": {},
+        "restore_bytes": "value",
+        "restore_s": "value",
+        "restores": "value"
+      }
+    }
+  },
+  "startup": {},
+  "stt": {
+    "chain": {
+      "[]": {
+        "adopt_warm": "value",
+        "enabled": "value",
+        "free_mib": "value",
+        "gate": "value",
+        "gpu_busy": "value",
+        "host": "value",
+        "junction_c": "value",
+        "max_junction_c": "value",
+        "min_free_inflight_mib": "value",
+        "min_free_mib": "value",
+        "name": "value",
+        "probe_url": "value",
+        "refusal": "value",
+        "service": "value",
+        "unit": "value",
+        "url": "value",
+        "warm": "value",
+        "warm_free_mib": "value",
+        "warm_min_free_mib": "value",
+        "warm_vram_low": "value",
+        "warm_vram_low_samples": "value"
+      }
+    },
+    "counters": {},
+    "cpu_busy": "value",
+    "cpu_url": "value",
+    "gpu_busy": "value",
+    "gpu_refusal": "value",
+    "hedge": {
+      "discarded_cpu_s": "value",
+      "enabled": "value",
+      "eta_limit_s": "value",
+      "hedges_1h": "value",
+      "hedges_total": "value",
+      "last": "value"
+    },
+    "need_stop": "value",
+    "on_demand": {
+      "companion": "value",
+      "enabled": "value",
+      "idle_max_s": "value",
+      "idle_policy": "value",
+      "idle_s": "value",
+      "inference_s": "value",
+      "ready_s": "value",
+      "service": "value",
+      "setups": {
+        "[]": "value"
+      },
+      "unit": "value",
+      "url": "value",
+      "wait_busy_s": "value",
+      "wait_s": "value",
+      "wait_window_s": "value"
+    },
+    "requests": "value",
+    "wait": {
+      "budget_s": "value",
+      "busy_s": "value",
+      "series": {
+        "[]": "empty"
+      },
+      "window_s": "value"
+    },
+    "warm": "value",
+    "warm_guard": {
+      "[]": {
+        "alert": "value",
+        "companion": "value",
+        "free_mib": "value",
+        "leg": "value",
+        "low_samples": "value",
+        "min_free_mib": "value"
+      }
+    }
+  },
+  "tiers": "value",
+  "units": {
+    "broken": "value",
+    "draining": {
+      "[]": "empty"
+    },
+    "enabled": "value",
+    "inflight": {},
+    "mode": "value",
+    "mode_block": "value",
+    "mode_declared": "value",
+    "mode_description": "value",
+    "pinned": "value",
+    "placements": {
+      "[]": "empty"
+    },
+    "switching": "value",
+    "unit_products": {},
+    "unit_switching": {},
+    "waiting": {
+      "[]": "empty"
+    }
+  }
+}

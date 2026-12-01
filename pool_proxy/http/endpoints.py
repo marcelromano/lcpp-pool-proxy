@@ -13,7 +13,7 @@ import os
 
 from aiohttp import web
 
-from .. import request_log
+from ..obs import request_log
 from ..stt import OPENAI as STT_OPENAI, LEGACY as STT_LEGACY
 
 
@@ -129,6 +129,16 @@ class EndpointsMixin:
             body['units'] = self.units.snapshot()
         if getattr(self, 'scheduler', None) is not None:
             body['scheduler'] = self.scheduler.snapshot()
+            # t2503/F-298: o orcamento do tmpfs conferido contra o mount real na subida
+            # (o `budget` do scheduler e' a conta; este bloco e' a checagem).
+            extra = getattr(self, 'vault_budget', None)
+            if isinstance(extra, dict):
+                vault = body['scheduler'].get('vault')
+                if isinstance(vault, dict):
+                    budget = vault.setdefault('budget', {})
+                    for key in ('mount_bytes', 'mount_free_bytes', 'mount_fits', 'mount_error'):
+                        if key in extra:
+                            budget[key] = extra[key]
         # t2446/F-147: bloco `stt` — config em vigor do sidecar CUDA on-demand, `warm`,
         # motivo da recusa vigente e contadores. Antes disso a unica leitura era abrir o
         # `/metrics` e cruzar com a config viva para saber se o deploy estava no ar.

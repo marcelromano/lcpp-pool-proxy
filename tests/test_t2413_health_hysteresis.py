@@ -30,7 +30,7 @@ from pool_proxy.health_bridges import (
     build_health_collector,
     make_collectors,
 )
-from pool_proxy.metrics import Metrics
+from pool_proxy.obs.metrics import Metrics
 from pool_proxy.scheduler import BoardState, HttpHealthCollector, ThermalState
 
 UUID_RX = "GPU-2d4056c3af2f7817"
@@ -105,7 +105,7 @@ def collector(respostas, clock: Clock, **kwargs) -> HttpHealthCollector:
         return item
 
     return HttpHealthCollector(
-        "http://rx-host:8010/health",
+        "http://10.0.0.167:8010/health",
         engines=kwargs.pop("engines", BRIDGE_ENGINES),
         fetcher=fetch,
         clock=clock,
@@ -343,7 +343,7 @@ def test_validacao_recusa_histerese_invalida(campo, valor):
 
     dados = _units_dict()
     dados["settings"]["units"]["scheduler"]["health_bridges"] = [{
-        "url": "http://rx-host:8010/health",
+        "url": "http://10.0.0.167:8010/health",
         "engines": {"rx-27b": "u-rx-27b"},
         campo: valor,
     }]
@@ -355,7 +355,7 @@ def test_validacao_recusa_histerese_invalida_na_forma_antiga():
     from pool_proxy.config import from_dict
 
     dados = _units_dict()
-    dados["settings"]["units"]["scheduler"]["health_bridge_url"] = "http://rx-host:8010/health"
+    dados["settings"]["units"]["scheduler"]["health_bridge_url"] = "http://10.0.0.167:8010/health"
     dados["settings"]["units"]["scheduler"]["health_bridge_engines"] = {"rx-27b": "u-rx-27b"}
     dados["settings"]["units"]["scheduler"]["health_bridge_absent_after"] = 0
     with pytest.raises(ValueError):
@@ -367,7 +367,7 @@ def test_config_valida_aceita_a_histerese_explicita():
 
     dados = _units_dict()
     dados["settings"]["units"]["scheduler"]["health_bridges"] = [{
-        "url": "http://rx-host:8010/health",
+        "url": "http://10.0.0.167:8010/health",
         "engines": {"rx-27b": "u-rx-27b"},
         "absent_after": 3, "absent_hold_s": 30.0,
     }]

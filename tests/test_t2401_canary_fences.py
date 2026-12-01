@@ -20,10 +20,10 @@ import pytest
 from bench.harness import make_rig
 from pool_proxy import app as appmod
 from pool_proxy.app import App
-from pool_proxy.canary import (DEFAULT_THRESHOLD_S, CanaryExposure,
+from pool_proxy.obs.canary import (DEFAULT_THRESHOLD_S, CanaryExposure,
                                threshold_from_env)
-from pool_proxy.fences import KINDS, FenceTracker
-from pool_proxy.metrics import Metrics
+from pool_proxy.obs.fences import KINDS, FenceTracker
+from pool_proxy.obs.metrics import Metrics
 
 BACKEND = "amd"
 
