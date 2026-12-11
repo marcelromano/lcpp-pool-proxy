@@ -171,6 +171,7 @@ Component notes, in the order a request meets them:
 | `ContentionHandoff` | Keeps a conversation on *its* slot: asks the single slot-selection owner (`routing/slotselect.py`) which slot likely holds the prefix, defers the post-response save, holds one slot permit until the save lands. |
 | `Swap35` | A time-boxed window where a large model takes the fast board while a control service stops the small one, with reconciliation after a crash. |
 | `STT` | Speech-to-text as a *chain*: primary GPU leg, backup GPU legs, CPU floor, plus the hedge. |
+| `Embed` | BGE-M3 under demand on the shared board: load on first `/v1/embeddings`, unload on idleness, dimension checked. |
 | `Metrics` / `/stats` / request log | Three different audiences: Prometheus series, one JSON snapshot for humans and scripts, and per-request records for offline analysis. |
 | `routing/slotselect` | The single owner of *which slot a conversation gets* (probe → `slot_sid` → session index → LRU) and of the evidence gathering its two callers need (foreground `ContentionHandoff.slot_hint`, low band `_low_session_slot`). Pure: data in, decision out (t2509/S17). |
 | `kv/snapshot` | The single owner of the snapshot **files**: one namespace per writer (`sess-`, `pp-handoff-`, `pp35-`, `unit-`, `unit-cold-`), the sidecar family (`.ckpt`/`.dft`), real usage/size, the free-space floor (`min_free_bytes`, one number for vault and low sessions) and the privacy predicate. `kv/dirty.py` owns the dirty rule (t2509/S18). |
@@ -232,6 +233,27 @@ sequenceDiagram
     metrics and the request log. The slot may be marked **dirty** (save deferred), and a low-band
     session snapshot may be written.
 
+### Waiting in-band: what the client sees while steps 6-7 wait (`wait_stream_s`, L1/t2877)
+
+Until t2877 the client received **zero bytes** while the request waited (global queue up to
+`interactive_timeout_s`, a setup switch measured at 62.6 s and 16.6 s in t2862). Whoever gave
+up first was therefore the *client*: LiteLLM's timeout, an nginx `proxy_read_timeout`, an
+agent's HTTP client. With `settings.wait_stream_s > 0` **and** `stream: true` on
+`/v1/chat/completions`, the pool opens `200 text/event-stream` once `wait_stream_after_s` has
+elapsed without an admission and writes one OpenAI-valid `chat.completion.chunk` every
+`wait_stream_every_s`, with the status text in `delta.reasoning_content` (never in
+`delta.content`, so it cannot be mistaken for the answer): `fila #N` (queue position),
+`setup <from>→<to>` (switch in progress) or `on_demand <product>`.
+
+When the admission lands, `_forward` (step 9) is handed the **same writer**: the engine chunks
+and the engine's `[DONE]` continue on it, with no second `prepare` and no status rewrite. If
+the admission fails **after** the 200 (refusal, timeout, `dispatch_failed`), the writer emits
+an SSE error frame (`type: pool_error_after_200`) plus `data: [DONE]` — the status is already
+on the wire. `stream: false` is untouched, and with `wait_stream_s: 0` (**the default**) none
+of this exists: not a header, not a chunk, not a metric. Owner: `http/wait_stream.py`; the
+queue position comes from `GlobalScheduler.queue_position()` (pure read, no dispatch side
+effects).
+
 ---
 
 ## Why this backend (`X-Pool-Reason`)
@@ -267,6 +289,13 @@ proxy tries hard to make that prefix already resident:
   blocks match the incoming request (`usable_prefix`) and prices the request accordingly.
   If the request *extends* everything the slot holds, the whole cached length counts; otherwise
   only the matching block boundary does.
+  **Behind a flag (t2761):** exact mode also requires `settings.probe_prefix_hash_exact: true`.
+  With the default (`false`) an engine that publishes `prefix_hash` is proxied exactly like one
+  without the patch: no hash affinity, cost/estimate decide, and the exact token count (t1393)
+  is unaffected — the count comes from the tokenizer, not from the hash. The reason is the
+  capability key: `prefix_hash` *is* how the pool detects exp24, so publishing it in the engine
+  (`LLAMA_EXP24_PREFIX_HASH=1`) would flip the pool from estimate to exact on the first deploy,
+  without a decision. Flipping is one config key (`/stats.flags.prefix_hash_exact` shows it).
 - **Estimate mode:** engines without that capability are proxied with a local mirror: chain
   hash of the message list, compare with the session previously routed to each backend.
 - **Stickiness:** the next turn of a conversation prefers the slot the conversation already
@@ -377,7 +406,47 @@ back to, and how long a request may wait. Two behaviours are supported and both 
 
 The return trip is triggered by idleness of the new setup's product (`idle_s`) or by demand for
 a product the new setup lost, and is rejected if the switch happened less than `min_dwell_s`
-ago.
+ago. Only the product the new setup serves **exclusively** counts as use: a product both setups
+share (the 35B lives in `S-MIX`, `S-INK-35` and `S-INK-LONG`) never holds the return — the same
+predicate `note_use()` applies (t2826).
+
+### Load-driven setup switching
+
+`units.on_demand` answers "a product nobody has is being asked for". The other reason to swap
+is **capacity for a product that is right here**: the 27B's queue and slots stay full and its
+unified KV starts evicting neighbours while the 35B holds two AMD boards doing nothing. That
+is `units.load_switch` (module `loadswitch.py`; ADR 7).
+
+| Piece | Where |
+|---|---|
+| Policy (`LoadSwitch`) | `loadswitch.py`: measures the window, decides, logs, counts |
+| Execution | `GlobalScheduler.switch_setup` — same drain/save/stop/start/restore as everything else |
+| Tick | `scheduler/queue.py:_load_switch_tick` (after the on-demand tick) |
+| Signal | `scheduler/boards.py:BoardState.evicted_lru` (LRU evictions) + queue depth/wait + slot occupancy |
+| Observation | `/stats.scheduler.load_switch`, `pool_load_switch_*` |
+
+What makes it decide:
+
+- **The window.** `window_s` of samples (`sample_s` apart). The product's mean slot occupancy,
+  the oldest queue wait and the LRU evictions of its KV *inside the window* — any of the
+  three over `busy_ratio`/`queue_wait_s`+`queue_depth`/`evictions` is overload.
+- **Sustained.** Overload must hold `confirm_s` without a single false sample, with at least
+  `min_samples` samples (a window that just opened is not evidence).
+- **The dropped product must be idle.** No turn in flight, no queued request and no use in the
+  last `lost_idle_s`. A request for a product the target setup cannot serve (an `on_demand`
+  hold, a `flashnext` waiting) postpones the switch — the policy never cuts what is running.
+- **Cooldown.** `cooldown_s` from the end of the previous automatic switch, in both directions.
+- **The way back.** Demand for the dropped product (`return_demand_hits` refusals, oldest older
+  than `return_demand_s`), or the product going calm (`return_calm_s` false + `return_queue_idle_s`
+  empty), or `max_hold_s` — the ceiling that gives the dropped product its boards back even
+  under constant load.
+- **`mode: shadow`** (the default) decides, logs and counts and touches nothing; `mode: active`
+  executes. `floor_ctx`/`floor_np` refuse a pair where the dropped product would sit below the
+  authorised floor.
+
+The dropped product is unavailable while the target setup runs: its requests get
+`503 + Retry-After` (`X-Pool-Reason: setup_unavailable`) and those refusals are what the return
+listens to — the load-switch equivalent of the on-demand `hold`.
 
 ---
 
@@ -426,6 +495,22 @@ session state:  vram  ──park──►  host  ──restore──►  vram
 - **Eviction is CLOCK/LRU over idle residents.** Slots in flight are never victims. Victims are
   saved before eviction; `refuse_on_save_failure` makes a failed save a refusal instead of a
   silent KV loss.
+- **The victim is the cheapest one, not just the oldest** (t2520). When every slot is occupied,
+  the slot whose occupant costs least to evict wins before pure LRU: a slot the engine already
+  emptied (`kv_vazio` — nothing to save), then a one-shot below `min_park_tokens` (discarded),
+  then the smallest measured snapshot. LRU stays as the tie-break, so equal-cost victims behave
+  exactly as before. Without this, a short one-shot arriving on a busy board parked the oldest
+  **long** session (~280 MB on the 27B / ~1 GiB on the 35B) even when a disposable victim was
+  sitting on the same board.
+- **A slot the engine already emptied is not a refusal** (t2520). `/slots` saying
+  `kv_capacity.used_cells: 0` is data, not doubt: the pool releases the slot without a save
+  (`pool_scheduler_virtual_eviction{result="discarded",reason="empty"}`,
+  `/stats.scheduler.virtual_slots.stats.discarded_empty`) and the arriving request proceeds
+  cold. Trying to save that slot produced the 01/12 journal line
+  `sem_tokens (kv_vazio: ...)` on every slot rotation of the 27B and, on the eviction path, a
+  503 (`park_failed`) for a KV that did not exist.
+- **Restore returns to the snapshot's origin slot** when it is free (t2520): moving a session to
+  another slot of the same board is a migration with no gain.
 - **The vault is bounded**: `vault.max_bytes`, `vault.ttl_s`, and an LRU sweep. Every eviction
   and every park failure is counted.
 - **Reconciliation at boot.** The proxy reads `/slots` from each board to learn what is really
@@ -433,6 +518,14 @@ session state:  vram  ──park──►  host  ──restore──►  vram
   per-read (`reconcile_timeout_s`) and a total (`boot_timeout_s`) deadline; a board that cannot
   be read is left **pending**, never assumed clean. Pending boards are retried by the health
   loop and by epoch changes.
+- **A busy victim is waited for, not refused** (F-687/t2835). When the only evictable slot belongs
+  to a session in a turn of its own, the arriving request is put **back in the global queue** and
+  re-dispatched until that turn ends, bounded by `victim_wait_s` (default 30 s, `0` = the old
+  immediate 503) and spaced by `victim_wait_retry_s` (default 2 s). `host_cap`/`too_large`/
+  `park_failed` stay immediate — a byte ceiling does not change in seconds. When the ceiling is
+  exhausted the 503 keeps `X-Pool-Reason: virtual_slots:victim_busy` and answers
+  `Retry-After: <victim_wait_s>`; `pool_scheduler_backpressure_total{action="victim_wait"|
+  "victim_wait_timeout"}` counts the requeue and the exhausted wait.
 - **Exposure is measured, not assumed.** A canary counter publishes how long the feature has run
   without actually acting (`pool_canary_unexposed_seconds`), so "green" cannot mean "never
   exercised".
@@ -488,6 +581,55 @@ Three related features share the same KV-state machinery; all are opt-in.
 
 ---
 
+## Optional plugins: KV tiers and the cold vault (F-274/t2518)
+
+Two pieces of KV machinery are **optional plugins**, not part of the serving path:
+
+* the **D2 tier store** (`kvtiers`, `kvtier_ledger`, `kvtier_worker`, ...) — `save_budget_v1`
+  hot/cold generations across boards; flag `settings.kv_tiers_enabled` (default `false`);
+* the **cold vault** (`vaultcold`, `vaultindex`) — demote instead of `unlink()` when the
+  vault evicts a snapshot, plus the durable index; flags `units.scheduler.vault.cold.enabled`
+  and `...vault.index.{enabled,history}`.
+
+The core knows exactly one module, `pool_proxy/kvtier_api.py`:
+
+```
+app.py / scheduler/  ->  kvtier_api (Protocol + Flags + Nulos)  -->  kvtier_plugin (D2, POSIX)
+                                                              -->  vaultplugin   (index + cold vault)
+```
+
+`kvtier_api` exposes `TierBox(store, adapter, worker)`, `build_tiers(settings, privacy=...)`,
+`contract_bound(...)`, `build_cold(vault_cfg, ...)` and the null implementations
+(`NullVaultIndex`, `NullColdVault`) that answer with the `/stats` **shape** and zeros when a
+flag is off. `Refused`/`HotBudgetRefused` and the `DEFERRED` sentinel also live there, so the
+core can treat a tier refusal without importing the plugin (`kvtiers`/`vaultcold` re-export
+them for the historical imports).
+
+Two rules make the plugin *optional* in practice:
+
+1. **flag off = zero import.** With every plugin flag off, importing/booting the pool leaves
+   no plugin module in `sys.modules`: no `fcntl`, no sqlite, no thread, and a plugin that does
+   not load on the platform cannot take the pool down. `tests/test_t2518_plugin_isolation.py`
+   proves it in a **subprocess** (the suite itself is polluted by other files) and by `ast`:
+   only `kvtier_api.py` may import `PLUGIN_MODULES`.
+2. **one owner per state directory.** The D2 store, the cold vault and the tmpfs are process
+   state; the boot takes the OS lock of `handoff_source_dir`/`handoff_target_dir` **and** of
+   `units.scheduler.vault.cold.dir` (F-399) and exits `3` naming the directory, the owner pid
+   and the fix. The lock is the dotfile `.pool-owner.lock` **inside** that directory
+   (F-422/t2522 — the parent may be read-only for the unit, as `/kvslots` is in production);
+   the vault's own scans ignore it, and `/stats.scheduler.vault.guard` reports
+   `ativo`/`inativo` with the reason when the directory is not writable. A disabled cold
+   plugin never creates or touches that directory.
+
+The plugin's own tests carry the `plugin` marker (`tests/conftest.py::PLUGIN_FILES`, one list
+with a reason per file). Only the POSIX half (`PLUGIN_POSIX_ONLY`: the files that import
+`kvtiers`, which needs `fcntl`) is **skipped with the reason** on other platforms instead of
+failing as if the code were broken; `vaultcold`/`vaultindex` are portable and keep running
+there. The official run is on the CT. `-m plugin` selects them, `-m "fast and not plugin"` is
+the portable subset.
+
+---
+
 ## STT: a chain of legs, with a hedge
 
 Speech-to-text is a product with its own placement rules, because the wrong backend is not
@@ -522,6 +664,61 @@ Rules the code enforces:
   temperature). Unknown telemetry is fail-closed: the chain moves to the next leg.
 - The response carries `X-Pool-STT-Backend` and `/stats.stt` exposes the chain, the budget in
   force and the last decision.
+
+---
+
+## Embedder: the same "sidecar under demand" idea, without a fallback
+
+T2654: `POST /v1/embeddings` serves the BGE-M3 embedder (1024-dim, ~0.9 GiB) that the
+OpenViking index needs. There is no CPU floor and no hedge — an embedding from another model
+is not "less accurate", it is a **different vector space** — so the policy is *load, serve,
+unload*:
+
+- **The pool owns the unit** (`bge-m3-embed-nvidia` on the 3090). The first request starts it
+  through the same actuator used by the setup switch and the STT sidecar; concurrent requests
+  share a single `start` (single-flight) and wait inside their own `wait_s`.
+- **The board is still the neighbour's.** A `gpu-run` window or a turn in flight on the 27B is
+  a refusal (`window`/`busy`). A window answers `503 + Retry-After` immediately by default
+  (`wait_window_s: 0`): a window has arbitrary length and 0.9 GiB is not worth holding a
+  request for. Being **busy** waits `wait_busy_s`.
+- **Unload on idleness** (`idle_s`, or `idle_policy: window` to hold it until a window needs
+  the board), plus the setup-switch fence and the live board gate.
+- **Dimension is a contract**: every response is checked against `embed.dimension` and a
+  mismatch is `502` — the index dimension is create-only, so a swapped embedder has to fail
+  here and not inside the vector store.
+- The response carries `X-Pool-Embed-Backend`; `/stats.embed` shows `warm`/`loading`/`refusal`
+  and `/metrics` publishes `pool_embed_up`, the signal of the `pp_alert` rule (`up == 0` for N
+  readings = embedder unavailable, which means the index cannot be written at all).
+
+---
+
+## One engine client
+
+Every HTTP call to an engine goes through `pool_proxy/engine.py` (`EngineClient`). The `App`
+still owns the single `aiohttp.ClientSession` (created in the boot, closed in the shutdown —
+`docs/operations.md`), but the *protocol* lives in one module, so a change of deadline, header
+or error mapping is a one-place edit instead of five.
+
+| Piece | What it owns |
+|---|---|
+| `Target` / `target_of` / `auth_headers` | the base URL (trailing slash stripped once) and the `Authorization` from the backend's `key_env` |
+| `Timeouts` | a budget **per role** (`health`, `slots`, `tokenize`, `handoff`, `op`), resolved from `Settings` by `Timeouts.from_settings`; a test fails when the defaults drift from `config/schema.py` |
+| `Failure` / `EngineFail` / `classify` | one classification of a failed call: `timeout`, `connection`, `client`, `os`, `protocol` (plus `status` for a non-2xx reply) — and `Failure.transient`, the bit admission wants |
+| `props`, `slots`, `tokenize`, `apply_template`, `completion`, `chat`, `health`, `capability` | the endpoints, including the router-mode rule (model in the query of a `GET`, in the body of a `POST`, always `autoload=false`) |
+| `slot_op_path` / `parse_slot_op` | the **only** owner of `POST /slots/<n>?action=<save\|restore\|erase>`; `SlotOperations` composes the path with it and `ColdHandoff.req` reads it back |
+| `UpstreamDown` / `KvCapacity` | the error contract inherited from wave 3 (raised by the forwarder and by admission, not by the client) |
+
+**Callers keep their own error vocabulary** — `HandoffError` (handoff), `RouterError` (router
+management), `None`/`"not known"` (the probe), `{ok, reason}` (the health loop),
+`UpstreamDown` (the forwarder) — because that vocabulary is what `/stats`, `X-Pool-Reason` and
+the logs publish. What they no longer do is build a URL, pick a timeout or decide what a failed
+call "was": they translate `EngineFail` (see `_engine_error` in `handoff.py`).
+
+Two things are deliberately *not* engines and keep their own HTTP: `stt.py` (the STT legs) and
+`swap35.py` (the `prefill35-ctl` window on rtx3090-host). Both are declared in
+`tests/test_import_boundaries.py::HTTP_OTHER_SERVICES`, and the AST guard
+`test_only_the_engine_client_talks_http_to_an_engine` fails the build on a second engine client
+(URL built from `cfg.url` inside an HTTP verb, or a verb on the pool session).
 
 ---
 
@@ -567,8 +764,16 @@ the hot and cold stores.
   trying. A refused restore is a declared cold turn, not a silent full re-prefill:
   `X-Pool-Reason` carries `<route>+state_layout_mismatch` and
   `pool_state_layout_refusals_total{backend,reason}` counts it.
-- A blob from a build that published no layout is refused unless
-  `state_layout_legacy_refuse: false` (rollout window only).
+- The comparison is **symmetric** (t2597): different tags, a tagged blob against an engine that
+  declares the v4 envelope without a discriminator, and a blob with no provable layout against
+  a tagged engine are all cold misses with no POST — the sealed endpoint wipes the slot before
+  its native reader refuses (t2595). `state_layout` is stored next to every blob (session,
+  mode and vault metadata); when the metadata is missing the header is the evidence
+  (`state_header.probe`: `0x67677371` legacy, `0x67677372` replay with the hash in words 3/4),
+  and metadata that omits a discriminator the bytes carry is discarded from selection.
+- A blob from a build that published no layout is refused by a tagged engine unless
+  `state_layout_legacy_refuse: false` (rollout window only); that flag never opens the
+  mirrored direction.
 
 Also versioned and checked: the GGUF sha256 on both ends of a handoff, the accepted
 `state_versions` list per product, and the engine epoch (a restart is a new epoch, which is the
@@ -580,8 +785,8 @@ only proof that frees a dirty fence).
 
 | Surface | Audience | What it answers |
 |---|---|---|
-| `/metrics` | Prometheus | Rates and series: decisions, latency, handoff outcomes, mode/setup switches, prefix reuse, fences, vault, STT, probe latency |
-| `/stats` | humans, scripts, `gpu-run status` | One JSON: queue depth, boards, setups, health states, vault, virtual slots, STT chain, drain status, startup progress |
+| `/metrics` | Prometheus | Rates and series: decisions, latency, handoff outcomes, mode/setup switches, prefix reuse, fences, vault, STT, embedder, probe latency |
+| `/stats` | humans, scripts, `gpu-run status` | One JSON: queue depth, boards, setups, health states, vault, virtual slots, STT chain, embedder, drain status, startup progress |
 | `/slots` | humans, scripts | Per-session residency (`vram` / `host` / `absent`) and slot occupancy |
 | `request-log.jsonl` | offline analysis | One content-free record per request: sizes, timings, route reason, origin, reusable prefix, draft depth |
 | `counters.json` | restart continuity | Monotone counters that would otherwise reset with the process |
@@ -596,8 +801,8 @@ credential. Field names and derivations are documented in [operations](operation
 
 | Surface | Contract |
 |---|---|
-| Routes | `/v1/chat/completions`, `/v1/embeddings`, `/v1/ocr`, `/v1/audio/transcriptions`, `/inference`, `/v1/models`, `/health`, `/metrics`, `/stats`, `/slots`, `/pool/drain`, `/pool/resume`, `/pool/setup` (+ `/pool/testjobs*` when enabled) |
-| Response headers | `X-Pool-Backend`, `X-Pool-Reason`, `X-Pool-STT-Backend`, `Retry-After` on 503 |
+| Routes | `/v1/chat/completions`, `/v1/embeddings`, `/v1/ocr`, `/v1/audio/transcriptions`, `/inference`, `/v1/models`, `/health`, `/metrics`, `/stats`, `/slots`, `/pool/plan`, `/pool/drain`, `/pool/resume`, `/pool/setup` (+ `/pool/testjobs*` when enabled) |
+| Response headers | `X-Pool-Backend`, `X-Pool-Reason`, `X-Pool-STT-Backend`, `X-Pool-Embed-Backend`, `Retry-After` on 503 |
 | Request headers | `x-session-id`, `x-pool-priority: low`, `x-no-kv-persist`, `x-park-campaign`, `x-pool-model-group`, `x-pool-test-token` |
 | Body | Passed through unchanged except for `id_slot` injection (only when the client did not pin it) and configured per-model body defaults |
 | Config | Strict: an unknown key is an error, not a warning. Renaming a key breaks deployments silently, so keys are forever (or deprecated with a window) |
@@ -609,7 +814,7 @@ credential. Field names and derivations are documented in [operations](operation
 
 ## Design decisions
 
-These are the decisions that explain most of the code's shape. Six have a short record in
+These are the decisions that explain most of the code's shape. Seven have a short record in
 [adr/](adr/); the rest are stated here.
 
 1. **One gateway path for every local model request** ([ADR 1](adr/0001-single-gateway.md)).
@@ -639,6 +844,10 @@ These are the decisions that explain most of the code's shape. Six have a short 
 11. **Failures carry reasons, not just codes.** `X-Pool-Reason`, queue rejection reasons and
     `/stats.health` reasons exist because "503" cost more operator time than the outage.
 12. **No content in telemetry, ever.** Sizes, timings, labels and opaque session ids only.
+
+ADR 7 ([capacity-driven switching](adr/0007-load-driven-setup-switching.md)) is the second
+switch axis: a setup also swaps when the product that is *present* is out of slots, measured
+over a window, drained like every other switch, and shipped in `shadow` first.
 
 ---
 

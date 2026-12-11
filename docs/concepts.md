@@ -43,6 +43,18 @@ rule. See [setups](architecture.md#setups-and-modes).
 **Park mode** — the bench-level equivalent of a mode: which placements run together
 (`M-sep`, `M-HIP`, `M-RPC`). Distinct from a *model set mode*; the code keeps them apart.
 
+**Load switch** — a setup switch triggered by *capacity*, not availability: the product is
+present and saturated (queue wait, slot occupancy and KV evictions measured over a window)
+while another product is idle. `units.load_switch`; shipped in `mode: shadow` first. See
+[ADR 7](adr/0007-load-driven-setup-switching.md).
+
+**Overload window** — the `window_s` of samples a load switch looks at. One sample is the
+product's slot occupancy, the oldest queue wait and its board's cumulative LRU evictions;
+"overload" is any of the three over threshold across the window, held for `confirm_s`.
+
+**Floor (load switch)** — `floor_ctx`/`floor_np`: the minimum context per slot and `np` the
+* dropped product may sit at when a load switch moves the bench. `0` = no floor.
+
 **Overflow** — a backend marked `overflow: true` that receives only spilled work (typically a
 bigger box or a cloud endpoint). Never used for normal routing and never probed.
 
@@ -154,7 +166,10 @@ state, and the proxy refuses instead of trying. See
 [state contract](architecture.md#state-and-the-state-contract).
 
 **Layout ID** — `ss-<16 hex>` published by the engine, derived from the actual serialized state
-format, repeated as a suffix of `kv_layout`. A blob and an engine must agree on it.
+format, repeated as a suffix of `kv_layout`. A blob and an engine must agree on it, in both
+directions: a tagged blob against an engine that publishes none is refused too, and the blob's
+header (`0x67677371` legacy, `0x67677372` replay with the hash) is the evidence when the pool's
+metadata does not say. See [state contract](architecture.md#state-and-the-state-contract).
 
 **Tier (KV tier)** — a store between VRAM and cold disk: a hot store (tmpfs) with budgets,
 pins, verification and demotion. Tiers are the general form; the vault is the session-level use

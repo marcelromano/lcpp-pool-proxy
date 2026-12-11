@@ -47,6 +47,8 @@ scheduler, virtual slots) → [concepts](concepts.md) → `pool_proxy/scheduler/
 | [adr/0004-vault-above-np.md](adr/0004-vault-above-np.md) | More sessions than slots, paid for by measured restore cost |
 | [adr/0005-health-hysteresis.md](adr/0005-health-hysteresis.md) | Doubt holds, evidence fails closed |
 | [adr/0006-stt-hedge.md](adr/0006-stt-hedge.md) | The GPU wins inside the budget; the CPU runs in parallel |
+| [adr/0007-load-driven-setup-switching.md](adr/0007-load-driven-setup-switching.md) | A setup also swaps on capacity: sustained overload of the product that is present, in shadow first |
+| [politica-trafego.md](politica-trafego.md) | The setup follows the traffic mix: demand per product, matrix demand → profile, swap-cost hysteresis, live sessions first (t2941; design + `units.traffic`) |
 
 ### Using it
 

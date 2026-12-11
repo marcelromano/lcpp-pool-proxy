@@ -1,0 +1,53 @@
+# Troca de setup dirigida por CARGA (F-416/t2578) — bloco de referencia do deploy em shadow.
+#
+# Este arquivo NAO e' configuracao executavel sozinho: ele e' o `settings.units.load_switch`
+# que vive em `deploy/config-t2318-combined.yaml` (a viva do control-host). O procedimento e
+# os criterios de ativacao estao em
+# `ai_docs/runbooks/t2578-load-switch-shadow.md` (repo llama-coordinator).
+#
+# t2581: o bloco JA' ESTA' na combinada (`mode: shadow`) — este arquivo continua sendo a copia
+# de referencia do deploy e o mapa do ROLLBACK (remover o bloco da combinada). O teste
+# `tests/test_t2578_load_switch.py::test_fragmento_carrega_junto_da_combinada` cobra que os
+# dois sejam IDENTICOS folha a folha e que a combinada carregue no parser real.
+units:
+  # F-416/t2578: par `S-MIX` <-> `S-AG`. Sob sobrecarga SUSTENTADA do 27B (fila/despejos por
+  # janela) com o 35B ocioso, o parque alterna para o `S-AG` (o 27B ganha a RX solo) e volta
+  # quando o 27B acalma ou quando o 35B volta a ter demanda. `mode: shadow` DECIDE e REGISTRA
+  # sem trocar nada: e' o primeiro estagio do deploy.
+  load_switch:
+    enabled: true
+    # `shadow` = so' decide/registra (journal + `pool_load_switch_*`); `active` = troca.
+    # Ativar exige os criterios do runbook (dias de shadow sem falso positivo).
+    mode: shadow
+    product: "27b"
+    setup: S-AG
+    back_setup: S-MIX
+    # ---- a janela de medicao (o sinal) -------------------------------------
+    window_s: 300          # janela deslizante do sinal
+    sample_s: 5            # uma amostra a cada 5 s (o ciclo do scheduler e' 0,25 s)
+    min_samples: 20        # janela recem-aberta nao decide (~100 s de dados)
+    busy_ratio: 0.85       # ocupacao media dos slots do 27B na janela
+    queue_wait_s: 20       # pedido do 27B esperando ha' 20 s (com `queue_depth` abaixo)
+    queue_depth: 1
+    # t2823/F-516: 1 despejo na janela so' dispara se o contador vir o despejo REAL (reuso de
+    # slot); com ele ligado, 1 em 300 s = ~11 decisoes/semana, acima do criterio 3 do runbook.
+    # 5 em 300 s = 3,2/semana na janela medida (03-07/12).
+    evictions: 5
+    # ---- histerese e cooldown ---------------------------------------------
+    confirm_s: 180         # a condicao tem de valer 3 min SEM interrupcao
+    lost_idle_s: 120       # o 35B tem de estar sem uso/em voo/fila ha' 2 min
+    cooldown_s: 900        # piso entre duas trocas deste bloco (nas duas direcoes)
+    min_dwell_s: 300       # tempo minimo no S-AG antes de voltar
+    return_calm_s: 300     # 27B sem sobrecarga por 5 min = "acalmou"
+    return_queue_idle_s: 30
+    return_demand_s: 30    # 35B recusado (503) ha' 30 s...
+    return_demand_hits: 2  # ...e pelo menos 2 recusas na janela pedem a volta
+    max_hold_s: 1800       # teto: o 35B volta em <= 30 min mesmo com o 27B cheio
+    # ---- piso do 35B (decisao do dono em 01/12) ---------------------------
+    # `floor_ctx`/`floor_np` recusam um setup que deixe o 35B abaixo do piso autorizado.
+    # HOJE os dois ficam 0: o 35B do S-MIX declara 262 144 tokens/slot (np 2), e o piso
+    # np 2/ctx 380k so' foi autorizado para o 35B em fallback na MI50 (F-417), que ainda
+    # nao foi medido. Escrever 380000 aqui faria o detector recusar TODA troca
+    # (`floor_ctx:35b:amd-block-35b:262144`) — e' a trava funcionando, nao um defeito.
+    floor_ctx: 0
+    floor_np: 0

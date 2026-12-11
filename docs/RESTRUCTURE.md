@@ -1,9 +1,9 @@
 # RESTRUCTURE — making `pool_proxy/` readable again
 
-**Status: closed (2026-11-30).** Waves 1–3 and 5 landed; wave 4 landed except the four rows
-that are *announced* changes of the external surface (S19, S20, S21, S22 — listed at the end of
-§4, each a separate change with its own kill switch). §1 has the measured before/after and the
-table below carries the commit that delivered each wave.
+**Status: closed (2026-11-30).** Waves 1–3, 4 (S17, S18 **and S19**, t2512) and 5 landed; the
+three rows that are *announced* changes of the external surface (S20, S21, S22 — listed at the end
+of §4, each a separate change with its own kill switch) are the backlog. §1 has the measured
+before/after and the table below carries the commit that delivered each wave.
 
 | Wave | Commit | In production |
 |---|---|---|
@@ -12,6 +12,7 @@ table below carries the commit that delivered each wave.
 | 2 — `scheduler/` (S5–S10) | `ef0d3286` | yes |
 | 3 — `app.py` (S11–S16) | `1ac7a671` | yes (`f2f3646`, 2026-11-30 18:53Z) |
 | 4 — duplication (S17/S18 + F-298 phase 1) | `457c7584` | yes (wave 4 deploy) |
+| 4 — one engine client (S19) | the t2512 patch set (`work/t2513/`) | no (ships with the next pool deploy) |
 | 5 — docs/packaging (S23–S26) | `df24dd1c` (S24) + the wave-5 commit on top of `6732ffc3` | docs only, ships with the publication |
 
 **Goal.** Make a small change (an admission rule, a threshold, a save path) a *local* edit that
@@ -32,9 +33,9 @@ ten responsibilities each.
 | Metric | Value |
 |---|---|
 | Python modules in `pool_proxy/` | 76 (6 packages: `config/`, `http/`, `kv/`, `obs/`, `routing/`, `scheduler/`) |
-| Lines in `pool_proxy/` | 31 464 |
-| Test files | 120 |
-| Tests collected | 1 758 (the same 4 files still fail to import on Windows: `fcntl`) |
+| Lines in `pool_proxy/` | 31 894 (t2512: +430, quase todo `engine.py`) |
+| Test files | 121 |
+| Tests collected | 1 781 (the same 4 files still fail to import on Windows: `fcntl`) |
 | Fast suite (`-m fast`) | 1 267 passed in ~55 s on Windows; contract snapshots + import boundaries inside it |
 | Test intents (S26) | `-m unit` 1 084, `-m integration` 662, `-m bench` 12 |
 | Config keys in `Settings` + `BackendCfg` + nested blocks | ~250 (unchanged; `configuration.md` is the reference) |
@@ -129,11 +130,11 @@ Net effect: ~11 h of work that never touches production, and every later step be
 **State at 2026-11-30 (plan closed):** done — N1, N2, N3, S1–S18, S23 and S24, plus the four
 F-298 phase-1 suggestions approved by the owner (saves refused by the engine in `/stats`, park floor
 from the real slot tokens, larger orphan grace with the index on, one tmpfs floor) and the wave-5
-packaging (S25, S26); partial — S19 (only the error contract lives in `engine.py`; the single HTTP
-client is still to come) and S22 (`clock.py` is injected in the moved slices); **open, by decision**
-— S20, S21 (both change the external surface: new config keys / renamed metrics) and the rest of
-S19/S22. Those four rows are listed at the end of this section as the backlog; they are not part of
-the plan's completion, they are announced changes that need their own window.
+packaging (S25, S26) and **S19** (t2512: one engine client, guard by AST); partial — S22 (`clock.py`
+is injected in the moved slices); **open, by decision** — S20, S21 (both change the external
+surface: new config keys / renamed metrics) and the rest of S22. Those three rows are listed at the
+end of this section as the backlog; they are not part of the plan's completion, they are announced
+changes that need their own window.
 
 Cost is worker-hours (no GPU). Risk is the chance of changing behaviour in production; "medium"
 and "high" steps land behind the existing config switches and are deployed outside traffic
@@ -177,13 +178,13 @@ and the queue/lease decisions callable from a test with a virtual clock and no H
 | S15 | `routing/handoff_chain.py` — the hardcoded `contention → cold → swap35` order becomes an explicit, ordered list of planners | `test_handoff*.py`, `test_contention.py` | 4 h | high |
 | S16 | `app.py` = composition + routes (target ≤ 400 lines) | full suite | 3 h | medium |
 
-### Wave 4 — remove the duplication that caused incidents — **S17/S18 done (t2509); S19/S20/S21/S22 open by decision**
+### Wave 4 — remove the duplication that caused incidents — **S17/S18 done (t2509); S19 done (t2512); S20/S21/S22 open by decision**
 
 | id | Change | Verification | Cost | Risk |
 |---|---|---|---:|---:|
 | S17 | One slot-selection owner (`routing/slotselect.py`) used by both the foreground and low paths; keep `slot_affinity.py` behaviour as the reference — **done (t2509)**: the module moved and the *evidence gathering* moved with it (`choose_for`), so neither caller can grow its own rule; `slot_affinity.py` was deleted (no shim). Contract + property test: `tests/test_t2509_slotselect.py` | `test_t1843*`, `test_t2232_session_slots.py`, new property test that both callers agree | 3 h | medium |
 | S18 | One snapshot writer (`kv/snapshot.py`): filename, `.ckpt`, free space, privacy, dirty rule; handoff/sessions/tier call it — **done (t2509)**: names/family/usage/free-space/privacy live there (`kv/dirty.py` already owned the dirty rule); five writers call it and an AST test fails anyone who builds a snapshot name elsewhere. `tests/test_t2509_snapshot_owner.py` | handoff + sessions + tier tests | 8 h | high |
-| S19 | One engine client (`engine.py`): `props`, `slots`, `tokenize`, `apply_template`, `chat`, `slot_op`, `capability`. Land in two phases (reads first, then writes) so a failure is bisectable | `test_handoff.py`, `test_probe.py`, `test_mi50_modes.py`; grep that only `engine.py` opens sessions | 8 h | high |
+| S19 | One engine client (`engine.py`): `props`, `slots`, `tokenize`, `apply_template`, `chat`, `slot_op`, `capability` — **done (t2512)**: `engine.py` owns the URL/`Authorization` (`Target`/`target_of`/`auth_headers`), the per-role budgets (`Timeouts`), the failure classification (`Failure`/`EngineFail`) and the wire vocabulary (`PROPS`/`SLOTS`/`MODELS`/`TOKENIZE`/`APPLY_TEMPLATE`/`COMPLETION`/`CHAT`/`INPUT_TOKENS`/`HEALTH`, `slot_op_path`/`parse_slot_op`). Callers migrated in two phases — reads first (`routing/probe.py`, the handoff transport `_raw_req`/`tokens`, `routerctl._req`, the health loop), then writes (`slot_op_path` in `slotops`/`handoff`/`sessions`/`units`/`lowband`/`proxy`, the raw `chat` of `_forward` and the origin `/completion`). Change of shape, declared: `slot_op` is `slot_op_path`+`parse_slot_op` (the ledger is the only sender of slot operations, so a second write path would own nothing). Guard: `tests/test_import_boundaries.py::test_only_the_engine_client_talks_http_to_an_engine` (AST, both directions + declared non-engine services) and the pre-existing `SESSION_OWNERS` pin | `test_handoff.py`, `test_handoff_router.py`, `test_probe.py`, `test_mi50_modes.py`, `test_pool.py`, `test_metrics_integration.py`; new `tests/test_t2513_engine_client.py` (23) | 8 h | high |
 | S20 | Thresholds and magic numbers into config (the `8192`s, image tokens, free-space floors) — **announced**: adds keys, changes no default | config contract test + `-m fast` | 2 h | medium |
 | S21 | Metric naming pass (`pool_*`, `_total` on counters, one registry) — **announced**: dashboards are consumers | contract test updated deliberately, dashboards checked | 3 h | medium |
 | S22 | `Clock` injected in `routing/` and `scheduler/` (the virtual clock from N2 makes this almost free once Wave 2 lands) | grep for `time.monotonic`/`asyncio.sleep` outside allowed modules | 3 h | medium |
@@ -234,8 +235,8 @@ Follow-ups that landed after S17/S18, from the wave-4 review (t2511):
 steps deserve a smoke turn on real engines after deploy, which is minutes of GPU, not a campaign).
 Spent through 2026-11-30: net + wave 1 + wave 2 + wave 3 + S23 ≈ 75 h, all CPU; waves 4–5 and the
 wave-4 review added ≈ 22 h more (S17/S18, the F-298 phase-1 set, S24–S26 and the t2511 follow-ups),
-so ≈ 97 h of the 116 h are spent, all CPU. What is left (S19, S20, S21, S22 ≈ 16 h) has no GPU
-component either — but each of those changes the external surface (a moved HTTP client, new config
+so ≈ 105 h of the 116 h are spent (S19 ≈ 8 h more, all CPU, t2512), all CPU. What is left (S20, S21,
+S22 ≈ 8 h) has no GPU component either — but each of those changes the external surface (new config
 keys, renamed metrics, a clock everywhere), so each is an announced change with its own window, not
 a refactor step.
 
@@ -303,7 +304,7 @@ forget):
 - The public README should never be the only description of behaviour (that is how it became a
   700-line changelog). Behaviour lives in `docs/`, the README points at it.
 
-What the export does today (`work/t2476/export-pool-proxy.py`, reviewed in the wave-5 batch):
+What the export does today (`scripts/deploy/export-pool-proxy.py`, reviewed in the wave-5 batch):
 
 - **Exclusion list with a reason per entry** (directory, glob or file): internal planning
   (`coord/`), the live config, state/log/ledger artifacts, credentials by pattern, and the tests
@@ -323,6 +324,35 @@ What the export does today (`work/t2476/export-pool-proxy.py`, reviewed in the w
   that assert *coverage* of the private tree (the `SLOW_FILES`/`INTEGRATION_FILES` lists cite
   excluded files) declare themselves off there, and only there.
 
+What publishing does today (t2514; suggestions 1–3 of the wave-5 batch):
+
+- **One command** (`scripts/deploy/publish-pool-proxy.sh`, tested offline by
+  `scripts/coord/tests/test_publish.sh` — moved there by t2516/F-388, so the preflight of
+  `scripts/deploy/` covers the publisher's LF and `bash -n`):
+  clone the public repo into a tmp → export into a *separate* directory (the export still replaces
+  its own destination, so the destination is never the clone; `LICENSE` is copied from the clone's
+  `HEAD` blob first, and the export keeps it) → sync into the clone **without touching `.git`** →
+  an **independent scan** of the result (lab RFC1918 `192.168.`, Tailscale, e-mail, internal host
+  name, personal path, private key and *service token patterns*: `ghp_`, `github_pat_`, `glpat-`,
+  `xox*-`, `sk-`, `AKIA`, JWT) → summary diff. Default is **dry-run**; commit/push requires
+  `--push --yes` *and* a green gate (export `GATE_OK` + shape + clean scan), and `--tag vX.Y.Z`
+  requires a CHANGELOG section. There is no forced push.
+- **The export gate runs in the private tree** as a `-m fast` test
+  (`tests/test_t2514_export_gate.py`): a commit that would leak an internal address or break the
+  public shape fails before the push, not during it (measured: ~8 s, `--dry-run` ~1.5 s).
+- **`EXCLUDE_FILES` is self-checked** (`tests/test_t2514_exclude_files.py`): every test that
+  matches `SINAL_LE_FORA` (reads `parents[3]`, `containers/amd|nvidia`, `scripts/`, `ai_docs/`,
+  `work/`) must be in the list, and every entry the signal does not explain must be declared with
+  a mechanically verified motive (dependency inside an imported module, or data that the export
+  sanitizes/renames). The audit already found a hole: `test_t2142_swift15_amd.py` produced a
+  collection *error* in the mirror.
+- **LF is mandatory before a tree goes to the CT** (t2514 item 4):
+  `scripts/coord/tests/empacotar-arvore-leve.sh` normalizes CRLF in declared text files and in
+  anything with a shebang, and **fails the package** if a `.sh`/`.bash`/`.service`/`.timer`/`.unit`
+  or shebang file still has CRLF; `--verificar` applies the same rule to a package built by hand.
+  One `grep` per file on a 1 200-file tree costs ~8 min, so the rule runs on the bytes the packer
+  already has instead (see `scripts/residuos/lf-check.sh` for the file-list version).
+
 ---
 
 ## 8. Risks and open questions
@@ -333,7 +363,7 @@ What the export does today (`work/t2476/export-pool-proxy.py`, reviewed in the w
 | A "pure move" silently changes behaviour (default argument, import side effect, module-level constant captured at import time) | Contract test + `-m fast` + one commit per move. Explicitly re-check module-level state (`state_path()` must stay resolved at call time). |
 | Splitting the scheduler breaks the tests that reach into `GlobalScheduler` internals | Keep read-only properties during the move; delete them only when a grep of `tests/` is zero. |
 | The virtual clock changes timing semantics of existing tests (order of `sleep` resolution) | Port a handful of tests first, prove they still detect the real defects (re-run the historical failing case), then convert the rest. |
-| `engine.py` unifies six clients with different timeout semantics | Two phases (reads, then writes), one timeout table in config, and keep the old path behind a switch for one release. |
+| `engine.py` unifies six clients with different timeout semantics | **Landed (t2512)** in two phases (reads, then writes), one timeout table (`engine.Timeouts`, resolved from `Settings`) and the error classification in `engine.Failure`; no kill switch was needed because the wire is byte-identical (same paths, same timeouts, same messages) and the contract snapshots did not move. |
 | Threshold extraction (S20) and metric renaming (S21) touch the public surface | They are annotated as *announced*: new keys with unchanged defaults, metrics renamed with the old names exported for one release. |
 | Generated `configuration.md` drifts because someone edits the page | The generator writes a "generated, do not edit" banner and the test fails on drift; prose sections stay hand-written. |
 

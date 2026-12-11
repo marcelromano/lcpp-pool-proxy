@@ -12,6 +12,7 @@ something.
 | [4](0004-vault-above-np.md) | Sessions above `np` | Parking and restoring KV is worth it because restore was measured, not assumed. |
 | [5](0005-health-hysteresis.md) | Doubt holds, evidence fails closed | A restarting telemetry service must not evict a board; a CPU fallback must. |
 | [6](0006-stt-hedge.md) | The GPU wins inside the budget | Accuracy first, latency bounded, CPU as the floor. |
+| [7](0007-load-driven-setup-switching.md) | Capacity-driven switching | When the model that is present is out of slots, swap in its second board — measured, sustained, and in shadow first. |
 
 Not every decision deserves a record. The rest are stated as bullets in
 [architecture § design decisions](../architecture.md#design-decisions).

@@ -1,0 +1,157 @@
+# t2843 — DEGRAU DE CONTEXTO LONGO do 27B (`S-27-LONG` sob demanda). FRAGMENTO, não é config completa.
+#
+# O QUE ESTE ARQUIVO É
+#   O bloco EXATO que liga o perfil longo do 27B no pool: produto `27b-long`, backend
+#   `rtx3090-27b-long` (:8001 do rtx3090-host, engine `nvidia-ik-long`), setup `S-27-LONG`, perfil
+#   `on_demand` e o degrau `products."27b".preset_overflow`. Ele NÃO está ligado na config viva
+#   (`config-t2318-combined.yaml`): a ativação é ESTE arquivo aplicado por cima dela. É o
+#   mesmo padrão de `cold-bf16.snippet.yaml`/`embed-on-demand.snippet.yaml` — a config do
+#   deploy segue byte-idêntica até o dono/coordenador decidir, e o rollback é remover as
+#   folhas (nada mais depende delas).
+#
+# POR QUE ATRÁS DE FLAG
+#   Enquanto o `S-27-LONG` está montado, o produto `27b` (o cavalo de trabalho da produção:
+#   `local/pool`, `qwen3.8-27b`, claude-*, OCR) NÃO é servido — o perfil longo ocupa a 3090
+#   sozinho (21,7 GiB de 24) e um backend serve UM produto por setup (`BoardState.product`).
+#   É o mesmo custo declarado do `inkling-long`, e é a razão de a ativação ser uma decisão
+#   explícita com janela de canário (ver `ai_docs/runbooks/t2843-27b-long.md` §3).
+#
+# COMO APLICAR (as cinco inserções; o teste `tests/test_t2843_27b_long.py::test_ativacao_*`
+# executa EXATAMENTE estes passos e prova que a config resultante valida e que o degrau funciona)
+#   1. `backends[:]`   += o item `rtx3090-27b-long` (append no fim da lista de backends).
+#   2. `settings.units.products` += o produto `"27b-long"` e, no produto `"27b"` já existente,
+#      a folha `preset_overflow` (é ELA que liga o degrau).
+#   3. `settings.units.modes` += o modo `S-27-LONG`.
+#   4. `settings.units.on_demand.profiles[:]` += o perfil `product: 27b-long`.
+#   5. `settings.units.actuator.engines`, `settings.units.scheduler.gpu_log_paths`,
+#      `settings.units.scheduler.health_bridges[rtx3090].engines` e
+#      `settings.units.scheduler.gpu_window_products` += as folhas de `rtx3090-27b-long` /
+#      `27b-long` (é o que faz o `switch_setup` conseguir parar/subir a unit e o board ver a
+#      placa; sem elas a troca morre em `start_failed` ou o board nasce ABSENT).
+#   Fora do pool (deploy do coordenador, não desta tarefa): a unit `nvidia-ik-long.service`
+#   + `/etc/servico.env (`scripts/nvidia-ik-long-apply.sh --go`), a allowlist do
+#   `engine-ctl` no rtx3090-host e a ponte de saúde do rtx3090-host — os dois últimos já estão no repo.
+#
+# ROLLBACK = remover as folhas (o snippet inteiro). Nenhuma folha existente muda de valor
+# além do `preset_overflow` de `27b`, e o setup `S-27-LONG` nunca sobe sem demanda.
+#
+# NÚMEROS (t2838 §3, rtx3090-host): kvq 2,1 gira ~88,7 % do decode c1 denso a 8k (69,47 × 78,32 t/s)
+# e 96,6 % a 64k (48,73 × 50,47); 2×262 144/slot custa 0,2 % de decode sobre 262 144 (65,99 ×
+# 66,14 t/s) e 21 721 MiB de 24 576 no boot. `rs_seq=2` (sem `LLAMA_SPEC_NMAX_SOLO/MULTI`)
+# porque a paridade 3 custa −14,7 % e NÃO compra restore nenhum: com `--kvq` o `state_layout`
+# nunca casa com o denso de produção (`ss-919780e27f733d61` × `ss-fcdd9ddea1f50f99`).
+
+backends:
+  # A MESMA :8001 do rtx3090-host, com a unit `nvidia-ik-long` (27B Swift 1.5 + MTP sobre o binário
+  # kvq da t2830, `--kvq-bits 2,1`, `-c 524288 -np 2` = 262 144/slot). As CINCO units da :8001
+  # se excluem por `Conflicts=` (nvidia-ik, -35b, -inkling, -inkling-long, esta).
+  - name: rtx3090-27b-long
+    url: http://192.0.2.66:8001
+    key_env: POOL_KEY_RTX3090
+    # SEM visão DE PROPÓSITO: o perfil longo não carrega `--mmproj`. A 24 GiB não acomoda o
+    # mmproj BF16 (~1,9 GiB) sobre os 21 721 MiB medidos do kvq 2,1 a 524 288 — e mmproj+kvq
+    # nunca foi medido. Um pedido COM imagem que passe de 131 072 tokens é recusado na
+    # admissão (`vision`), não servido pela metade.
+    vision: false
+    # ctx POR SLOT: 524 288 / 2 (o dobro da produção de 131 072/slot).
+    ctx_max: 262144
+    np: 2
+    # Medidos na t2838 §2/§3 (não estimativa): prefill 8k 1 031 t/s, decode c1 8k 69,47 t/s.
+    prefill_tps: 1031
+    decode_tps: 69
+    models: [qwen3.8-27b-long]
+    model_aliases:
+      # IDENTIDADE de propósito: o produto é atribuído pelo NOME pedido (`units.py::product_of`).
+      # Mapear para `qwen3.8-27b` (o nome público) cairia no produto `27b` e acordaria o setup
+      # ERRADO — é a mesma razão do `inkling-2-mini-long` (t2811).
+      qwen3.8-27b-long: qwen3.8-27b-long
+    engine_id: rtx3090-27b-long
+    engine_owner: proxy
+    slotops_ledger_dir: /var/lib/pool-proxy/slot-operations
+    # SEM `handoff_model_path`/`handoff_gguf_path`/`handoff_preset` DE PROPÓSITO (t2838 §1.3):
+    # com `--kvq` o descritor muda SEMPRE (`kv{streams=2;kv_unified=0;rot_k=0;rot_v=0}`) e o
+    # blob do kvq ainda guarda `nwk/nwv` derivados de `--kvq-bits`. Ou seja o estado do perfil
+    # longo não restaura no denso de produção NEM com `rs_seq` alinhado — declarar o contrato
+    # faria o dreno de TODA troca tentar salvar o que a outra ponta recusa
+    # (`state_layout_mismatch`, lição da t2841). A sessão do 27B volta FRIA da excursão ao
+    # perfil longo — é o custo declarado do degrau (t2838 §1.4: 6,5 s por 8k, 66–83 s por 64k,
+    # 3,5–5,5 min por 262k).
+
+settings:
+  units:
+    products:
+      # Produto do PRESET LONGO do 27B. Separado do `27b` de propósito: `ctx_presets` é o
+      # contrato por request (t2616/C13) e o preset do longo (262 144/slot) não é o da
+      # produção (131 072/slot). É o ALVO do degrau — e o produto INTERNO do degrau: não
+      # ganha fachada no `:4000` (o cliente pede `qwen3.8-27b`/`local/pool` e o pool escolhe).
+      "27b-long":
+        ctx_min: 262144
+        ctx_presets: [262144]
+        prefer: [u-3090]
+        models: [qwen3.8-27b-long]
+      "27b":
+        # t2843: DEGRAU DE CONTEXTO do MESMO alias. Um pedido a `local/pool`/`qwen3.8-27b`
+        # (`nvidia/qwen38-direto`, `task/moe-balanced`) cujo `prompt + max_tokens` passa de
+        # 131 072 — o ctx/slot da produção — é resolvido na admissão para o produto do preset
+        # longo. Sem esta folha o pedido grande leva `503 ctx_insufficient` na hora (t2689).
+        preset_overflow: {above_tokens: 131072, product: 27b-long}
+    on_demand:
+      profiles:
+        # `hold: true` pela lição da t2689 (o cliente real repete no 503 em vez de esperar).
+        # `wait_s` cobre a TROCA (stop do 27B + prefetch + start do longo: ~8 s medidos no par
+        # `S-INK-35 <-> S-INK-LONG` da t2841 em produção, com folga larga); o prefill do prompt
+        # de 262k (~254 s a 1 031 t/s) corre DEPOIS da admissão e é prazo do cliente.
+        - product: 27b-long
+          setup: S-27-LONG
+          back_setup: S-MIX
+          hold: true
+          retry_after_s: 300
+          demand_ttl_s: 900
+          wait_s: 300
+          dwell_s: 0
+          # O perfil longo não tem cadeia de presets (o degrau é UM passo): a única origem é o
+          # `back_setup` (S-MIX), então não há `extra_setups`/`back_prev` aqui.
+          defer_max_s: 120
+          min_dwell_s: 60
+          # 15 min de ociosidade antes de devolver o parque ao S-MIX: devolver custa a sessão
+          # (kvq não restaura no denso) e o prefill frio de até 262k. Menor que isso trocaria
+          # uma sessão longa por uma pausa de café.
+          idle_s: 900
+          # A VOLTA por demanda é curta de propósito: enquanto o perfil longo está montado a
+          # produção do 27B responde 503, então 30 s de demanda persistente + 300 s sem uso do
+          # produto longo bastam para o parque voltar (o piso entre trocas segue em 600 s e o
+          # flapping continua barrado: >2 trocas em 15 min bloqueiam a ENTRADA por 600 s).
+          back_demand_persist_s: 30
+          back_min_idle_s: 300
+          min_switch_interval_s: 600
+          flap_window_s: 900
+          flap_max_switches: 2
+          flap_cooldown_s: 600
+    modes:
+      # Par `S-MIX <-> S-27-LONG`: SÓ a 3090 troca. O 35B do par AMD é o placement IDÊNTICO do
+      # `S-MIX` (backend, units, modelo e ctx) — o `switch_setup` o mantém (`kept_backends`:
+      # não drena, não para, não restaura cofre). É meia troca, não uma troca do parque.
+      S-27-LONG:
+        description: "27B Swift PERFIL LONGO (2x262144/slot, --kvq 2,1) na 3090 (sob demanda) + 35B M-HIP intacto na RX+MI50"
+        block: true
+        placements:
+        - {product: 27b-long, backend: rtx3090-27b-long, units: [u-3090], model: qwen3.8-27b-long, ctx: 262144}
+        - {product: "35b", backend: amd-block-35b, units: [u-rx, u-mi50], model: qwen3.6-35b-mhip, ctx: 262144}
+    actuator:
+      engines:
+        rtx3090-27b-long: {host: root@rtx3090-host, unit: nvidia-ik-long}
+    scheduler:
+      gpu_log_paths:
+        rtx3090-27b-long: /var/log/llama/rtx3090-27b-long.log
+      gpu_window_products:
+        # Fora do failover de janela, como `inkling`/`inkling-long`: durante uma janela
+        # `gpu-run` na RX a 3090 é do failover do 27B/35B e nenhum setup serve este produto.
+        "27b-long": {enabled: false}
+# (5) `settings.units.scheduler.health_bridges` é LISTA (um item por ponte) e a folha nova entra
+# num item que já existe — por isso não vai como YAML aqui, e sim como a linha exata a
+# acrescentar em `engines` do bloco `- url: http://192.0.2.66:8011/health`:
+#
+#     rtx3090-27b-long: nvidia-ik-long
+#
+# Sem ela o board `rtx3090-27b-long` nasce ABSENT com `require_engine_on_gpu: true` e a troca
+# não fecha (lição da t2317 com a `nvidia-ik-inkling`).

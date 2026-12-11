@@ -1,0 +1,71 @@
+# Politica por TRAFEGO em SOMBRA na producao (t2942 / F-803, ativada pela t2946 / F-807).
+#
+# ESTE BLOCO ESTA' NA COMBINADA desde a t2946: `deploy/config-t2318-combined.yaml` declara
+# `settings.units.scheduler.policy: traffic` e `settings.units.traffic` exatamente como aqui
+# (`tests/test_t2942_traffic_shadow.py` compara os dois folha a folha — comentario nao conta,
+# chave conta; o que muda no parque e' a viva do control-host, e isso e' o `pool-proxy.sh deploy`).
+# O arquivo continua sem ser configuracao executavel sozinho: ele e' a referencia legivel do
+# bloco (rationale, rollback, criterios de etapa em `docs/politica-trafego.md` §8) e o diff
+# `deploy/t2942-traffic-shadow.diff` e' o registro da ativacao — cada linha `+` dele e' uma
+# linha desta insercao, e a viva menos essas linhas e' o rollback.
+#
+# POR QUE SOMBRA CONVIVENDO (o que a t2942 mudou): a validacao exigia `policy: traffic` como
+# DONO UNICO, entao ligar a sombra obrigava a desligar `on_demand`/`load_switch` — a producao
+# perdia as trocas automaticas (flashnext e Inkling ficam sem perfil) so' para observar. Em
+# `mode: shadow` a politica nao tem autoridade nenhuma: `on_demand` (e o `load_switch`)
+# continuam donos, a sombra decide, publica (`/stats.scheduler.traffic`, `pool_traffic_*`) e
+# registra o que FARIA, alem de comparar com a troca que o dono fez de fato
+# (`pool_traffic_shadow_agreement_total{origin,result}`).
+#
+# ROLLBACK (1 chave, sem reload de codigo): apagar este bloco inteiro (o `policy` volta ao
+# default `mode`) ou trocar `mode: shadow` -> nada mais (a sombra ja' nao troca). `active` NAO
+# e' a etapa deste arquivo: exige os criterios do §8 do desenho e recusa os outros dois donos.
+#
+# `profiles` = os setups ATUAIS da viva (12 setups, §2 do desenho), classificados pela matriz
+# demanda -> perfil (§3). Dois pares NAO tem perfil, de proposito:
+#   * `qwen4` + `35b`: `u-hip-q4` e `u-hip-35b` declaram `Conflicts=` na mesma GPU — topologia,
+#     nao politica (a sombra publica `conflict:35b+qwen4` e nao troca);
+#   * `35b` solo-maximo com as DUAS replicas (`S-35X`) nao existe como setup: enquanto nao for
+#     medido, "so' 35B" escolhe `S-MIX` (desenho §2.3.1).
+scheduler:
+  # Dono da troca automatica: `mode` (default) = on_demand + load_switch; `traffic` = o bloco
+  # abaixo. `traffic` + `traffic.mode: shadow` = observador ao lado do dono atual.
+  policy: traffic
+traffic:
+  # `shadow` = decide, publica e NAO troca (etapa 1 do §8: 7 dias ou 200 decisoes).
+  mode: shadow
+  # Repouso (trafego zero): vazio na etapa 1 — sem trafego o parque fica onde esta'. O
+  # `rest_setup` e' a etapa 3, depois de medir o custo da troca por ociosidade.
+  rest_setup: ""
+  # ---- o sinal (janela de demanda por produto) ---------------------------------
+  window_s: 300          # janela deslizante (mesmo numero do `load_switch`)
+  sample_s: 5            # uma amostra a cada 5 s (o ciclo do scheduler e' 0,25 s)
+  min_samples: 12        # janela recem-aberta nao decide (~60 s de dados)
+  active_min_share: 0.1  # 1 pedido em 10 ja' e' trafego de verdade
+  share_min: 0.9         # acima disto UM produto domina e o resto e' ruido
+  solo_min_requests: 1
+  unserved_min: 1        # 503 `setup_unavailable` conta como demanda
+  # ---- histerese e custo (numeros medidos, §4 do desenho) ----------------------
+  settle_s: 120          # a mistura alvo tem de se manter 2 min
+  idle_s: 900            # ociosidade que pediria repouso (etapa 3; inerte com rest vazio)
+  cooldown_s: 900        # 3x o pior ciclo medido (92,5 s, t2932 §7)
+  min_dwell_s: 300       # cobre o prefill de 250k na ponta curta (t2934 §1)
+  max_hold_s: 1800       # passado isto no setup, nao exige `settle_s` completo
+  live_grace_s: 600      # sessao viva de produto que o alvo perde BLOQUEIA a troca
+  flap_max_swaps: 4      # a guarda do incidente de 29/11
+  flap_window_s: 3600
+  flap_cooldown_s: 1800
+  # ---- a matriz demanda -> perfil (so' setups que EXISTEM na viva) -------------
+  profiles:
+    # solo-maximo por produto (§2.1 do desenho)
+    - {setup: S-Q4,       products: [qwen4]}                  # 3090 curto + par longo
+    - {setup: S-AG,       products: ["27b"]}                  # duas replicas do 27B
+    - {setup: S-MIX,      products: ["35b"]}                  # o par serve o 35B (S-35X nao existe)
+    - {setup: S-INK-AMD,  products: [inkling]}                # RX 4x65k + MI50 3x32k
+    - {setup: S-INK-LONG, products: [inkling-long]}           # 3090 2x262k com --kvq
+    - {setup: S-FN,       products: [flashnext]}              # RX solo, 2x49k
+    # compartilhados (§2.2): contem TODOS os produtos ativos
+    - {setup: S-MIX,      products: ["27b", "35b"]}           # repouso de hoje (default_mode)
+    - {setup: S-INK-35,   products: [inkling, "35b"]}         # o par AMD fica intacto
+    - {setup: S-INK-LONG, products: [inkling-long, "35b"]}
+    - {setup: S-FN,       products: ["27b", flashnext]}
