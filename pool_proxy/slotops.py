@@ -17,6 +17,7 @@ import inspect
 from contextlib import contextmanager
 from pathlib import Path
 
+from .engine import slot_op_path
 from .kvtier_phase import PhaseClock, engine_timings, current_clock, phase
 
 
@@ -494,7 +495,7 @@ class SlotOperations:
         return row["op_id"], row["seq"], digest, canonical, row["state"], row["result"], row["engine_owner"]
 
     async def execute_tier(self, request, action, slot, key, body=None, *, publish=None, metadata=None):
-        from .kvtier_adapter import drain_cancelled
+        from .kvtier_api import drain_cancelled
         task = asyncio.create_task(self._execute_tier(request, action, slot, key, body,
                                                       publish=publish, metadata=metadata))
         try:
@@ -682,7 +683,7 @@ class SlotOperations:
                 submitted['max_save_bytes'] = body['max_save_bytes']
             # The engine binds and hashes the canonical action/slot/file/payload. Retries reuse
             # this identical identity; an ambiguous submission is queried, never replaced.
-            endpoint = f"/slots/{int(slot)}?action={action}"
+            endpoint = slot_op_path(action, slot)
             ambiguous_submit = False
             try:
                 with phase('submit'):

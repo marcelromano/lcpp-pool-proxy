@@ -17,7 +17,7 @@ Regras deste modulo (o que o proximo a mexer no desligamento precisa manter):
    E' o dono unico do fechamento (o `_start_phases` tambem chama, ao abortar a subida);
 3. **cancelamento nao e' falha**: ele e' guardado e relancado **depois** de fechar a sessao,
    para o desligamento nao mentir sobre ter terminado;
-4. a ordem `stt -> contadores -> testjobs -> postsaves -> scheduler -> units -> swap35 ->
+4. a ordem `stt -> embed -> contadores -> testjobs -> postsaves -> scheduler -> units -> swap35 ->
    handoff -> modes -> sessions -> saude -> tiers -> sessao` e' a de antes (o dreno do STT
    primeiro, a sessao por ultimo), agora so' com rede entre as etapas.
 
@@ -73,6 +73,13 @@ async def stop(app) -> None:
             app._health_task = None
 
     await _passo("stt", app.stt.close)
+    # t2654: o embedder sob demanda e' o outro sidecar de GPU do pool; solta a placa antes
+    # de qualquer etapa que mexa em admissao/engines.
+    if getattr(app, "embed", None) is not None:
+        await _passo("embed", app.embed.close)
+    # F-106: midia solta placas/units antes dos contadores.
+    if getattr(app, "media", None) is not None:
+        await _passo("media", app.media.close)
     if app.counters is not None:
         await _passo("counters", _contadores)
     if app.testjobs is not None:

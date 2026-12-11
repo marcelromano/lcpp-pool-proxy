@@ -11,12 +11,10 @@ import json
 import logging
 import os
 from pathlib import Path
-import re
 import time
 import uuid
 
-import aiohttp
-
+from .engine import MODELS, PROPS, SLOTS, EngineFail, parse_slot_op, slot_op_path
 from .kv import snapshot as snaps
 from .modes import ModelUnavailable
 from .slotops import SlotOperations, SlotOperationError, persisted_operation_identity, validate_terminal_envelope
@@ -67,14 +65,31 @@ class HandoffError(Exception):
         self.status = status
 
 
-class HandoffLayoutMismatch(HandoffError):
-    """F-055/t2405: as duas pontas anunciam identificadores de layout de estado diferentes.
+def _engine_error(exc: "EngineFail") -> HandoffError:
+    """`EngineFail` (cliente unico) -> `HandoffError` com as MENSAGENS de antes.
 
-    A restore falharia no engine (o `mismatched layer count` da t2391); o handoff e recusado
-    ANTES do save/restore e o pedido segue em cold prefill declarado (`state_layout_mismatch`).
+    Status HTTP fora de 2xx continua sendo `HTTP <n>`; falha de transporte vira o rotulo
+    classificado (`timeout`, `ClientConnectorError`, ...) — nunca corpo/caminho/prompt.
+    """
+    if exc.failure.kind == "status":
+        return HandoffError(f"HTTP {exc.status}", exc.status)
+    return HandoffError(exc.failure.as_reason(), exc.status)
+
+
+class HandoffLayoutMismatch(HandoffError):
+    """F-055/t2405: as duas pontas nao tem o MESMO layout de estado identificado.
+
+    A restore falharia no engine (o `mismatched layer count` da t2391) -- ou, no sentido
+    espelhado (t2597), o endpoint legado limparia o slot antes de recusar. O handoff e recusado
+    ANTES do save/restore e o pedido segue em cold prefill declarado com o motivo exato
+    (`state_layout_mismatch` / `state_layout_unknown`) em `X-Pool-Reason`.
     """
 
     reason = "state_layout_mismatch"
+
+    def __init__(self, message: str = "state_layout_mismatch") -> None:
+        super().__init__(message)
+        self.reason = message or type(self).reason
 
 
 class HandoffVersionMismatch(HandoffError):
@@ -316,18 +331,17 @@ class ColdHandoff:
         Settings.handoff_prefill_budget_s; a operacao de slot no router mantem o timeout do ledger).
         `tier_restore=True` (t1784) forca a perna de restore pelo TIER (``execute_tier``):
         resolve+pin+verify+commit, sem cair no caminho flat legado por ``owns()``."""
-        from .app import _auth
-        op = re.fullmatch(r"/slots/(\d+)\?action=(save|restore|erase)", path)
-        if method == "POST" and op:
-            slot_id = int(op.group(1))
+        parsed = parse_slot_op(path)
+        if method == "POST" and parsed:
+            action, slot_id = parsed
             privacy = getattr(self.app, 'kv_privacy', None)
             is_priv = bool(privacy and privacy.slot(st.cfg.name, slot_id))
-            if op.group(2) == 'save' and is_priv:
+            if action == 'save' and is_priv:
                 raise HandoffError('x-no-kv-persist: resident slot cannot be snapshotted')
-            if op.group(2) in ('restore', 'erase'):
+            if action in ('restore', 'erase'):
                 await self.app._flush_dirty(st, [slot_id])
             filename = (body or {}).get("filename", "")
-            if op.group(2) != "erase" and (not isinstance(filename, str) or not filename):
+            if action != "erase" and (not isinstance(filename, str) or not filename):
                 raise HandoffError("snapshot filename missing")
             model = slot_model or self.model_of(st)
             manager = self.app.modes.get(st.cfg.name)
@@ -351,15 +365,15 @@ class ColdHandoff:
                 meta['slot'] = slot_id
             try:
                 payload = {k: v for k, v in (body or {}).items() if k != "filename"}
-                if tier_restore and op.group(2) == 'restore':
+                if tier_restore and action == 'restore':
                     if client.tier_adapter is None:
                         raise HandoffError('tier restore requested without a tier adapter')
-                    res = await client.execute_tier(operation_request, op.group(2), slot_id,
+                    res = await client.execute_tier(operation_request, action, slot_id,
                                                     filename, payload, publish=publish, metadata=meta)
                 else:
-                    res = await client.execute(operation_request, op.group(2), slot_id, filename,
+                    res = await client.execute(operation_request, action, slot_id, filename,
                                                payload, publish=publish, metadata=meta)
-                if op.group(2) == "erase":
+                if action == "erase":
                     if privacy:
                         privacy.unmark_slot(st.cfg.name, slot_id, np=getattr(st.cfg, 'np', None))
                     if hasattr(st, 'slot_sid'):
@@ -374,28 +388,29 @@ class ColdHandoff:
                                    slot_model=slot_model)
 
     async def _raw_req(self, st, method, path, body=None, routed=True, timeout=None, slot_model=None):
-        """`slot_model` (t2098) sobrepoe o modelo canonico do backend: o router de unidade
+        """O transporte e' do cliente unico (`pool_proxy/engine.py`, S19) — aqui so' a traducao.
+
+        `slot_model` (t2098) sobrepoe o modelo canonico do backend: o router de unidade
         gerencia estado do produto ATIVO (`mi50-27b`/`mi50-35b`), nao so o `handoff_model`.
-        Default None = comportamento anterior."""
-        from .app import _auth
-        model, params = self.model_of(st), None
+        Default None = comportamento anterior. A regra do router mode (modelo no query do
+        GET, no corpo do POST, `autoload=false`) tambem saiu daqui: mora no cliente.
+        """
+        engine = self.app.engine
+        model = self.model_of(st)
         if slot_model and model is not None:
             model = slot_model          # router: o produto/unidade ativa manda no query/corpo
-        if model and routed:
-            params = {"autoload": "false"}
-            if method == "GET":
-                params["model"] = model
-            else:
-                body = {**(body or {}), "model": model}
-        async with self.app.session.request(
-                method, st.cfg.url.rstrip("/") + path, json=body, params=params,
-                headers=_auth(st), timeout=aiohttp.ClientTimeout(total=timeout or self.s.handoff_timeout_s)) as r:
-            if r.status < 200 or r.status >= 300:
-                # Never include upstream bodies, paths, prompts or credentials in logs.
-                raise HandoffError(f"HTTP {r.status}", status=r.status)
-            if r.status == 204:
-                return {}
-            return await r.json()
+        try:
+            reply = await engine.request(
+                engine.target(st), method, path, json_body=body, model=model, routed=routed,
+                timeout=timeout or self.s.handoff_timeout_s)
+        except EngineFail as exc:
+            # Nunca vai corpo/caminho/prompt/credencial para o log: so' a classificacao.
+            raise _engine_error(exc) from exc
+        if not reply.ok:
+            raise HandoffError(f"HTTP {reply.status}", status=reply.status)
+        if reply.status == 204:
+            return {}
+        return reply.data
 
     def digest(self, path):
         key = self.hash_key(path)
@@ -412,12 +427,21 @@ class ColdHandoff:
 
     async def tokens(self, st, body):
         body = {k: v for k, v in body.items() if k != "model"} if self.model_of(st) else body
-        templated = await self.req(st, "POST", "/apply-template", body)
+        engine, target, model = self.app.engine, self.app.engine.target(st), self.model_of(st)
+        try:
+            templated = await engine.apply_template(target, body, timeout=self.s.handoff_timeout_s,
+                                                    model=model)
+        except EngineFail as exc:
+            raise _engine_error(exc) from exc
         prompt = templated.get("prompt")
         if not isinstance(prompt, str):
             raise HandoffError("non-text template")
-        result = await self.req(st, "POST", "/tokenize", {
-            "content": prompt, "add_special": True, "parse_special": True})
+        try:
+            result = await engine.tokenize(target, {
+                "content": prompt, "add_special": True, "parse_special": True},
+                timeout=self.s.handoff_timeout_s, model=model)
+        except EngineFail as exc:
+            raise _engine_error(exc) from exc
         tokens = result.get("tokens")
         if not isinstance(tokens, list) or not tokens or any(type(t) is not int for t in tokens):
             raise HandoffError("invalid tokens")
@@ -433,13 +457,30 @@ class ColdHandoff:
             raise HandoffVersionMismatch(why)
 
     @staticmethod
-    def _check_layout(source_state, target_state) -> None:
-        """F-055/t2405: recusa o par ANTES do save/restore quando os layouts de estado diferem."""
-        from .state_contract import check_layout
+    def _check_layout(source_state, target_state, *, require_descriptor=False) -> None:
+        """F-055/t2405: recusa o par ANTES do save/restore quando os layouts de estado diferem.
+
+        t2916: com `handoff_require_descriptor` (backend que declara o MESMO perfil especulativo
+        nas duas pontas) a comparacao desce ao `state_layout_descriptor` — o identificador
+        `ss-<hex>` so' existe quando as duas pontas publicam tag, e um par LEGACY x LEGACY passava
+        pelo check antigo sem provar que o `draft-mtp`/`rs_seq` e o par de KV sao os mesmos.
+        """
+        from .state_contract import check_layout, compare_descriptor
         ok, why = check_layout((source_state or {}).get('state_contract'),
                                (target_state or {}).get('state_contract'))
         if not ok:
             raise HandoffLayoutMismatch(why)
+        if require_descriptor:
+            ok, why = compare_descriptor((source_state or {}).get('state_contract'),
+                                         (target_state or {}).get('state_contract'), required=True)
+            if not ok:
+                raise HandoffLayoutMismatch(why)
+
+    @staticmethod
+    def _require_descriptor(source, target) -> bool:
+        """t2916: um dos lados exigir o descritor obriga o par inteiro (fail-closed no par)."""
+        return bool(getattr(getattr(source, "cfg", None), "handoff_require_descriptor", False)
+                    or getattr(getattr(target, "cfg", None), "handoff_require_descriptor", False))
 
     async def state_contract(self, st, model=None):
         from .authdiag import env_key, observer as auth_observer, sent_key_of
@@ -463,11 +504,22 @@ class ColdHandoff:
 
     async def contract(self, st):
         """Destino router: o preset do modelo carregado tem de declarar cada opcao de `handoff_preset`
-        (K/V, kv-unified: o arquivo de slot carrega n_stream e os tipos de cache; divergir falha no restore)."""
+        (K/V, kv-unified: o arquivo de slot carrega n_stream e os tipos de cache; divergir falha no restore).
+
+        t2916: so' vale para ROUTER. Engine DIRETO nao publica `status.preset` (o `/models` do fork
+        devolve so' `id`/`meta` — medido no `u-hip-35b` do rx-host e no `/props` das duas pontas do
+        Qwen4): com esta checagem no caminho direto, todo handoff engine-direct que declara
+        `handoff_preset` (o `amd-block-q4`, o `rtx3090-q4`) morria em `router model not loaded`
+        antes de qualquer POST. Para engine direto a prova do preset e' a GEOMETRIA que o proprio
+        processo publica em `/props.state_contract` — `state_layout`/`state_layout_descriptor` —
+        comparada por `_check_layout` (com `handoff_require_descriptor`).
+        """
         want = st.cfg.handoff_preset
         if not want:
             return
-        data = (await self.req(st, "GET", "/models", routed=False)).get("data") or []
+        if not st.cfg.router:
+            return
+        data = (await self.req(st, "GET", MODELS, routed=False)).get("data") or []
         entry = next((m for m in data if m.get("id") == self.model_of(st)), None)
         status = (entry or {}).get("status") or {}
         if status.get("value") not in ("loaded", "sleeping"):
@@ -482,7 +534,7 @@ class ColdHandoff:
                 raise HandoffError(f"router preset contract mismatch ({k})")
 
     async def slot(self, st):
-        slots = await self.req(st, "GET", "/slots")
+        slots = await self.req(st, "GET", SLOTS)
         if not isinstance(slots, list) or len(slots) != st.cfg.np:
             raise HandoffError("slot capacity mismatch")
         idle = [s for s in slots if s.get("is_processing") is False and not s.get("has_media", False)
@@ -499,7 +551,7 @@ class ColdHandoff:
         # selection, prefill and save. handoff_busy excludes proxy admissions.
         if not st.handoff_busy or st.inflight != st.cfg.np or st.queued:
             raise HandoffError("source is not exclusively reserved")
-        slots = await self.req(st, "GET", "/slots")
+        slots = await self.req(st, "GET", SLOTS)
         if (not isinstance(slots, list) or len(slots) != st.cfg.np
                 or {s.get("id") for s in slots} != set(range(st.cfg.np))
                 or any(s.get("is_processing") is not False or s.get("has_media", False)
@@ -536,12 +588,17 @@ class ColdHandoff:
         await self.app._flush_dirty(source, [src_slot])
         privacy = getattr(self.app, 'kv_privacy', None)
         if privacy and privacy.slot(source.cfg.name, src_slot):
-            await self.req(source, "POST", f"/slots/{src_slot}?action=erase", {}, timeout=timeout)
-        await self.req(source, "POST", "/completion", {
-            "prompt": prefix, "n_predict": 0, "cache_prompt": True, "id_slot": src_slot}, timeout=timeout)
+            await self.req(source, "POST", slot_op_path("erase", src_slot), {}, timeout=timeout)
+        try:
+            await self.app.engine.completion(
+                self.app.engine.target(source),
+                {"prompt": prefix, "n_predict": 0, "cache_prompt": True, "id_slot": src_slot},
+                timeout=timeout, model=self.model_of(source))
+        except EngineFail as exc:
+            raise _engine_error(exc) from exc
         state = await before_save() if before_save is not None else None
         metadata = {'state_epoch': state['engine_epoch'], 'state_contract': state['state_contract']} if state else None
-        saved = await self.req(source, "POST", f"/slots/{src_slot}?action=save", {"filename": filename},
+        saved = await self.req(source, "POST", slot_op_path("save", src_slot), {"filename": filename},
                                timeout=timeout, metadata=metadata)
         if saved.get("n_saved") != len(prefix) or saved.get("n_written", 0) <= 0:
             raise HandoffError("incomplete save")
@@ -558,7 +615,7 @@ class ColdHandoff:
         end = time.monotonic() + budget
         while True:
             try:
-                slots = await self.req(st, "GET", "/slots")
+                slots = await self.req(st, "GET", SLOTS)
             except Exception:                          # noqa: BLE001 - melhor cair no caminho normal
                 return False
             if isinstance(slots, list):
@@ -592,7 +649,7 @@ class ColdHandoff:
             raise ModelUnavailable(f"{target.cfg.name}: politica nao permite trocar para {self.model_of(target)}")
         checked = (source,) if overlap else (source, target)
         for st in checked:
-            props = await self.req(st, "GET", "/props")
+            props = await self.req(st, "GET", PROPS)
             if props.get("model_path") != st.cfg.handoff_model_path:
                 raise HandoffError("loaded GGUF mismatch")
             await self.contract(st)
@@ -601,7 +658,8 @@ class ColdHandoff:
         target_state = None if overlap else await self.state_contract(target)
         if target_state:
             self._check_version(source_state, target_state)
-            self._check_layout(source_state, target_state)
+            self._check_layout(source_state, target_state,
+                               require_descriptor=self._require_descriptor(source, target))
             if select(source_state['state_contract'], target_state['state_contract']) is None:
                 raise HandoffError('incompatible state contracts; cold prefill')
         # These read-only mounts must be the files loaded at the /props paths.
@@ -644,7 +702,8 @@ class ColdHandoff:
                 stages['pair_wait'] = clock() - wait_start
                 target_state = await self.state_contract(target)
             self._check_version(source_state, target_state)
-            self._check_layout(source_state, target_state)
+            self._check_layout(source_state, target_state,
+                               require_descriptor=self._require_descriptor(source, target))
             if select(source_state['state_contract'], target_state['state_contract']) is None:
                 raise HandoffError('incompatible state contracts; cold prefill')
             if await self.state_contract(source) != source_state:
@@ -673,7 +732,7 @@ class ColdHandoff:
             # tempo que o prefill NAO escondeu da troca (0 = troca totalmente sobreposta)
             # At centisecond resolution, sub-10ms event-loop scheduling noise reports as complete overlap.
             stages["lease_wait"] = round(max(0.0, stages["lease"] - stages["prefill_save"]), 2)
-            props = await self.req(target, "GET", "/props")
+            props = await self.req(target, "GET", PROPS)
             if props.get("model_path") != target.cfg.handoff_model_path:
                 raise HandoffError("loaded GGUF mismatch")
             await self.contract(target)
@@ -690,12 +749,12 @@ class ColdHandoff:
         t4 = clock()
         privacy = getattr(self.app, 'kv_privacy', None)
         if privacy and privacy.slot(target.cfg.name, dst_slot):
-            await self.req(target, "POST", f"/slots/{dst_slot}?action=erase", {})
+            await self.req(target, "POST", slot_op_path("erase", dst_slot), {})
         # t1784/P2(b): a pre-busca do trio correu enquanto o pedido esperava (lease,
         # props/contrato/tokenizer, transfer). Aqui so se da uma espera LIMITADA; o
         # restore continua pedindo o MESMO arquivo e aplicando no slot sem mudanca.
         await self._tier_handoff_wait(target, prefetch_job)
-        restored = await self.req(target, "POST", f"/slots/{dst_slot}?action=restore", {"filename": filename},
+        restored = await self.req(target, "POST", slot_op_path("restore", dst_slot), {"filename": filename},
                                   tier_restore=tier_handoff,
                                   metadata={'state_epoch': target_state['engine_epoch']})
         await self._tier_handoff_release(target, prefetch_job)

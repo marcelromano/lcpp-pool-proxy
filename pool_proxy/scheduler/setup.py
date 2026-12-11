@@ -7,17 +7,72 @@ a janela gpu-run e' consultada pelo `gpu_windows` do scheduler.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
+import math
 import time
 
 from typing import Any
 
 from ..config import PlacementCfg
-from .boards import BoardState, BoardStatus
+from ..virtual_slots import VirtualSlotRefused
+from .boards import BoardState
 from .migration import MigrationTrigger
 from .queue import GPU_WINDOW_SWITCH_REASONS
 
+
+def _percentil(amostras: list[float], q: float) -> float | None:
+    """Percentil por interpolacao linear de uma lista JA' ordenada (`None` se vazia).
+
+    `None` e nao `0.0`: antes da primeira troca o `/stats` nao tem amostra, e zero falso no
+    painel e' pior que ausencia (o snapshot de contrato compara nomes, nunca valores).
+    """
+    if not amostras:
+        return None
+    if len(amostras) == 1:
+        return round(float(amostras[0]), 3)
+    pos = (len(amostras) - 1) * q
+    baixo, alto = math.floor(pos), math.ceil(pos)
+    if baixo == alto:
+        return round(float(amostras[int(pos)]), 3)
+    return round(float(amostras[baixo] + (amostras[alto] - amostras[baixo]) * (pos - baixo)), 3)
+
 log = logging.getLogger("pool_proxy.scheduler")
+
+
+class SetupSwitchRefused(Exception):
+    """Troca de setup recusada por um motivo NOMEADO (F-719, incidente de 08/12).
+
+    Antes desta classe a recusa era um `return False` mudo: o `POST /pool/setup S-MIX`
+    respondia 202, a troca morria em 2-6 ms e o `/stats` mostrava
+    `last_switch {"from": "S-Q4", "to": "S-MIX", "ok": false, "error": null}` — sem uma
+    linha no journal. O parque ficou com `setup=S-Q4` e `declared=S-MIX` e ninguem sabia
+    que a placa estava cercada por um ticket `gpu-run`. Quem recusa devolve `reason`
+    (codigo estavel), `message` (frase para o operador) e `retry_after_s`; o endpoint
+    traduz isso em 4xx/5xx + `Retry-After` em vez de aceitar e falhar calado.
+
+    `reason` e' vocabulario estavel (vai para o journal e para o `/stats`):
+    `gpu_window`, `sidecar_fence`, `drain_timeout`, `drain_failed`, `reload_failed`.
+    """
+
+    def __init__(self, reason: str, message: str = "", *,
+                 retry_after_s: float | None = None, status: int = 409) -> None:
+        self.reason = str(reason)
+        self.message = str(message or reason)
+        self.retry_after_s = retry_after_s
+        self.status = int(status)
+        super().__init__(self.message)
+
+    @property
+    def retry_after(self) -> int:
+        """`Retry-After` em segundos inteiros (>= 1); `0` quando nao ha estimativa."""
+        if self.retry_after_s is None:
+            return 0
+        return max(1, int(math.ceil(float(self.retry_after_s))))
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"reason": self.reason, "message": self.message,
+                "retry_after_s": self.retry_after, "status": self.status}
 
 
 class SetupMixin:
@@ -30,8 +85,215 @@ gpu-run, placement mantido sem engine (t2169) e readmissao das sessoes estaciona
         """O setup ATIVO tem placa para este produto (t2160)."""
         return any(b.product == product for b in self.boards.values())
 
+    def least_busy_loaded(self, prompt_tokens: int, max_tokens: int) -> str | None:
+        """Produto da placa MAIS OCIOSA ja carregada no setup ativo (t2689) — ou `None`.
+
+        Candidatas: placas `available` (engine no ar, saudavel e readmitida) que aceitam o
+        pedido pelo MESMO criterio da admissao (`board_accepts`: produto, ctx, saude, folga
+        de host). Vence a de menor `inflight`, depois menor `queued`, depois menor custo
+        estimado (`est_service_s`) e por fim o nome (determinismo).
+
+        Isto existe para o AUXILIAR de aprovacao do cliente (Hermes smart): ele precisa de
+        QUALQUER modelo ja carregado, e um pedido assim nao pode ser o gatilho de uma troca
+        de setup (foi o que aconteceu em 04/12: um pedido de 35B na sessao de Inkling em
+        `S-INK-AMD` virou `on-demand-back`). Sem placa: `None`, e a admissao recusa na hora.
+        """
+        cands = [b for b in self.boards.values()
+                 if self.board_accepts(b, b.product, prompt_tokens, max_tokens)]
+        if not cands:
+            return None
+        # Desempate por CAPACIDADE do modelo, nao so' por tempo: um guardian de aprovacao
+        # precisa responder uma palavra do vocabulario (`APPROVE`/`DENY`/`ESCALATE`) e o
+        # modelo menor devolve outra coisa com mais frequencia (medido em 04/12: o 27B
+        # respondeu "Safe" -> o cliente escala para o dono; o 35B respondeu "APPROVE"). Com
+        # as duas placas ociosas, o `decode_tps` maior (modelo maior/mais rapido) ganha.
+        best = min(cands, key=lambda b: (int(getattr(b, "inflight", 0) or 0),
+                                        int(getattr(b, "queued", 0) or 0),
+                                        -float(getattr(b, "decode_tps", 0.0) or 0.0),
+                                        b.est_service_s(prompt_tokens, max_tokens),
+                                        b.backend))
+        return best.product
+
+    def note_absent_demand(self, product: str) -> None:
+        """Um pedido de produto fora do setup ativo foi recusado (F-416/t2578).
+
+        E' o unico sinal que a demanda do produto PERDIDO pelo modo de sobrecarga deixa:
+        sem placa, o pedido leva `503 + Retry-After` na admissao e nunca entra na fila (ao
+        contrario do `hold` do `on_demand`). O `LoadSwitch` guarda o instante dessas
+        recusas e volta ao setup de volta quando elas persistem (`return_demand_*`).
+        """
+        ls = getattr(self, "load_switch", None)
+        if ls is not None:
+            ls.note_demand(product)
+        tr = getattr(self, "traffic", None)
+        if tr is not None:
+            # t2941: a recusa (`503 setup_unavailable`) e' demanda que a politica nao
+            # conseguiu servir — e' o sinal mais forte da matriz (promove o produto a ativo
+            # mesmo com `requests == 0` na janela).
+            tr.note_demand(product)
+
     def setup_modes(self) -> list[str]:
         return sorted(self.units_cfg.modes)
+
+    # -- F-719: recusa NOMEADA da troca de setup ---------------------------
+    def _switch_starts(self, frm: str, target: str) -> list[PlacementCfg]:
+        """Placements que a troca `frm -> target` teria de SUBIR (mesma conta do switch).
+
+        E' a MESMA chave do `_switch_setup_locked` (`(product, backend, units)` e `new - old`),
+        para o preflight do endpoint nunca divergir do que a troca de fato faria.
+        """
+        old_keys = {(p.product, p.backend, tuple(p.units))
+                    for p in self.placements_for_setup(frm)}
+        return [p for p in self.placements_for_setup(target)
+                if (p.product, p.backend, tuple(p.units)) not in old_keys]
+
+    def prefetch_setup(self, target: str) -> int:
+        """Aquece o GGUF dos placements que a troca para `target` subiria (fila-pool-switch).
+
+        Usado pelo `on_demand` com `prefetch_on_hold` quando a demanda espera piso/defer:
+        so' le' o arquivo para o page cache do CT (o mesmo `ops.prefetch` da t2841), sem
+        tocar engine. Devolve quantos prefetches disparou.
+        """
+        if self.ops is None or target not in self.units_cfg.modes:
+            return 0
+        return len(self._start_prefetch(self._switch_starts(self.setup, target)))
+
+    def _blocked_starts(self, frm: str, target: str) -> list[PlacementCfg]:
+        """Placements novos cercados por ticket `gpu-run` (t2275: nunca sobe engine)."""
+        return [p for p in self._switch_starts(frm, target)
+                if self.gpu_windows.blocked(p.units)]
+
+    def _refusal_blocked_starts(self, frm: str, target: str,
+                                reason: str) -> SetupSwitchRefused | None:
+        """A recusa por placa cercada, pronta para o endpoint E para o journal."""
+        # t2318: as trocas DA JANELA (failover/volta) atravessam o ticket; o start cercado
+        # continua filtrado. Qualquer outro motivo (manual, aceite, reconciliacao) recusa.
+        if reason in GPU_WINDOW_SWITCH_REASONS:
+            return None
+        blocked = self._blocked_starts(frm, target)
+        if not blocked:
+            return None
+        units = sorted({u for p in blocked for u in p.units})
+        backends = sorted({p.backend for p in blocked})
+        eta = self.gpu_windows.remaining_s(units)
+        if eta is None:
+            eta = self.gpu_windows.retry_after()
+        return SetupSwitchRefused(
+            "gpu_window",
+            (f"placa cercada por janela gpu-run ({','.join(units)}): troca {frm} -> "
+             f"{target} adiada — subir {','.join(backends)} invadiria o ticket; aguarde o "
+             f"fim da janela (~{max(1, int(math.ceil(eta)))}s) ou use uma reason de janela"),
+            retry_after_s=eta, status=409)
+
+    def _refuse_switch(self, refusal: SetupSwitchRefused, frm: str,
+                       target: str) -> bool:
+        """Registra a recusa (journal + `last_refusal`) e devolve `False`.
+
+        O `switch_setup` continua devolvendo `bool` (os chamadores internos dependem disso);
+        o motivo viaja em `self.last_refusal` e chega ao `/stats` por `last_switch.refused`.
+        """
+        self.last_refusal = refusal
+        log.warning("scheduler: troca de setup %s -> %s RECUSADA (%s): %s",
+                    frm, target, refusal.reason, refusal.message)
+        return False
+
+    def _preflight_refusal(self, target_setup: str, reason: str = "manual"):
+        """A recusa por placa cercada (`gpu_window`), **sem** registrar nada (t2876).
+
+        Mesma conta do `preflight_setup_switch` (`_refusal_blocked_starts`), mas pura: nao
+        escreve `last_refusal` nem o journal. E' o que o `GET /pool/plan` usa para prever
+        se a troca pedida seria aceita — o preflight real e' quem decide de verdade.
+        Qualquer excecao (scheduler sem a tabela de placements, config quebrada) devolve
+        `None`: o preflight e' consultivo e nunca derruba o pedido.
+        """
+        try:
+            return self._refusal_blocked_starts(self.setup, target_setup, reason)
+        except Exception:          # noqa: BLE001 - preflight e' consultivo, nunca 500
+            return None
+
+    def preflight_setup_switch(self, target_setup: str, reason: str = "manual") -> dict[str, Any]:
+        """Recusas que o `POST /pool/setup` pode devolver ANTES do 202 (F-719).
+
+        Repete so' o que e' barato e deterministico (setup desconhecido, troca em
+        andamento, placa cercada por ticket). Fence dos sidecars, dreno e falha de recarga
+        dependem de I/O e continuam sendo decididos no fundo — nesses casos o
+        `last_switch.refused` e' quem conta a historia, sempre com motivo.
+        """
+        if target_setup not in self.units_cfg.modes:
+            raise ValueError(f"setup desconhecido: {target_setup}")
+        if self.switching is not None:
+            raise RuntimeError(f"troca em andamento para {self.switching}")
+        if target_setup == self.setup:
+            return {"accepted": True, "noop": True}
+        frm = self.setup
+        refusal = self._preflight_refusal(target_setup, reason)
+        if refusal is not None:
+            self.last_refusal = refusal
+            log.warning("scheduler: troca de setup %s -> %s recusada no aceite (%s): %s",
+                        frm, target_setup, refusal.reason, refusal.message)
+            raise refusal
+        return {"accepted": True}
+
+    # -- F-719: divida com o setup DECLARADO -------------------------------
+    def _note_declared_intent(self, target_setup: str) -> None:
+        """A troca pedida era a volta ao DECLARADO e falhou: a divida fica anotada.
+
+        Sem isto o parque ficava preso no setup EFETIVO (`setup=S-Q4`) enquanto o
+        DECLARADO (`S-MIX`) era so' uma linha no `/stats`: foi o incidente de 08/12, com o
+        35B de producao parado ate alguem repetir o `POST /pool/setup` a mao.
+        """
+        declared = self.units_cfg.default_mode
+        if not declared or target_setup != declared or self.setup == declared:
+            return
+        if declared not in self.units_cfg.modes:
+            return
+        self.declared_pending = declared
+        log.warning("scheduler: setup efetivo %s != declarado %s; reconciliacao pendente "
+                    "(o parque volta ao declarado assim que a placa desocupar)",
+                    self.setup, declared)
+
+    async def reconcile_declared_setup(self) -> bool:
+        """Volta ao setup DECLARADO quando o efetivo ficou preso longe dele (F-719).
+
+        Condicoes: existe divida anotada (`declared_pending`, criada por uma troca para o
+        declarado que foi recusada), nao ha troca em andamento, nenhum ticket `gpu-run`
+        vivo e nenhuma janela recem-fechada (a mesma histerese `gpu_window_restore_s` da
+        volta pos-janela). A reconciliacao e' do WORKER, nao de um relogio de parede: cada
+        ciclo de 250 ms tenta de novo depois do `mode_fail_backoff_s`.
+
+        Por que nao "efetivo != declarado" puro: os setups sob demanda (`S-Q4`, `S-INK`,
+        `S-FN`) e o `load_switch` montam setups NAO declarados de proposito — reconciliar
+        por desigualdade desmontaria a escolha deles no ciclo seguinte. A divida so' nasce
+        de uma tentativa RECUSADA de voltar ao declarado.
+        """
+        target = self.declared_pending
+        if not target:
+            return False
+        if self.setup == target:
+            self.declared_pending = None
+            return False
+        if target not in self.units_cfg.modes:
+            self.declared_pending = None
+            return False
+        now = self.clock()
+        if self.switching is not None or now < self._reconcile_next_at:
+            return False
+        windows = self.gpu_windows
+        if windows.enabled:
+            # Ticket vivo (ou janela fina): a placa nao e' nossa — nao ha o que reconciliar.
+            if windows.active or windows.fine_active:
+                return False
+            if (windows.clear_since is not None
+                    and now - windows.clear_since < self.cfg.gpu_window_restore_s):
+                return False
+        log.warning("scheduler: reconciliando setup efetivo %s -> declarado %s",
+                    self.setup, target)
+        if await self.switch_setup(target, "reconcile-declared"):
+            self.declared_pending = None
+            log.info("scheduler: setup reconciliado no DECLARADO %s", target)
+            return True
+        self._reconcile_next_at = self.clock() + float(self.units_cfg.mode_fail_backoff_s)
+        return False
 
     def start_setup_switch(self, target_setup: str, reason: str = "manual") -> dict[str, Any]:
         """Agenda a troca de setup e devolve na hora o estado aceito (t2160).
@@ -41,10 +303,10 @@ gpu-run, placement mantido sem engine (t2169) e readmissao das sessoes estaciona
         acompanha `/stats` (`scheduler.setup`, `scheduler.switching`,
         `scheduler.last_switch`). Uma troca por vez (`_switch_lock` + `self.switching`).
         """
-        if target_setup not in self.units_cfg.modes:
-            raise ValueError(f"setup desconhecido: {target_setup}")
-        if self.switching is not None:
-            raise RuntimeError(f"troca em andamento para {self.switching}")
+        # F-719: as recusas BARATAS (placa cercada por janela gpu-run, mesma recusa que a
+        # troca faria depois de drenar) sao decididas AQUI, antes do 202 — o cliente recebe
+        # 4xx + `Retry-After` + `reason`, nao um `ok:false` mudo alguns segundos depois.
+        self.preflight_setup_switch(target_setup, reason)
         task = asyncio.get_running_loop().create_task(
             self._run_setup_switch(target_setup, reason, pin=True))
         self._switch_tasks.add(task)
@@ -52,16 +314,25 @@ gpu-run, placement mantido sem engine (t2169) e readmissao das sessoes estaciona
         return {"accepted": True, "from": self.setup, "to": target_setup, "reason": reason}
 
     async def _run_setup_switch(self, target_setup: str, reason: str, *,
-                                pin: bool = False) -> bool:
+                                pin: bool = False, origin: str = "") -> bool:
         started = self.clock()
+        self.last_refusal = None
         info: dict[str, Any] = {"from": self.setup, "to": target_setup, "reason": reason,
                                 "started_at": time.time(), "ok": None, "error": None}
         try:
-            info["ok"] = await self.switch_setup(target_setup, reason)
+            info["ok"] = await self.switch_setup(target_setup, reason, origin=origin)
         except Exception as exc:          # noqa: BLE001 - a task nao pode morrer sem registro
             info["ok"] = False
             info["error"] = f"{type(exc).__name__}: {exc}"
             log.exception("scheduler: troca de setup %s falhou", target_setup)
+        if not info["ok"]:
+            # F-719: nunca mais `ok:false, error:null`. A recusa carrega o motivo e o ETA.
+            refusal = self.last_refusal
+            info["refused"] = (refusal.as_dict() if refusal is not None
+                               else {"reason": "unknown", "message": "",
+                                     "retry_after_s": 0, "status": 0})
+            if info["error"] is None:
+                info["error"] = refusal.message if refusal is not None else "troca recusada"
         info["finished_at"] = time.time()
         info["seconds"] = round(self.clock() - started, 3)
         info["setup"] = self.setup
@@ -77,8 +348,49 @@ gpu-run, placement mantido sem engine (t2169) e readmissao das sessoes estaciona
         target_setup: str,
         reason: str = "manual",
         drain_timeout_s: float | None = None,
+        *,
+        origin: str = "",
     ) -> bool:
-        """Troca o setup do parque sem perder sessoes: drain -> migra -> recarrega -> readmite."""
+        """Troca o setup do parque sem perder sessoes: drain -> migra -> recarrega -> readmite.
+
+        t2689: limpar `switching` ate' se a readmissao falhar com `victim_busy`;
+        sem isso o portao ficava preso e toda nova troca levava 409 ate' restart.
+        t2942: `origin` distingue o dono automatico de manual/janela/reconciliacao (vazio).
+        A origem pertence a chamada: trocas concorrentes podem esperar o mesmo lock.
+        """
+        self.last_refusal = None
+        ok: bool | None = None
+        try:
+            ok = await self._switch_setup_locked(target_setup, reason, drain_timeout_s,
+                                                 origin=origin)
+            return ok
+        finally:
+            if self.switching == target_setup:
+                self.switching = None
+                self._publish_board_metrics()
+                self._notify_waiters()
+            # F-719: `switch_setup` continua devolvendo `bool`, mas a INTENCAO fica registrada.
+            # Se a troca pedida era a volta ao setup DECLARADO e ela foi recusada, o parque
+            # nao pode ficar preso no efetivo (foi o que aconteceu em 08/12: `setup=S-Q4`,
+            # `declared=S-MIX`) — o worker reconcilia quando a placa desocupar.
+            if ok is None:
+                pass                     # excecao: quem trata e' o chamador; nada a inferir
+            elif ok:
+                self.declared_pending = None
+            elif origin != "modular":
+                # Uma recusa modular deve passar pelo planner de novo, nao virar uma
+                # volta ao default que ignora o pin e a politica de demanda.
+                self._note_declared_intent(target_setup)
+
+    async def _switch_setup_locked(
+        self,
+        target_setup: str,
+        reason: str = "manual",
+        drain_timeout_s: float | None = None,
+        *,
+        origin: str = "",
+    ) -> bool:
+        """Corpo de `switch_setup` (chamado com o portao de `switching` ja' garantido)."""
         if target_setup not in self.units_cfg.modes:
             raise ValueError(f"setup desconhecido: {target_setup}")
         if target_setup == self.setup:
@@ -89,6 +401,10 @@ gpu-run, placement mantido sem engine (t2169) e readmissao das sessoes estaciona
             frm = self.setup
             if target_setup == frm:
                 return True
+            # O pin pode ter entrado depois do tick modular, enquanto ele aguardava o lock.
+            if origin == "modular" and getattr(self.unit_router, "pinned", False):
+                return self._refuse_switch(SetupSwitchRefused(
+                    "pinned", "setup fixado manualmente", status=409), frm, target_setup)
             self.switching = target_setup
             if self.before_setup_switch is not None:
                 fenced = False
@@ -99,7 +415,14 @@ gpu-run, placement mantido sem engine (t2169) e readmissao das sessoes estaciona
                         self.switching = None
                         self._notify_waiters()
                 if not fenced:
-                    return False
+                    # F-719: era um `return False` mudo. O fence dos sidecars (STT/embed)
+                    # segurando a placa e' transitorio: 503 para o cliente e `Retry-After`.
+                    return self._refuse_switch(SetupSwitchRefused(
+                        "sidecar_fence",
+                        (f"fence dos sidecars (stt/embed) nao liberou a placa; troca "
+                         f"{frm} -> {target_setup} adiada"),
+                        retry_after_s=self.units_cfg.mode_fail_backoff_s, status=503), frm,
+                        target_setup)
             t0 = self.clock()
             old_pls = self.placements_for_setup(frm)
             new_pls = self.placements_for_setup(target_setup)
@@ -112,13 +435,18 @@ gpu-run, placement mantido sem engine (t2169) e readmissao das sessoes estaciona
             # t2275: the exclusion is UNCONDITIONAL (not limited to the non-failover
             # reasons) so a failover can never carry a placement on a board that
             # holds a running/reserved/hold ticket into `start_pls`.
-            blocked_starts = [p for p in start_pls if self.gpu_windows.blocked(p.units)]
+            blocked_starts = self._blocked_starts(frm, target_setup)
             # t2318: failover sob demanda e volta por inatividade sao as duas unicas trocas
             # que PODEM tocar um setup com placement cercado — e mesmo nelas o start do
             # placement cercado e' filtrado abaixo (`blocked` nunca sobe engine).
             if blocked_starts and reason not in GPU_WINDOW_SWITCH_REASONS:
+                # F-719: causa do incidente de 08/12 (S-Q4 -> S-MIX recusada em 2-6 ms com
+                # um ticket gpu-run vivo no par). Motivo nomeado, ETA e linha de journal.
+                refusal = self._refusal_blocked_starts(frm, target_setup, reason)
                 self.switching = None
-                return False
+                if refusal is None:      # nao deveria acontecer: lista nao vazia
+                    return False
+                return self._refuse_switch(refusal, frm, target_setup)
             start_pls = [p for p in start_pls if not self.gpu_windows.blocked(p.units)]
             stop_backends = [b for b in stop_backends if not any(
                 p.backend == b and self.gpu_windows.blocked(p.units) for p in old_pls)]
@@ -153,10 +481,16 @@ gpu-run, placement mantido sem engine (t2169) e readmissao das sessoes estaciona
                     self.switching = None
                     self._publish_board_metrics()
                     self._notify_waiters()
+                    self._note_switch_cost(self.clock() - t0, ok=False)
                     if self.metrics is not None:
                         self.metrics._safe(self.metrics.scheduler_setup_switch, frm, target_setup,
-                                           "drain_timeout", reason)
-                    return False
+                                           "drain_timeout", reason, None,
+                                           self.clock() - t0)
+                    return self._refuse_switch(SetupSwitchRefused(
+                        "drain_timeout",
+                        (f"dreno de {','.join(stop_backends)} nao esvaziou em "
+                         f"{drain_budget:.0f}s; troca {frm} -> {target_setup} adiada"),
+                        retry_after_s=self.units_cfg.mode_fail_backoff_s), frm, target_setup)
                 await self.sleep(0.02)
 
             if self.ops is not None:
@@ -171,41 +505,75 @@ gpu-run, placement mantido sem engine (t2169) e readmissao das sessoes estaciona
                         self.switching = None
                         self._publish_board_metrics()
                         self._notify_waiters()
-                        return False
+                        return self._refuse_switch(SetupSwitchRefused(
+                            "drain_failed",
+                            (f"o atuador recusou o dreno de {bname}; troca {frm} -> "
+                             f"{target_setup} adiada"),
+                            retry_after_s=self.units_cfg.mode_fail_backoff_s, status=503), frm,
+                            target_setup)
 
             # 2. MIGRA sessoes residentes nas placas drenadas
             parked_for_restore: list[str] = []
             for bname in stop_backends:
                 sessions = list(self.vault.sessions_on(bname))
                 for rec in sessions:
-                    # Verifica se alguma placa que PERMANECE no ar serve o mesmo produto com slot livre
-                    survivor = next(
-                        (
-                            self.boards[k] for k in kept_backends
-                            if k in self.boards and self.boards[k].product == rec.product
-                            and self.boards[k].status == BoardStatus.AVAILABLE
-                            and self.boards[k].slots_free > 0
-                        ),
-                        None,
-                    )
+                    # t2616/C9: a placa que PERMANECE tem de **aceitar a sessao** — antes a
+                    # escolha era `next(slots_free > 0)` sem olhar ctx/produto/estado, e uma
+                    # sessao maior que o ctx/slot do destino caia em `cold_fallback`
+                    # (`ctx_insufficient`) perdendo o KV que o cofre tinha. Aqui o conjunto e'
+                    # o mesmo da admissao (`_compatible_boards`: produto, ctx, saude e folga)
+                    # e o desempate e' o `_rank_board` de sempre.
+                    survivor = self._switch_survivor(rec, stop_backends)
+                    plan = None
                     if survivor is not None:
-                        target_slot = survivor.pick_slot_for(rec.session_id)
+                        target_slot = survivor.pick_slot_for(
+                            rec.session_id, victim_rank=self._victim_rank(survivor),
+                            prefer_slot=self._snapshot_origin_slot(survivor, rec.session_id))
                         plan = await self.plan_migration(
                             rec.session_id, survivor.backend, MigrationTrigger.SETUP_SWITCH,
                             source_board=bname, target_slot=target_slot,
                         )
-                        await self.execute_migration(plan)
+                        if plan.mode == "cold_fallback":
+                            # O destino nao prova compatibilidade (ctx/layout/identidade):
+                            # parkar preserva o KV e a readmissao o restaura quando houver
+                            # placa que o aceite. Descartar em frio aqui era perda silenciosa.
+                            log.info("scheduler: troca de setup descarta %s -> %s "
+                                     "(%s); estacionando no cofre", rec.session_id,
+                                     survivor.backend, plan.cold_fallback_reason)
+                            plan = await self.plan_migration(
+                                rec.session_id, None, MigrationTrigger.SETUP_SWITCH,
+                                source_board=bname,
+                            )
                     else:
                         plan = await self.plan_migration(
                             rec.session_id, None, MigrationTrigger.SETUP_SWITCH,
                             source_board=bname,
                         )
+                    try:
                         await self.execute_migration(plan)
+                    except VirtualSlotRefused as exc:
+                        # t2689: o slot de destino ficou ocupado entre a escolha e o despejo
+                        # (sessao em voo). Antes a excecao subia e a troca inteira morria;
+                        # aqui o KV da sessao vai para o cofre e ela volta na readmissao
+                        # ou no proximo turno — a troca segue, que e' o que o dono pediu.
+                        log.warning("scheduler: troca de setup nao conseguiu mover %s para "
+                                    "%s (%s); estacionando no cofre", rec.session_id,
+                                    plan.target_board, exc)
+                        plan = await self.plan_migration(
+                            rec.session_id, None, MigrationTrigger.SETUP_SWITCH,
+                            source_board=bname,
+                        )
+                        await self.execute_migration(plan)
+                    if plan.target_board is None:
                         parked_for_restore.append(rec.session_id)
                         self._parked_by_switch.add(rec.session_id)
 
             # 3. RECARREGA (desativa antigas, ativa novas)
             activated: list[PlacementCfg] = []
+            # t2841: o GGUF dos placements NOVOS vai para o page cache do CT de destino
+            # enquanto a engine antiga ainda esta' parando (t2839 §3: 19,9 s -> 4,5-6,3 s de
+            # carga). As tarefas disparam aqui e sao aguardadas depois do `deactivate`.
+            prefetches = self._start_prefetch(start_pls)
             try:
                 if self.ops is not None:
                     for bname in stop_backends:
@@ -213,6 +581,7 @@ gpu-run, placement mantido sem engine (t2169) e readmissao das sessoes estaciona
                         old_pl = next(p for p in old_pls if p.backend == bname)
                         if not self.gpu_windows.blocked(old_pl.units):
                             await self.ops.deactivate(bname)
+                    await self._join_prefetch(prefetches)
                     for pl in start_pls:
                         await self.gpu_windows.refresh(force=True)
                         if self._can_activate(pl):
@@ -275,6 +644,8 @@ gpu-run, placement mantido sem engine (t2169) e readmissao das sessoes estaciona
                 self.switching = None
                 self._publish_board_metrics()
                 self._notify_waiters()
+                # o prefetch era para o setup que falhou: nao atrasa o rollback.
+                self._cancel_prefetch(prefetches)
                 if self.ops is not None:
                     for pl in activated:
                         try:
@@ -291,10 +662,16 @@ gpu-run, placement mantido sem engine (t2169) e readmissao das sessoes estaciona
                             except Exception:
                                 log.exception("scheduler: reativacao de %s no rollback falhou",
                                               pl.backend)
+                self._note_switch_cost(self.clock() - t0, ok=False)
                 if self.metrics is not None:
                     self.metrics._safe(self.metrics.scheduler_setup_switch, frm, target_setup,
-                                              "failed", reason)
-                return False
+                                              "failed", reason, None,
+                                              self.clock() - t0)
+                return self._refuse_switch(SetupSwitchRefused(
+                    "reload_failed",
+                    (f"falha ao recarregar {target_setup} ({type(exc).__name__}: {exc}); "
+                     f"rollback para {frm}"),
+                    retry_after_s=self.units_cfg.mode_fail_backoff_s, status=503), frm, target_setup)
 
             # 4. READMITE sessoes estacionadas para as novas placas + acorda fila global
             # t2198: uma sessao estacionada por uma troca ANTERIOR (ex.: o 35B que saiu no
@@ -310,19 +687,39 @@ gpu-run, placement mantido sem engine (t2169) e readmissao das sessoes estaciona
                 rec = self.vault.get(sid)
                 if rec is None:
                     continue
-                cands = [
-                    b for b in self.boards.values()
-                    if b.product == rec.product and b.status == BoardStatus.AVAILABLE and b.slots_free > 0
-                ]
+                # t2616/C9: readmissao pelo MESMO criterio da admissao (ctx/produto/saude/
+                # folga) e por rank — antes bastava `slots_free > 0` e uma placa pequena
+                # demais recebia a sessao, que voltava a frio no primeiro turno.
+                cands = self._compatible_boards(rec.product, int(rec.tokens or 0), 0)
+                cands = [b for b in cands if b.backend in self.boards]
                 if cands:
                     dst = min(cands, key=lambda b: self._rank_board(b, rec.product, rec.tokens, 0))
-                    dst_slot = dst.pick_slot_for(sid)
+                    # t2689: o slot de destino vem com o mesmo juiz de vitima da admissao
+                    # (`_victim_rank`): slot de sessao em voo/imovel nao e' candidato. Antes
+                    # o `pick_slot_for` sem rank podia escolher exatamente o slot que a
+                    # admissao acabou de usar, e o `_park_slot_for` levantava
+                    # `VirtualSlotRefused: victim_busy` — que abortava a troca INTEIRA (04/12
+                    # 21:34) e deixava `switching` preso.
+                    dst_slot = dst.pick_slot_for(sid, victim_rank=self._victim_rank(dst),
+                                                 prefer_slot=self._snapshot_origin_slot(dst, sid))
                     if dst_slot is not None:
-                        plan = await self.plan_migration(
-                            sid, dst.backend, MigrationTrigger.SETUP_SWITCH, target_slot=dst_slot,
-                        )
-                        await self.execute_migration(plan)
-                        self._parked_by_switch.discard(sid)
+                        try:
+                            plan = await self.plan_migration(
+                                sid, dst.backend, MigrationTrigger.SETUP_SWITCH,
+                                target_slot=dst_slot,
+                            )
+                            await self.execute_migration(plan)
+                        except Exception as exc:      # noqa: BLE001 - uma sessao nao derruba a troca
+                            # t2689: readmissao e' otimizacao (traz o KV de volta sem esperar
+                            # o proximo turno), NAO pre-requisito do setup novo. Falhar aqui
+                            # abortava a troca depois de tudo pronto e prendia `switching`;
+                            # a sessao fica estacionada no cofre e volta na proxima admissao
+                            # dela (`_compatible_boards` + restore do snapshot).
+                            log.warning("scheduler: readmissao de %s em %s/%s adiada (%s: %s); "
+                                        "sessao segue no cofre e volta no proximo turno",
+                                        sid, dst.backend, dst_slot, type(exc).__name__, exc)
+                        else:
+                            self._parked_by_switch.discard(sid)
 
             # t2395 (F-051 sug. 5): a readmissao acima restaura sessoes em slots que a
             # engine nao reconhece como "com tarefa". Depois da troca, a tabela de posse e'
@@ -332,18 +729,142 @@ gpu-run, placement mantido sem engine (t2169) e readmissao das sessoes estaciona
             except Exception:         # noqa: BLE001 - observacao nao derruba a troca de setup
                 log.exception("scheduler: reconciliacao das sessoes virtuais falhou apos a troca")
             self.switching = None
+            # t2605: marca de origem para as adocoes de posse que a troca pode ter criado
+            # (migracao/park_v4/readmissao) — sai no journal junto da adocao.
+            if self.virt.enabled:
+                for bname in self.boards:
+                    self.virt.note_origin("setup_switch", backend=bname,
+                                          detail=f"{frm}->{target_setup}", now=self.clock())
             if self.on_demand is not None:
                 # t2198: o relogio da troca automatica comeca a contar daqui (nao da
                 # primeira vez que o ciclo do worker observar o setup novo).
-                self.on_demand.note_switch(target_setup)
+                # t2839: `frm` vai junto — `back_prev` devolve o parque ao setup de origem.
+                self.on_demand.note_switch(target_setup, frm)
+            if self.load_switch is not None:
+                # F-416/t2578: a janela de sobrecarga comeca no FIM da troca (qualquer
+                # troca que envolva o par, inclusive `/pool/setup`), e o cooldown conta daqui.
+                self.load_switch.note_switch(target_setup)
+            if self.traffic is not None:
+                # t2941: qualquer troca (manual, on_demand, load_switch ou trafego) zera a
+                # janela de demanda: as amostras do setup que saiu nao descrevem o atual, e o
+                # cooldown/min_dwell desta politica contam do FIM da troca.
+                # t2942: `frm`/`origin` deixam a SOMBRA comparar a propria decisao com a
+                # troca que o dono fez de fato (concordou/discordou).
+                self.traffic.note_switch(target_setup, frm,
+                                         origin=origin)
             self._publish_board_metrics()
             self._notify_waiters()
             await self._dispatch_pending()
+            self._note_switch_cost(self.clock() - t0, ok=True)
             if self.metrics is not None:
                 self.metrics._safe(self.metrics.scheduler_setup_switch, frm, target_setup,
-                                          "ok", reason)
+                                          "ok", reason, None, self.clock() - t0)
             log.info("scheduler: setup %s -> %s concluido em %.3fs", frm, target_setup, self.clock() - t0)
             return True
+
+    def _switch_survivor(self, rec, stop_backends) -> BoardState | None:
+        """Placa que PERMANECE no setup e aceita a sessao drenada (t2616/C9).
+
+        Antes: `next(board for board in kept if board.product == rec.product and
+        board.status == AVAILABLE and board.slots_free > 0)` — sem ctx, sem `_admission_ok`,
+        sem desempate. Uma sessao de 40k indo para uma placa de 8k/slot era "migrada", o
+        `check_v4_compatibility` recusava (`ctx_insufficient`) e o chamador caia em
+        `cold_fallback`: o KV que o cofre tinha morria em silencio.
+
+        Agora: `_compatible_boards` (produto + ctx real do slot + saude + folga, a mesma
+        funcao da admissao) e o vencedor pelo `_rank_board` (afinidade/p`refer`/`est_service_s`).
+        """
+        cands = [b for b in self._compatible_boards(rec.product, int(rec.tokens or 0), 0)
+                 if b.backend not in set(stop_backends)]
+        if not cands:
+            return None
+        return min(cands, key=lambda b: self._rank_board(b, rec.product, int(rec.tokens or 0), 0))
+
+    def _start_prefetch(self, start_pls: list[PlacementCfg]) -> list[asyncio.Task]:
+        """Dispara o prefetch do GGUF dos placements NOVOS (t2841) — sem esperar.
+
+        Chamado no comeco da fase de recarga e aguardado depois do `deactivate`: a leitura
+        do GGUF (11,4 GB no Inkling, 3-6 s a 2-4 GB/s) cabe na janela em que a engine antiga
+        esta' parando. Prefetch e' otimizacao: falha nao entra na troca.
+        """
+        if self.ops is None:
+            return []
+        loop = asyncio.get_running_loop()
+        tasks: list[asyncio.Task] = []
+        for pl in start_pls:
+            if not self._can_activate(pl):
+                # t2885: placa bloqueada (janela/ausente) nao aquece — e o `/stats` mostra
+                # isso como `skipped`, nao como prefetch que falhou.
+                self._prefetch_stats["skipped"] += 1
+                continue
+            try:
+                tasks.append(loop.create_task(self.ops.prefetch(pl.backend)))
+                self._prefetch_stats["fired"] += 1
+            except Exception:         # noqa: BLE001 - otimizacao nunca derruba a troca
+                log.exception("scheduler: prefetch de %s nao disparou", pl.backend)
+                self._prefetch_stats["fail"] += 1
+                self._prefetch_stats["last_error"] = "dispatch"
+        return tasks
+
+    async def _join_prefetch(self, tasks: list[asyncio.Task]) -> None:
+        """Aguarda os prefetches em voo (o teto e' o do proprio `engine-ctl`).
+
+        t2885: o desfecho entra em `self._prefetch_stats` (o `/stats.scheduler.switch_cost
+        .gguf_prefetch`). Antes a falha era silenciosa: o pool seguia e o ganho medido de
+        15 s por troca (t2839 §3) simplesmente nao acontecia em todas as trocas.
+        """
+        if not tasks:
+            return
+        t0 = self.clock()
+        for task in asyncio.as_completed(list(tasks)):
+            try:
+                ok = await task
+            except Exception as exc:          # noqa: BLE001 - otimizacao, nunca fatal
+                self._prefetch_stats["fail"] += 1
+                self._prefetch_stats["last_error"] = type(exc).__name__
+            else:
+                self._prefetch_stats["ok" if ok else "fail"] += 1
+                if not ok:
+                    self._prefetch_stats["last_error"] = "rc"
+        self._prefetch_stats["last_s"] = round(self.clock() - t0, 3)
+
+    def _note_switch_cost(self, segundos: float, ok: bool) -> None:
+        """Registra o custo de uma troca concluida (t2885) — janela de 20 amostras."""
+        self._switch_cost_s.append(round(float(segundos), 3))
+        if ok:
+            self._switch_ok += 1
+        else:
+            self._switch_fail += 1
+
+    def switch_cost_snapshot(self) -> dict[str, Any]:
+        """`/stats.scheduler.switch_cost` (t2885/F-714) — custo da troca + prefetch do GGUF.
+
+        Aditivo e de FORMA ESTAVEL: as chaves existem com zeros/`null` antes da primeira
+        troca (o snapshot de contrato do `/stats` compara nomes, nunca valores).
+        """
+        amostras = sorted(self._switch_cost_s)
+        ultimo = amostras[-1] if amostras else None
+        return {
+            "switches": len(amostras),
+            "ok": int(self._switch_ok),
+            "failed": int(self._switch_fail),
+            "last_s": ultimo,
+            "p50_s": _percentil(amostras, 0.5),
+            "p95_s": _percentil(amostras, 0.95),
+            "gguf_prefetch": {
+                "fired": int(self._prefetch_stats["fired"]),
+                "ok": int(self._prefetch_stats["ok"]),
+                "fail": int(self._prefetch_stats["fail"]),
+                "skipped": int(self._prefetch_stats["skipped"]),
+                "last_s": self._prefetch_stats["last_s"],
+                "last_error": self._prefetch_stats["last_error"],
+            },
+        }
+
+    def _cancel_prefetch(self, tasks: list[asyncio.Task]) -> None:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
 
     def _setup_serves_product(self, setup: str, product: str) -> bool:
         """O setup tem placa para o produto? (t2198: readmissao de sessao estacionada)."""

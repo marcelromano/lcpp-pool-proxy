@@ -38,6 +38,13 @@ Inkling repetir e pagar a troca de volta. Tres cobrancas novas, todas opt-in (0 
 `flap_window_s` o perfil declara-se em flapping e a ENTRADA no setup sob demanda fica
 bloqueada `flap_cooldown_s` — a producao (`back_setup`) ganha, o cliente sob demanda leva o
 `503 + Retry-After` que ele ja' espera.
+
+t2826 — **a ociosidade da volta e' do produto do setup, nao do parque**. `_decide` renovava
+`_last_use` com `_inflight(cur)` (QUALQUER turno no setup atual); como o 35B e' placement
+compartilhado de `S-MIX`/`S-INK-35`/`S-INK-LONG`, um cliente do 35B a cada ~15 min mantinha
+o perfil longo montado para sempre (1 h 22 min medidos na t2818, com o 27B indisponivel) e
+fechava tambem a perna `on-demand-back`. Agora so' o turno de produto que o setup atual serve
+e o de volta NAO serve renova a ociosidade — o mesmo predicado de `note_use()`.
 """
 from __future__ import annotations
 
@@ -60,6 +67,8 @@ class OnDemandSetup:
         self.clock = clock
         self._mode_seen: str | None = None
         self._entered_at = 0.0
+        # t2839: setup de onde este perfil foi montado (`back_prev`), None = par declarado.
+        self._entered_from: str | None = None
         # t2317: demanda SEM pedido na fila (perfil `hold: false`). Vale `demand_ttl_s`.
         self._demand_at: float | None = None
         # ultimo uso do produto que SO o setup novo serve (e o que define "ociosidade");
@@ -72,16 +81,64 @@ class OnDemandSetup:
         self._switch_at: list[float] = []
         self._flap_until = 0.0
         self.last_error = ""
+        # F-243/t2514: a ULTIMA decisao deste perfil (setup + motivo + instante) e o
+        # desfecho. `last_switch` do scheduler e' global (a ultima troca de QUALQUER
+        # perfil); este campo responde, por perfil e via HTTP (`/stats`), "por que o parque
+        # voltou" — que era so' journal (`on-demand-back`).
+        self._last_decision: dict[str, Any] | None = None
+        # fila-pool-switch: duracoes MEDIDAS das trocas de entrada (decisao -> fim), base do
+        # `Retry-After` estimado; e o instante da demanda que ja' disparou o prefetch cedo.
+        self._entry_durations: list[float] = []
+        self._prefetched_for: float | None = None
 
     # ---- consulta --------------------------------------------------------
+    @property
+    def fallback(self) -> str:
+        """Setup alternativo de ENTRADA (t2840/F-522) — vazio = nao existe."""
+        return str(getattr(self.cfg, "fallback_setup", "") or "")
+
+    def serving(self) -> tuple[str, ...]:
+        """Setups em que o perfil esta' "montado" (principal + fallback, t2840).
+
+        A volta (`idle_s`/`on-demand-back`) tem de valer nos DOIS: sem isso o parque montado
+        no fallback nunca voltaria sozinho ao `back_setup` (o perfil so' olhava `cfg.setup`).
+        """
+        return tuple(x for x in (self.cfg.setup, self.fallback) if x)
+
     @property
     def enabled(self) -> bool:
         return bool(self.cfg.enabled and self.cfg.product and self.cfg.setup)
 
     @property
     def back(self) -> str:
-        """Setup de volta (vazio na config = `units.default_mode`)."""
-        return self.cfg.back_setup or self.scheduler.units_cfg.default_mode
+        """Setup de volta (vazio na config = `units.default_mode`).
+
+        t2839: com `back_prev` a volta devolve o parque ao setup de onde este perfil foi
+        MONTADO (quando ele e' um dos `extra_setups`) — a cadeia de presets do mesmo produto
+        (S-INK-35 <-> S-INK-LONG) nao pode pagar duas trocas para cada turno pequeno depois
+        de um turno longo. Sem `_entered_from` (montagem manual/desconhecida) vale o
+        `back_setup` declarado, que e' o comportamento anterior.
+        """
+        base = self.cfg.back_setup or self.scheduler.units_cfg.default_mode
+        if not self.cfg.back_prev:
+            return base
+        origem = self._entered_from
+        if not origem or origem == self.cfg.setup:
+            return base
+        if origem not in self.scheduler.units_cfg.modes:
+            return base
+        return origem
+
+    def _entry_setups(self) -> set[str]:
+        """Setups a partir dos quais este perfil pode ser acordado (t2839/t2840).
+
+        O par (`back`) mais os `extra_setups` declarados — os degraus do MESMO produto
+        (`S-INK-35` quando o perfil e' o `S-INK-LONG`) — mais o `fallback_setup`, a entrada
+        alternativa na OUTRA placa (t2840). As duas semanticas se compoem: o fallback so'
+        muda ONDE o mesmo produto sobe; os degraus mudam QUAL preset sobe.
+        """
+        return {self.back, self.cfg.back_setup or self.scheduler.units_cfg.default_mode} | set(
+            self.cfg.extra_setups or ()) | {x for x in (self.fallback,) if x}
 
     @property
     def holds(self) -> bool:
@@ -100,8 +157,34 @@ class OnDemandSetup:
         outro 503 sem a troca comecar): o numero e' o que falta do cooldown, se maior que o
         `retry_after_s` do perfil.
         """
-        left = int(round(max(0.0, self._flap_until - self.clock())))
-        return max(self.retry_after_s, left)
+        now = self.clock()
+        left = int(round(max(0.0, self._flap_until - now)))
+        if not getattr(self.cfg, "retry_after_estimate", False):
+            return max(self.retry_after_s, left)
+        # fila-pool-switch: o cliente repete quando a troca deve ter acabado — o que falta do
+        # piso de entrada + a mediana das trocas medidas (sem medida: `switch_estimate_s`).
+        # O numero fixo (`retry_after_s`) vira TETO; o cooldown de flapping continua vencendo.
+        est = self.floor_left(now, entry=True) + self.switch_estimate()
+        sw = getattr(self.scheduler, "switching", None) if self.scheduler is not None else None
+        if sw is not None and self._last_decision is not None \
+                and self._last_decision.get("outcome") == "pending":
+            est = max(0.0, self.switch_estimate() - (now - float(self._last_decision["at"])))
+        est = min(float(self.retry_after_s), max(float(self.cfg.retry_after_min_s), est))
+        return max(int(round(est)), left)
+
+    def switch_estimate(self) -> float:
+        """Mediana das trocas de entrada medidas (ou `switch_estimate_s` sem medida)."""
+        if not self._entry_durations:
+            return float(getattr(self.cfg, "switch_estimate_s", 90.0))
+        vals = sorted(self._entry_durations)
+        return float(vals[len(vals) // 2])
+
+    def floor_left(self, now: float, *, entry: bool = False) -> float:
+        """Segundos que faltam do piso entre trocas (0 = livre)."""
+        piso = self._floor_s(entry)
+        if piso <= 0 or not self._switch_at:
+            return 0.0
+        return max(0.0, piso - (now - self._switch_at[-1]))
 
     def serves(self, setup: str | None, product: str | None) -> bool:
         """O setup tem placa para o produto? (le o MESMO YAML que o `switch_setup`)."""
@@ -111,11 +194,18 @@ class OnDemandSetup:
         return bool(mode) and any(p.product == product for p in mode.placements)
 
     def members(self) -> set[str]:
-        """Produtos que o par de setups NAO tem em comum (os que trocam de lado)."""
+        """Produtos que o par de setups NAO tem em comum (os que trocam de lado).
+
+        O par aqui e' o DECLARADO (`setup` / `back_setup`), nao o `back` dinamico do
+        `back_prev`: `accepts()` e' quem decide se o pedido espera a troca e ela nao pode
+        variar com de onde o perfil foi montado (um pedido pequeno do produto padrao nao
+        pode herdar o `wait_s` longo so' porque a volta mudaria de destino).
+        """
         if not self.enabled:
             return set()
         new, back = set(), set()
-        for setup, acc in ((self.cfg.setup, new), (self.back, back)):
+        alvo = self.cfg.back_setup or self.scheduler.units_cfg.default_mode
+        for setup, acc in ((self.cfg.setup, new), (alvo, back)):
             mode = self.scheduler.units_cfg.modes.get(setup)
             for p in (mode.placements if mode else ()):
                 acc.add(p.product)
@@ -130,7 +220,7 @@ class OnDemandSetup:
         """
         if not product or product not in self.members():
             return False
-        return self.scheduler.setup in (self.cfg.setup, self.back)
+        return self.scheduler.setup in (self._entry_setups() | {self.cfg.setup})
 
     def wait_s_for(self, product: str | None) -> float | None:
         """Prazo estendido de fila para quem depende de uma troca — `None` = prazo normal.
@@ -180,13 +270,26 @@ class OnDemandSetup:
             self._demand_at = now
         return True
 
-    def note_switch(self, setup: str) -> None:
+    def note_switch(self, setup: str, frm: str | None = None) -> None:
         """Registra a troca concluida (quem entra/sai define `min_dwell_s`/`idle_s`)."""
         now = self.clock()
         self._mode_seen = setup
         self._entered_at = now
         self._last_use = now
         self._demand_at = None          # t2317: a troca que a demanda pediu aconteceu
+        self._prefetched_for = None
+        dec = self._last_decision
+        if setup in self.serving() and dec is not None and dec.get("setup") == setup \
+                and dec.get("outcome") == "pending":
+            self._entry_durations.append(max(0.0, now - float(dec.get("at") or now)))
+            del self._entry_durations[:-20]
+        # t2839: de ONDE este perfil foi montado — `back_prev` usa isso para devolver o
+        # parque ao preset padrao de onde veio (S-INK-35) em vez de sempre ao `back_setup`.
+        if setup == self.cfg.setup:
+            self._entered_from = frm
+        elif (setup in (self.back, self.cfg.back_setup, self.fallback)
+              or frm == self.cfg.setup):
+            self._entered_from = None
         self._note_flap_window(now)
 
     def _note_flap_window(self, now: float) -> None:
@@ -218,16 +321,45 @@ class OnDemandSetup:
         while self._switch_at and self._switch_at[0] < horizon:
             self._switch_at.pop(0)
 
-    def _switch_floor_ok(self, now: float) -> bool:
+    def _floor_s(self, entry: bool) -> float:
+        """Piso efetivo: `entry_min_switch_interval_s` na ENTRADA, se declarado (>= 0)."""
+        if entry:
+            val = float(getattr(self.cfg, "entry_min_switch_interval_s", -1.0))
+            if val >= 0:
+                return val
+        return float(self.cfg.min_switch_interval_s)
+
+    def _switch_floor_ok(self, now: float, *, entry: bool = False) -> bool:
         """Piso entre trocas automaticas deste perfil (`min_switch_interval_s`, t2487)."""
-        if self.cfg.min_switch_interval_s <= 0 or not self._switch_at:
+        piso = self._floor_s(entry)
+        if piso <= 0 or not self._switch_at:
             return True
-        return now - self._switch_at[-1] >= self.cfg.min_switch_interval_s
+        return now - self._switch_at[-1] >= piso
+
+    def _prefetch_early(self, target: str, first: float) -> None:
+        """Aquece o GGUF do setup de entrada enquanto a demanda espera (fila-pool-switch).
+
+        Uma vez por episodio de demanda (`first`); otimizacao: falha nao muda a decisao.
+        """
+        if not getattr(self.cfg, "prefetch_on_hold", False) or self._prefetched_for == first:
+            return
+        fn = getattr(self.scheduler, "prefetch_setup", None)
+        if fn is None:
+            return
+        self._prefetched_for = first
+        try:
+            n = fn(target)
+            log.info("on_demand(%s): demanda bloqueada; prefetch de %s disparado cedo "
+                     "(%s placement(s))", self.cfg.product, target, n)
+        except Exception:          # noqa: BLE001 - otimizacao nunca derruba a decisao
+            log.exception("on_demand(%s): prefetch cedo de %s falhou", self.cfg.product, target)
 
     def note_success(self) -> None:
         """Troca concluida: zera o contador de falhas consecutivas."""
         self._fails = 0
         self.last_error = ""
+        if self._last_decision is not None:
+            self._last_decision["outcome"] = "ok"
 
     def note_failure(self, reason: str = "") -> None:
         """Registra falha da troca; na 2a seguida solta os pedidos que esperavam.
@@ -238,6 +370,8 @@ class OnDemandSetup:
         """
         self._fails += 1
         self.last_error = f"{reason}: troca automatica falhou"
+        if self._last_decision is not None:
+            self._last_decision["outcome"] = "failed"
         log.warning("on_demand: troca automatica (%s) falhou (%dx): %s",
                     self.cfg.setup, self._fails, reason)
         if self._fails < 2:
@@ -253,8 +387,19 @@ class OnDemandSetup:
             self.scheduler._notify_waiters()
 
     # ---- decisao ---------------------------------------------------------
+    def _record_decision(self, now: float, target: str, reason: str) -> None:
+        """Guarda a decisao tomada agora (F-243/t2514; lida pelo `/stats`)."""
+        self._last_decision = {"setup": target, "reason": reason,
+                               "at": float(now), "outcome": "pending"}
+
     def decide(self) -> tuple[str, str] | None:
         """(setup, motivo) para trocar agora, ou None. Chamado no ciclo do scheduler."""
+        decision = self._decide()
+        if decision is not None:
+            self._record_decision(self.clock(), decision[0], decision[1])
+        return decision
+
+    def _decide(self) -> tuple[str, str] | None:
         sch = self.scheduler
         if not self.enabled or sch is None or sch.switching is not None:
             return None
@@ -265,7 +410,7 @@ class OnDemandSetup:
         pinned = bool(getattr(getattr(sch, "unit_router", None), "pinned", False))
         back = self.back
         self._prune_switches(now)
-        if cur == self.cfg.setup:
+        if cur in self.serving():
             if now - self._entered_at < self.cfg.min_dwell_s:
                 return None
             if pinned:
@@ -279,15 +424,27 @@ class OnDemandSetup:
                     and now - self._last_use >= self.cfg.back_min_idle_s \
                     and self._switch_floor_ok(now):
                 return back, "on-demand-back"
-            if self._inflight(cur) > 0:
-                self._last_use = now          # em uso: a ociosidade nao corre
+            # t2826: quem renova a ociosidade e' o turno do produto que ESTE setup serve e o
+            # de volta NAO serve — o MESMO conjunto que `note_use()` ja' filtra. Antes era
+            # `_inflight(cur)` (qualquer produto): o 35B e' placement COMPARTILHADO de
+            # `S-MIX`, `S-INK-35` e `S-INK-LONG`, entao um cliente do 35B a cada ~15 min
+            # renovava `_last_use` para sempre e NENHUMA das duas voltas acontecia —
+            # `idle_s` (aqui abaixo) e `on-demand-back` (o `back_min_idle_s` acima, que le' o
+            # MESMO `_last_use`): medido na t2818, 1 h 22 min com o setup longo montado e o
+            # 27B indisponivel enquanto durasse o trafego do 35B.
+            if self._inflight_lost(cur) > 0:
+                self._last_use = now          # em uso pelo produto do setup: a ociosidade nao corre
                 return None
             if now - max(self._last_use, self._entered_at) >= self.cfg.idle_s \
                     and self._switch_floor_ok(now):
                 return back, "on-demand-idle"
             return None
-        if cur != back:
-            return None                        # setup fora do par: nao e dono da decisao
+        if cur not in self._entry_setups():
+            # t2839: `_entry_setups()` e' o par declarado MAIS os `extra_setups` (os degraus do
+            # MESMO produto): com o parque no `S-INK-35` um pedido grande precisa montar o
+            # `S-INK-LONG` direto — antes daqui so' o `back_setup` (S-MIX) podia acordar o
+            # perfil, e o pedido que passava do preset levava 503.
+            return None                        # setup de fora: nao e dono da decisao
         if pinned:
             return None
         # t2487: cooldown de flapping — a producao fica, o cliente do produto sob demanda
@@ -298,23 +455,33 @@ class OnDemandSetup:
         # placement esta' cercado brigaria com o failover (o `GpuWindows.tick` e' quem
         # decide nessas placas). Sem isso a demanda de um produto podia derrubar o 35B de
         # failover na 3090 durante a janela da RX.
-        if self._window_blocks(self.cfg.setup):
-            return None
+        #
+        # t2840 (F-522): quando o setup PRINCIPAL esta' cercado, o perfil usa o
+        # `fallback_setup` se ele nao estiver — era o caso medido em 07/12 (3090 em janela
+        # gpu-run: o `switch_setup` recusa o start do `S-INK-35` e o pedido do Inkling levava
+        # 503 com a MI50 livre). Sem `fallback_setup` o comportamento e' o anterior.
+        target, motivo = self.cfg.setup, "on-demand"
+        if self._entry_blocked(self.cfg.setup):
+            if not self.fallback or self._entry_blocked(self.fallback):
+                return None
+            target, motivo = self.fallback, "on-demand-fallback"
         want = [q for q in self.waiting(self.cfg.product)
-                if not self.serves(cur, q.product) and self.serves(self.cfg.setup, q.product)]
+                if not self.serves(cur, q.product) and self.serves(target, q.product)]
         demand = self._demand_at if self._demand_live(now) else None
         if not want and demand is None:
             return None
-        if not self._switch_floor_ok(now):
-            return None
         first = min([q.enqueued_at for q in want] + ([demand] if demand is not None else []))
+        if not self._switch_floor_ok(now, entry=True):
+            self._prefetch_early(target, first)
+            return None
         if now - first < self.cfg.dwell_s:
             return None
         # nao corta trabalho do setup atual nos produtos que ele perde (ex.: prefill de 35B
         # em voo) — mas so ate `defer_max_s`, senao o pedido de Flash-Next morre de fome.
         if now - first < self.cfg.defer_max_s and self._losing_busy(cur):
+            self._prefetch_early(target, first)
             return None
-        return self.cfg.setup, "on-demand"
+        return target, motivo
 
     # ---- auxiliares ------------------------------------------------------
     def _demand_live(self, now: float) -> bool:
@@ -343,17 +510,59 @@ class OnDemandSetup:
             return True
         return any(gw.blocked(p.units) for p in mode.placements)
 
+    def _entry_blocked(self, setup: str) -> bool:
+        """A troca para `setup` seria RECUSADA por causa de uma janela `gpu-run`?
+
+        Espelha o gate REAL do `switch_setup` (`blocked_starts`): so' um placement **NOVO**
+        (que a troca teria de subir) cercado bloqueia; placa MANTIDA nao — ela fica de fora e
+        o setup entra sem ela. `_window_blocks` (qualquer placement) era mais restritivo que
+        o `switch_setup` e por isso o `S-INK-MI50-AUX` seria recusado aqui mesmo podendo
+        subir (o 27B da 3090 e' mantido dos dois lados; t2840/F-522).
+        """
+        gw = getattr(self.scheduler, "gpu_windows", None)
+        if gw is None or not getattr(gw, "enabled", False) or not getattr(gw, "active", False):
+            return False
+        modes = self.scheduler.units_cfg.modes
+        there = modes.get(setup)
+        if there is None:
+            return True
+        here = modes.get(self.scheduler.setup)
+        kept = {(p.product, p.backend, tuple(p.units))
+                for p in (here.placements if here is not None else ())}
+        return any(gw.blocked(p.units) for p in there.placements
+                   if (p.product, p.backend, tuple(p.units)) not in kept)
+
     def _boards(self, setup: str) -> list:
         return [b for b in self.scheduler.boards.values() if b.setup == setup]
 
-    def _inflight(self, setup: str) -> int:
-        return sum(int(getattr(b, "inflight", 0)) for b in self._boards(setup))
+    def _only_in(self, cur: str, other: str) -> set[str]:
+        """Produtos que `cur` serve e `other` NAO serve — o que troca de lado numa troca.
+
+        t2826: as duas perguntas da politica sao a MESMA ("o que este setup perde?"), so'
+        muda o alvo: a ida (`_losing_busy`, alvo `self.cfg.setup`) e a volta
+        (`_inflight_lost`, alvo `self.back`). Manter uma so' definicao evita o par de
+        conjuntos divergir na proxima mudanca de `placements`.
+        """
+        modes = self.scheduler.units_cfg.modes
+        here, there = modes.get(cur), modes.get(other)
+        lost = {p.product for p in (here.placements if here else ())}
+        lost -= {p.product for p in (there.placements if there else ())}
+        return lost
+
+    def _inflight_lost(self, cur: str) -> int:
+        """Turnos em voo de produtos que o setup ATUAL serve e o de volta NAO serve (t2826).
+
+        E' o uso que segura a volta. Produto compartilhado pelos dois setups (o 35B entre
+        `S-MIX`/`S-INK-35`/`S-INK-LONG`, o 27B de `S-MIX`/`S-INK`) nao segura: quem paga a
+        troca e' o produto exclusivo, entao e' ele que define "em uso".
+        """
+        lost = self._only_in(cur, self.back)
+        return sum(int(getattr(b, "inflight", 0)) for b in self._boards(cur)
+                   if b.product in lost)
 
     def _losing_busy(self, cur: str) -> bool:
         """Ha trabalho em voo/fila num produto que o setup atual perde na troca?"""
-        lost = {p.product for p in (self.scheduler.units_cfg.modes.get(cur).placements
-                                    if self.scheduler.units_cfg.modes.get(cur) else ())}
-        lost -= {p.product for p in (self.scheduler.units_cfg.modes[self.cfg.setup].placements)}
+        lost = self._only_in(cur, self.cfg.setup)
         if not lost:
             return False
         if any(b.product in lost and int(getattr(b, "inflight", 0)) > 0
@@ -368,6 +577,7 @@ class OnDemandSetup:
             "enabled": self.enabled,
             "product": self.cfg.product,
             "setup": self.cfg.setup,
+            "fallback_setup": self.fallback,
             "back_setup": self.back,
             "hold": self.holds,
             "retry_after_s": self.retry_after_now(),
@@ -380,6 +590,10 @@ class OnDemandSetup:
             "back_demand_persist_s": float(self.cfg.back_demand_persist_s),
             "back_min_idle_s": float(self.cfg.back_min_idle_s),
             "min_switch_interval_s": float(self.cfg.min_switch_interval_s),
+            "entry_min_switch_interval_s": float(self._floor_s(True)),
+            "entry_floor_left_s": round(self.floor_left(now, entry=True), 1),
+            "switch_estimate_s": round(self.switch_estimate(), 1),
+            "entry_switches_measured": len(self._entry_durations),
             # t2487: saude do anti-flap — quantas trocas na janela, se esta' em cooldown e
             # quanto falta. `/stats.scheduler.on_demand` mostra isto (sem chave nova).
             "flap_window_s": float(self.cfg.flap_window_s),
@@ -395,6 +609,13 @@ class OnDemandSetup:
             "fails": self._fails,
             "last_error": self.last_error,
             "last_use_age_s": round(max(0.0, now - self._last_use), 1),
+            # F-243/t2514: motivo da ultima troca DESTE perfil, visivel via HTTP. `age_s`
+            # deixa o operador saber se a volta foi agora ou ha' meia hora; `outcome` diz
+            # se a troca concluiu (`ok`), falhou ou ainda esta' em voo (`pending`).
+            "last_decision": (None if self._last_decision is None else {
+                **self._last_decision,
+                "age_s": round(max(0.0, now - float(self._last_decision.get("at") or 0.0)), 1),
+            }),
         }
 
 
@@ -480,6 +701,12 @@ class OnDemandSet:
         if self.scheduler is None or self.scheduler.serves_product(product):
             return None
         prof.note_demand(product)
+        # fila-pool-switch: a recusa do `hold: false` tambem e' demanda para a politica por
+        # trafego (sombra ou ativa) — sem isto a sombra ficava cega ao Qwen4 (09/12: 16 de 18
+        # trocas reais com `no_decision`).
+        tr = getattr(self.scheduler, "traffic", None)
+        if tr is not None and hasattr(tr, "note_demand"):
+            tr.note_demand(product)
         return prof.retry_after_now()
 
     def members(self) -> set[str]:
@@ -507,12 +734,17 @@ class OnDemandSet:
         prof = self.for_product(product)
         return bool(prof and prof.note_demand(product))
 
-    def note_switch(self, setup: str) -> None:
-        # so' os perfis cujo par envolve o setup que acabou de entrar (os outros nao tem
+    def note_switch(self, setup: str, frm: str | None = None) -> None:
+        # so' os perfis cujo par envolve o setup que acabou de entrar/sair (os outros nao tem
         # nada a zerar; tocar `_last_use` deles falsearia a ociosidade da volta).
+        # t2839: `frm` e' de onde a troca veio — `back_prev` guarda isso para devolver o parque
+        # ao preset padrao de origem (`S-INK-35`) em vez de sempre ao `back_setup`.
+        # t2840: o `fallback_setup` tambem conta como setup onde o perfil esta' montado.
         for prof in self.profiles:
-            if setup in (prof.cfg.setup, prof.back):
-                prof.note_switch(setup)
+            envolve = ({prof.cfg.setup, prof.fallback, prof.back, prof.cfg.back_setup}
+                       | set(prof.cfg.extra_setups or ()))
+            if setup in envolve or (frm is not None and frm in envolve):
+                prof.note_switch(setup, frm)
 
     def note_success(self) -> None:
         if self._owner is not None:

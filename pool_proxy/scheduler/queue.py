@@ -15,14 +15,20 @@ from enum import IntEnum
 from typing import TYPE_CHECKING
 
 from ..clock import SystemClock
-from ..virtual_slots import VirtualSlotRefused
-from .boards import BoardState, BoardStatus
+from ..virtual_slots import VirtualSlotRefused, eviction_rank, victim_block
+from .boards import BoardState, BoardStatus, CtxUnreachable  # noqa: F401 (reexport)
+from .layout import blob_provenance, layout_gate
 from .migration import MigrationOutcome, MigrationPlan, MigrationResult, MigrationTrigger, check_v4_compatibility
+from .victimwait import VictimWaitMixin
 
 if TYPE_CHECKING:
     from . import GlobalScheduler
 
 log = logging.getLogger("pool_proxy.scheduler")
+
+#: t2589: motivo registrado no pedido quando ha slot livre na placa mas nenhum e' despejavel
+#: agora. Sai no `QueueTimeoutError` (e daí no corpo do 503 + `X-Pool-Reason`).
+NO_VICTIM_REASON = "sessoes virtuais: sem vitima ociosa para despejar"
 
 
 # t2318 (adendo do dono): trocas de setup autorizadas a atravessar uma janela nativa. O
@@ -47,8 +53,11 @@ class BackpressureReject(RuntimeError):
     diagnostico errado na t2393 (§4).
     """
 
-    def __init__(self, message: str = "", *, reason: str = "") -> None:
+    def __init__(self, message: str = "", *, reason: str = "",
+                 retry_after_s: float | None = None) -> None:
         self.reason = reason
+        if retry_after_s is not None:
+            self.retry_after_s = retry_after_s
         super().__init__(message)
 
 
@@ -68,6 +77,21 @@ class WindowUnavailable(BackpressureReject):
 
 class QueueTimeoutError(TimeoutError):
     """Tempo maximo na fila global excedido antes de conseguir admissao."""
+
+
+class CtxUnreachable(BackpressureReject):
+    """O setup ativo serve o produto, mas NENHUMA placa dele aceita este contexto (t2689).
+
+    Sem esta recusa o pedido ficava na fila global o prazo inteiro (`interactive_timeout_s`,
+    240 s na viva) e saia como `timeout na fila global` **sem motivo**: nenhuma placa podia
+    adotar um pedido de 17 317 tokens num setup cujo slot tem 16 384 (incidente de 04/12,
+    Inkling nas AMD). Recusar na hora com `X-Pool-Reason: ctx_insufficient` diz ao cliente e
+    ao operador a verdade que o timeout escondia — o pedido NAO vai entrar por esperar.
+    """
+
+    def __init__(self, message: str, *, retry_after_s: int = 60) -> None:
+        self.retry_after_s = retry_after_s
+        super().__init__(message, reason="ctx_insufficient")
 
 
 
@@ -91,6 +115,8 @@ class QueuedRequest:
     cancelled: bool = False
     # t2198: motivo (ex.: troca automatica de setup falhou) para a mensagem do 503.
     blocked_reason: str = ""
+    victim_wait_until: float = 0.0     # F-687/t2835: espera por vitima (victimwait.py)
+    not_before: float = 0.0
 
 
 
@@ -132,7 +158,7 @@ class AdmissionLease:
 
 
 
-class QueueMixin:
+class QueueMixin(VictimWaitMixin):
     """Parte de `GlobalScheduler` dona da **fila global** (S7).
 
 Prioridade e anti-starvation, afinidade/fairness na escolha da placa, admissao,
@@ -152,6 +178,48 @@ sem servidor HTTP."""
         est_s = board.est_service_s(prompt_tokens, max_tokens, reuse_tokens=reuse)
         return (-reuse, pref_rank, est_s, -board.slots_free, board.backend)
 
+    def _snapshot_origin_slot(self, board: BoardState, session_id: str) -> int | None:
+        """Slot em que o snapshot v4 desta sessao foi gravado NESTA placa (t2520 #2b).
+
+        Serve so' para nao mover sessao de slot sem ganho: entre slots vazios, o pool
+        restaura no mesmo slot de origem (o endereco que o snapshot descreve). Placa
+        diferente/snapshot ausente -> `None` (comportamento anterior).
+        """
+        rec = self.vault.get(session_id)
+        snap = getattr(rec, "v4_snapshot", None)
+        if not isinstance(snap, dict):
+            return None
+        if snap.get("origin") and snap.get("origin") != board.backend:
+            return None
+        try:
+            return int(snap.get("slot"))
+        except (TypeError, ValueError):
+            return None
+
+    def _blocked_reason(self, board: BoardState, session_id: str) -> str:
+        """Por que o pedido nao entrou AGORA nesta placa (texto do timeout da fila).
+
+        t2589: o `QueueTimeoutError` passa a dizer se o pool estava cheio de sessoes em voo
+        ou apenas sem vitima despejavel — antes as duas causas saiam como `timeout na fila
+        global`, e o journal/`X-Pool-Reason` nao distinguiam "esperando a GPU" de "travado
+        por posse divergente".
+        """
+        if not self.virt.applies(board.backend, board.product):
+            return ""
+        livre = board.free_slot_ids()
+        if not livre:
+            return "sessoes virtuais: todos os slots em uso"
+        motivos = []
+        for slot in sorted(livre):
+            sid = board.slot_sessions.get(slot)
+            if sid is None:
+                return NO_VICTIM_REASON
+            block = victim_block(self.virt.get(sid), set(), set(self._inflight_sessions))
+            motivos.append(block or "ociosa")
+        if "ociosa" in motivos:
+            return NO_VICTIM_REASON
+        return "sessoes virtuais: sem vitima ociosa (" + ",".join(sorted(set(motivos))) + ")"
+
     def _compatible_boards(
         self, product: str, prompt_tokens: int, max_tokens: int,
         exclude: frozenset[str] = frozenset(),
@@ -163,9 +231,24 @@ sem servidor HTTP."""
             and b.slots_free > 0
         ]
 
+    @staticmethod
+    def _ctx_outgrown(board: BoardState, q: QueuedRequest) -> bool:
+        """A recusa desta placa para este pedido e' de CONTEXTO (t2616/C11)?
+
+        Só responde `True` quando a placa esta' AVAILABLE, serve o produto e o unico motivo e'
+        `prompt + max_tokens > ctx_max`: saude/drenagem tem desfecho proprio (`DRAIN`,
+        `BOARD_DOWN`, fila) e o `ctx` e' o que autoriza migrar QUENTE na hora, sem esperar
+        `migration_saturation_wait_s` — o KV da sessao cabe na outra placa.
+        """
+        if board.status != BoardStatus.AVAILABLE or board.product != q.product:
+            return False
+        if not board.ctx_max:
+            return False
+        return int(q.prompt_tokens) + int(q.max_tokens) > int(board.ctx_max)
+
     def _choose_dispatch(self, now: float) -> tuple[QueuedRequest, BoardState, int, bool, MigrationTrigger | None] | None:
         """Escolhe o proximo pedido + placa/slot garantindo prioridade, fairness e afinidade."""
-        active = [q for q in self.queue if not q.dispatched and not q.cancelled]
+        active = [q for q in self.queue if not q.dispatched and not q.cancelled and q.not_before <= now]
         if not active:
             return None
 
@@ -202,6 +285,12 @@ sem servidor HTTP."""
                 elif ab.status == BoardStatus.ABSENT:
                     board = min(cands, key=lambda b: self._rank_board(b, q.product, q.prompt_tokens, q.max_tokens))
                     migrated, trigger = True, MigrationTrigger.BOARD_DOWN
+                elif self._ctx_outgrown(ab, q):
+                    # t2616/C11: o ctx e' o que falta na placa de afinidade (e nao fila):
+                    # migra QUENTE agora, sem os 5 s de `migration_saturation_wait_s` e com
+                    # motivo proprio (`ctx_outgrown`), em vez de aparecer como `saturation`.
+                    board = min(cands, key=lambda b: self._rank_board(b, q.product, q.prompt_tokens, q.max_tokens))
+                    migrated, trigger = True, MigrationTrigger.CTX_OUTGROWN
                 elif (now - q.enqueued_at) >= self.cfg.migration_saturation_wait_s:
                     # Placa de afinidade saturada (slots_free == 0): migra para outra placa livre
                     board = min(cands, key=lambda b: self._rank_board(b, q.product, q.prompt_tokens, q.max_tokens))
@@ -228,8 +317,15 @@ sem servidor HTTP."""
                 for b in self.boards.values()
             ):
                 continue
-            slot = board.pick_slot_for(q.session_id)
+            slot = board.pick_slot_for(q.session_id,
+                                      victim_rank=self._victim_rank(board),
+                                      prefer_slot=self._snapshot_origin_slot(board, q.session_id))
             if slot is None:
+                # t2589: dizer POR QUE nao entrou (o pedido segue na fila; o texto vai para
+                # o `QueueTimeoutError`/X-Pool-Reason se ele estourar o prazo).
+                motivo = self._blocked_reason(board, q.session_id)
+                if motivo:
+                    q.blocked_reason = motivo
                 continue
             eprio = effective_prio(q)
             sess_seq = self._session_serve_seq.get(q.session_id, 0)
@@ -241,6 +337,10 @@ sem servidor HTTP."""
             return None
         admissible.sort(key=lambda item: item[0])
         _rank, req, board, slot, migrated, trigger = admissible[0]
+        # t2616/C14: planner em SHADOW (flag OFF = nao constroi nada). Publica o custo do
+        # movimento que a politica VIVA tomou (blob, prefill evitado, tmpfs depois) sem
+        # executar nada diferente.
+        self._shadow_observe(req, board, migrated, trigger)
         return req, board, slot, migrated, trigger
 
     def _prune_request_ids(self, now: float) -> None:
@@ -300,6 +400,13 @@ sem servidor HTTP."""
                 # t2395: a recusa leva o motivo REAL da placa (`board.reason`) no corpo e no
                 # `X-Pool-Reason`, nao so o ETA da janela.
                 raise self.window_unavailable(product)
+        # t2689: recusa que nao depende de espera — o pedido cabe em alguma placa do setup
+        # ativo? Se nao cabe em NENHUMA, esperar na fila so' transforma um erro de contexto
+        # em 240 s de silencio e um `timeout na fila` sem motivo.
+        ctx_motivo = self._ctx_unreachable(product, prompt_tokens, max_tokens)
+        if ctx_motivo:
+            self.ctx_unreachable_rejects += 1
+            raise CtxUnreachable(ctx_motivo)
         rid = request_id or uuid.uuid4().hex
         loop = asyncio.get_running_loop()
         fut: asyncio.Future[AdmissionLease] = loop.create_future()
@@ -345,13 +452,31 @@ sem servidor HTTP."""
                 enq_seq=self._enq_seq,
             )
             self.queue.append(req)
-            if self.on_demand is not None:
-                self.on_demand.note_use(product)
+            # t2941: um unico gancho para os tres donos (on_demand/load_switch/traffic);
+            # a chegada e' o sinal de DEMANDA da politica por trafego (requisicoes e tokens
+            # prometidos no pedido).
+            self.note_product_use(product)
+            if self.traffic is not None:
+                self.traffic.note_request(product, int(prompt_tokens) + int(max_tokens))
             if len(self.queue) > 1:
                 self.backpressure_waits += 1
                 if self.metrics is not None:
                     self.metrics._safe(self.metrics.scheduler_backpressure, "wait")
             self._publish_board_metrics()
+
+        # t2716 #5: a sessao deste pedido esta' no tier frio? A leitura comeca AGORA (no
+        # enfileiramento), nao no despacho: a copia (13 s para 3,4 GiB na t2501) cabe dentro
+        # da espera que a fila ja' impoe. No-op sem o plugin; o despacho continua chamando
+        # `_vault_promote` e consome o arquivo adiantado se ele estiver pronto.
+        # t2749: com `vault.cold.prefetch_on_wait` o disparo NAO acontece aqui — ele espera a
+        # fila provar a espera (laco abaixo, no relogio real do pedido).
+        prefetch_frio = (not no_kv_persist
+                         and isinstance(getattr(rec, "v4_cold", None), dict)
+                         and rec.v4_snapshot is None)
+        prefetch_adiado = bool(prefetch_frio and self._vault_prefetch_deferred())
+        prefetch_disparado = False
+        if prefetch_frio and not prefetch_adiado:
+            prefetch_disparado = self._vault_prefetch(rec, trigger="enqueue")
 
         await self._dispatch_pending()
 
@@ -376,6 +501,11 @@ sem servidor HTTP."""
                 await self._dispatch_pending()
                 if fut.done():
                     break
+                if prefetch_adiado and not prefetch_disparado and prefetch_frio:
+                    # t2749: a espera REAL deste pedido (relogio do scheduler, nao estimativa)
+                    # chegou ao limiar -> agora sim a leitura adiantada tem tempo de terminar.
+                    prefetch_disparado = self._vault_prefetch(
+                        rec, trigger="wait", wait_s=now - req.enqueued_at)
                 ev.clear()
                 if now == last_now:
                     stale_ticks += 1
@@ -417,17 +547,6 @@ sem servidor HTTP."""
             return None
         return self.on_demand.wait_s_for(product)
 
-    async def _on_demand_tick(self) -> None:
-        """Uma decisao de troca automatica de setup por ciclo (t2198/P1)."""
-        decision = self.on_demand.decide()
-        if decision is None:
-            return
-        target, reason = decision
-        if await self._run_setup_switch(target, reason):
-            self.on_demand.note_success()
-        else:
-            self.on_demand.note_failure(reason)
-
     async def _dispatch_pending(self) -> int:
         """Despacha todos os pedidos que cabem agora nas placas disponiveis."""
         dispatched = 0
@@ -457,6 +576,8 @@ sem servidor HTTP."""
                                     f"timeout na fila global ({q.product}, sid={q.session_id})"
                                     + (f"; {q.blocked_reason}" if q.blocked_reason else ""))
                             )
+                # F-687/t2835: a espera por vitima ocupada tem teto proprio e mais curto.
+                self._expire_victim_waits(now)
                 pick = self._choose_dispatch(now)
                 if pick is None:
                     break
@@ -513,14 +634,22 @@ sem servidor HTTP."""
         try:
             if evicted:
                 for ev_slot, ev_sid, _ev_toks in evicted:
+                    despejada = False
                     if self.virt.applies(board.backend, board.product):
                         # G4b/t2299: o KV unificado despejado vai para o cofre, nao para o lixo.
                         try:
-                            await self._park_session(board.backend, ev_slot, ev_sid,
-                                                     board.model, reason="unified")
+                            despejada = await self._park_session(board.backend, ev_slot, ev_sid,
+                                                                 board.model, reason="unified")
                         except VirtualSlotRefused:
                             log.warning("scheduler: despejo de %s recusado (unified); KV perdido",
                                         ev_sid)
+                        # t2605: o `evict_unified_if_needed` ja' soltou o slot no board; se o
+                        # save nao veio, a visao do cofre tem de acompanhar (senao nasce o
+                        # `slot_de_outra_sessao` que a reconciliacao rebaixava depois).
+                        self._settle_evicted_slot(board, ev_slot, ev_sid, parked=despejada)
+                        self.virt.note_origin("unified", backend=board.backend, session_id=ev_sid,
+                                              detail="parked" if despejada else "sem save",
+                                              now=self.clock())
                     ev_rec = self.vault.get(ev_sid)
                     if ev_rec is not None and ev_rec.board == board.backend and ev_rec.slot == ev_slot:
                         ev_rec.board = None
@@ -568,14 +697,22 @@ sem servidor HTTP."""
                         # Slot residente foi sobrescrito por outra sessao (ou engine trocou de epoch):
                         # restaura snapshot v4 do cofre
                         dst_facts = await self._facts_for(board.backend, board.model)
-                        verdict = check_v4_compatibility(
-                            self.contract_for(req.product),
-                            rec.v4_facts,
-                            dst_facts,
-                            rec.tokens,
-                            board.ctx_max,
-                        )
-                        if verdict.compatible:
+                        # t2597: identidade do BLOB x identidade do DESTINO antes de qualquer
+                        # POST (metadado persistido + cabecalho dos bytes). Recusa = prefill
+                        # frio declarado, nunca restore de bytes de outra geometria.
+                        provenance = blob_provenance(rec, self.snapshot_dir)
+                        layout_ok, layout_why = layout_gate(
+                            self.metrics, board.backend, rec,
+                            (dst_facts.state_contract if dst_facts is not None else None),
+                            provenance=provenance, evict=self._evict_snapshot)
+                        verdict = None
+                        if layout_ok:
+                            verdict = check_v4_compatibility(
+                                self.contract_for(req.product),
+                                rec.v4_facts, dst_facts, rec.tokens, board.ctx_max,
+                                identity=provenance[0],
+                            )
+                        if verdict is not None and verdict.compatible:
                             ok, _rs = await self.transport.restore_v4(
                                 board.backend, slot, req.session_id, rec.v4_snapshot, board.model,
                             )
@@ -606,6 +743,11 @@ sem servidor HTTP."""
                                     self._pending_migrations[req.request_id] = mig_res
                                 else:
                                     self._record_migration(mig_res)
+                        elif verdict is not None:
+                            # t2597: o motivo do cold prefill fica declarado no lease
+                            cold_reason = verdict.reason
+                        else:
+                            cold_reason = layout_why
                 self._bind_slot_owner(board, slot, req.session_id, req.prompt_tokens)
                 rec.board = board.backend
                 rec.slot = slot
@@ -635,12 +777,31 @@ sem servidor HTTP."""
             else:
                 lease.release()
         except Exception as exc:
-            if isinstance(exc, VirtualSlotRefused):
+            # F-687/t2835: `victim_busy` volta para a fila com teto; o resto segue imediato.
+            wait_again = self._victim_wait_retry(req, exc)
+            # F-419/t2523: a falha de despacho ganha serie propria ANTES de virar 503. O
+            # `type` e' o da excecao ORIGINAL (VirtualSlotRefused/RuntimeError/OSError/...):
+            # `pool_scheduler_backpressure_total{action="reject"}` so' dizia "recusou".
+            # Esperar de novo NAO e' falha de despacho (a serie conta recusas, nao tentativas).
+            if self.metrics is not None and not wait_again:
+                self.metrics._safe(self.metrics.scheduler_dispatch_failure,
+                                   board.backend, type(exc).__name__)
+            if isinstance(exc, VirtualSlotRefused) and not wait_again:
                 # G4b/t2299: recusa limpa (503 com motivo), nunca 500 nem KV sobrescrito.
                 log.info("scheduler: sessoes virtuais recusaram %s (%s)",
                          req.session_id, exc.reason)
-                exc = BackpressureReject(f"sessoes virtuais: {exc.reason}",
-                                         reason=f"virtual_slots:{exc.reason}")
+                exc = self._virtual_refuse(exc.reason)
+            elif not wait_again and not isinstance(exc, BackpressureReject) and isinstance(
+                    exc, (RuntimeError, TimeoutError, OSError)):
+                # t2520 #1: falha de CONTENCAO no despacho (save/restore do despejo, migracao
+                # v4, transporte) nao pode chegar ao cliente como 500. O resto do pool ja'
+                # responde 503 + Retry-After; o 500 de 01/12 (3,5 min de espera) saia daqui,
+                # do `RuntimeError` de uma migracao cujo save foi recusado. Erro de
+                # programacao (KeyError/TypeError/...) continua subindo e no traceback.
+                log.warning("scheduler: despacho de %s falhou no meio da contencao (%s: %s); "
+                            "respondendo 503 com Retry-After", req.session_id,
+                            type(exc).__name__, exc)
+                exc = BackpressureReject(f"despacho falhou: {exc}", reason="dispatch_failed")
             self._inflight_ids.discard(req.request_id)
             self._inflight_sessions.pop(req.session_id, None)
             self._pending_migrations.pop(req.request_id, None)
@@ -649,13 +810,15 @@ sem servidor HTTP."""
             board.inflight = max(0, board.inflight - 1)
             self._publish_board_metrics()
             self._notify_waiters()
+            if wait_again:      # de volta na fila: sem lease, sem excecao, rid nao e' duplicata
+                self._dispatched_ids.pop(req.request_id, None)
+                return
             if not req.future.done():
                 req.future.set_exception(exc)
 
     def release_lease(self, lease: AdmissionLease) -> None:
         self._parked_by_switch.discard(lease.session_id)
-        if self.on_demand is not None:
-            self.on_demand.note_use(lease.product)
+        self.note_product_use(lease.product)
         if lease.request_id in self._pending_migrations:
             self.confirm_migration(lease, None, ok=False)
         self._inflight_ids.discard(lease.request_id)

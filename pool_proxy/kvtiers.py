@@ -25,6 +25,10 @@ import time
 import uuid
 
 from .kvtier_phase import phase
+#: F-274: as excecoes de recusa moram na **interface** (`kvtier_api`), nao no plugin: o nucleo
+#: (`kvtier_boot`) precisa distingui-las sem importar este modulo. Reexportadas aqui para os
+#: imports historicos (`from pool_proxy.kvtiers import Refused`) continuarem valendo.
+from .kvtier_api import HotBudgetRefused, Refused  # noqa: F401
 
 FILES = ('state.bin', 'state.bin.ckpt', 'state.bin.dft')
 
@@ -32,14 +36,6 @@ FILES = ('state.bin', 'state.bin.ckpt', 'state.bin.dft')
 TRANSIENT = ('copying', 'publishing', 'importing')
 
 log = logging.getLogger('pool_proxy.kvtiers')
-
-
-class Refused(RuntimeError):
-    pass
-
-
-class HotBudgetRefused(Refused):
-    """Recoverable admission failure; no reservation or writer exists yet."""
 
 
 def syncdir(path):

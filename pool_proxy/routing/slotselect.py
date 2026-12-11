@@ -93,6 +93,50 @@ def choose_slot(free, *, name: str, info, sid: str | None, slot_sid=None, slot_u
     return SlotChoice(None, NONE)
 
 
+def pick_prefix_slot(rows) -> dict | None:
+    """Slot com o MAIOR prefixo util de um backend (t2774: "a celula com maior prefixo util").
+
+    Entrada: uma linha por slot lida do `/slots` (dicts com `slot`, `reuse`, `busy`,
+    `exclusive_cells`, `shared_cells` — ver `probe.slot_cells`). Saida: a linha escolhida, ou `None`
+    quando nenhum slot tem prefixo reaproveitavel (`reuse == 0`).
+
+    A ordem da prova (pura, sem I/O):
+
+    1. **maior `reuse`** — prefixo util em tokens (a regra do `usable_prefix`, t2761/t1393). Nao e'
+       "o primeiro slot que tem alguma coisa": um slot com 8 192 tokens uteis vence um com 256, mesmo
+       que o segundo venha antes na lista.
+    2. **slot livre** — empate em `reuse` e' desempatado pelo slot nao estar processando (o pool
+       injeta `id_slot`; mandar para um slot ocupado transforma o hit em espera).
+    3. **prefixo ja' compartilhado** — empate em (1, 2) e' desempatado por `exclusive_cells / reuse`
+       crescente: o prefixo que o slot divide com outro (`shared_cells > 0`, KV unificado com
+       `--prefix-share`) nao aloca VRAM nova, entao e' a celula mais barata para o mesmo prefixo.
+       Sem `kv_capacity` no `/slots` (engine antigo) as duas colunas sao 0 e o desempate nao age.
+    4. **id** — deterministico.
+    """
+    best = None
+    for row in rows or ():
+        if not isinstance(row, dict):
+            continue
+        reuse = int(row.get("reuse") or 0)
+        if reuse <= 0:
+            continue
+        key = (-reuse,
+               1 if row.get("busy") else 0,
+               _cell_cost(row, reuse),
+               int(row.get("slot") if row.get("slot") is not None else 1 << 30))
+        if best is None or key < best[0]:
+            best = (key, row)
+    return best[1] if best else None
+
+
+def _cell_cost(row, reuse: int) -> float:
+    """Celulas exclusivas por token de prefixo util: menor = prefixo mais barato em VRAM."""
+    exc = int(row.get("exclusive_cells") or 0)
+    if reuse <= 0 or exc < 0:
+        return 0.0
+    return exc / float(reuse)
+
+
 def available_slots(st) -> list[int]:
     """Slots fisicos sem posse neste instante (`slot_busy` do board)."""
     return [k for k in range(st.cfg.np) if k not in st.slot_busy]

@@ -12,6 +12,7 @@ import logging
 import sqlite3
 import time
 from collections import deque
+from pathlib import Path
 from typing import Callable
 
 from .config import BackendCfg, ModePolicy
@@ -649,7 +650,7 @@ class ModeManager:
                     continue
                 # Keep the router's established per-model/slot filename. `saved` is published only
                 # after the terminal operation envelope has been validated.
-                from .state_contract import discover, namespace
+                from .state_contract import discover, layout_of, namespace
                 try:
                     state = await discover(self.ctl.slotop_request(m), self.ctl.slot_operations_for(m),
                                            observe=self._auth_observer())
@@ -661,7 +662,10 @@ class ModeManager:
                 if ns != 'v2':
                     fn += '.' + ns
                 meta = {"kind": "mode", "backend": self.name, "model": m, "slot": sid, "filename": fn,
-                        "state_contract": contract, "state_epoch": state['engine_epoch']}
+                        "state_contract": contract,
+                        # t2597: identidade do layout gravada junto do blob (comparada antes do POST)
+                        "state_layout": layout_of(contract),
+                        "state_epoch": state['engine_epoch']}
                 def publish(envelope, model=m, sid=sid, name=fn, contract=contract, epoch=state['engine_epoch']):
                     if envelope.get("status") == "completed":
                         if envelope.get('engine_epoch') != epoch:
@@ -686,6 +690,21 @@ class ModeManager:
                         continue
                     self._slot_op("save", "error")
                     raise _LifecycleBlocked(f"save {m}/{sid}: {e}") from e
+
+    def _blob_header(self, filename):
+        """Cabecalho do snapshot do modo no `snapshot_dir` local (t2597).
+
+        `None` quando o arquivo nao esta' local (tier frio) ou o nome nao e' um basename: a
+        identidade fica sendo so' a do metadado gravado no save.
+        """
+        from .kv.state_header import probe
+        root = getattr(self.ctl, 'snapshot_dir', '') or ''
+        tiers = getattr(self.ctl, 'tiers', None)
+        if not root or not isinstance(filename, str) or not filename:
+            return None
+        if Path(filename).name != filename or (tiers and tiers.owns(filename)):
+            return None
+        return probe(Path(root) / filename)
 
     def _discard_missing_snapshot(self, model, slot, filename):
         from .snapshots import missing_snapshot
@@ -713,14 +732,22 @@ class ModeManager:
             if self._discard_missing_snapshot(m, sid, fn):
                 continue
             try:
-                from .state_contract import check_layout, discover, select
+                from .state_contract import (blob_identity, compare_layout, discover,
+                                             layout_identity, select)
                 state = await discover(self.ctl.slotop_request(m), self.ctl.slot_operations_for(m),
                                        observe=self._auth_observer())
-                # t2405/F-055: layout do blob x engine antes de tentar (motivo explicito)
-                layout_ok, layout_why = check_layout(self.saved_contracts.get((m, sid)), state['state_contract'])
+                # t2405/F-055 + t2597: layout do BLOB x engine antes de tentar, com a identidade
+                # do metadado E do cabecalho do arquivo (o snapshot do modo vive no
+                # `snapshot_dir` local; copia no tier frio fica sem bytes para ler).
+                saved_contract = self.saved_contracts.get((m, sid))
+                identity = blob_identity(saved_contract, self._blob_header(fn))
+                layout_ok, layout_why = compare_layout(identity,
+                                                       layout_identity(state['state_contract']))
                 if not layout_ok:
-                    log.warning("%s: restore do snapshot %s/%s recusado por layout de estado (%s)",
-                                self.name, m, sid, layout_why)
+                    log.warning("%s: restore do snapshot %s/%s recusado por layout de estado "
+                                "(%s; blob=%s) -- prefill frio sem POST",
+                                self.name, m, sid, layout_why,
+                                identity[1] or f"({identity[0]})")
                     if self.metrics is not None:
                         try:
                             self.metrics.state_layout_refusal(self.name, layout_why)
@@ -728,7 +755,7 @@ class ModeManager:
                             pass
                     self._slot_op('restore', 'state_layout_mismatch')
                     continue
-                if select(self.saved_contracts.get((m, sid)), state['state_contract']) is None:
+                if select(saved_contract, state['state_contract'], identity=identity) is None:
                     self._slot_op('restore', 'state_contract_cold')
                     continue
                 await self.ctl.slot_restore(m, sid, fn, metadata={'state_epoch': state['engine_epoch']})

@@ -76,6 +76,44 @@ def _as_int(value: Any) -> int:
         return 0
 
 
+def eviction_rank(tokens: int, *, empty: bool = False, min_park: int = 0,
+                  nbytes: int = 0, blocked: bool = False) -> tuple[int, int]:
+    """Quao **barato** e' despejar uma vitima (t2520 #2a) — chave de ordenacao pura.
+
+    O defeito que isto corrige: com `np` slots e mais sessoes que slots, a escolha da
+    vitima era so' LRU (`slot_used_seq`), entao um one-shot curto que chegava despejava a
+    sessao longa mais antiga — um save de ~280 MB (27B) / ~1 GiB (35B) por chamada — mesmo
+    quando havia na placa uma vitima que nao custava nada (slot que a engine ja' largou) ou
+    uma sessao one-shot descartavel (`< min_park_tokens`, liberada sem save).
+
+    Buckets, do mais barato ao mais caro:
+
+    * `0` — vazia/desconhecida: nada a salvar (`kv_vazio` ou registro ausente);
+    * `1` — one-shot abaixo do piso de park: descartada sem save;
+    * `2` — ja' tem snapshot (`nbytes` medido): o custo e' o do save, em bytes;
+    * `3` — sem snapshot: save + estimativa (o modelo de `kv_bytes`).
+
+    Devolve `(bucket, custo_estimado_bytes)`; o chamador desempata por LRU depois, para o
+    comportamento antigo continuar valendo entre vitimas de mesmo custo.
+
+    `blocked=True` (t2589) e' a ultima posicao da fila: a sessao **nao pode** sair agora
+    (em voo/imovel/sem posse conhecida, ver `victim_block`). O ranking existe para escolher
+    entre candidatas; sem isto uma vitima bloqueada podia vencer no desempate por custo e a
+    admissao desistia (`victim_busy`) tendo slots ociosos ao lado — o defeito de 03/12.
+    """
+    if blocked:
+        return (9, 0)
+    n = max(0, int(tokens or 0))
+    if empty or n <= 0:
+        return (0, 0)
+    if min_park > 0 and n < int(min_park):
+        return (1, 0)
+    medido = max(0, int(nbytes or 0))
+    if medido > 0:
+        return (2, medido)
+    return (3, n)
+
+
 def slot_tokens(slot: Any) -> tuple[int, str]:
     """Tokens de KV ocupando o slot e **de onde** veio o numero (t2395/F-051).
 
@@ -111,6 +149,73 @@ KV_BYTES_PER_TOKEN_35B = 12_980
 #: O 27B nao tem termo fixo medido: o modelo dele e so o KV.
 KV_BYTES_PER_TOKEN_27B = 34_816
 
+#: F-258/t2514: folga da **estimativa** de reclaim usada na admissao/despejo. O numero
+#: medido do modelo de bytes e' do BIN (`llama_state_seq` v4); o snapshot real e' uma
+#: familia (`<arquivo>.bin` + `.dft` do draft + `.ckpt` do contexto) e o `tokens` do
+#: registro pode estar atras do slot (prefix cache). Medido no J1 da t2311: o modelo do bin
+#: tem residuo ZERO (5 tamanhos, `real/est <= 1.0000`); o que nao estava na conta sao os
+#: sidecars e o atraso do registro — 10 % + 8 MiB cobrem os dois sem inventar grandeza.
+#: Quando `nbytes` e' o valor REAL medido do snapshot (familia), a folga nao se aplica.
+KV_RECLAIM_RESERVE = 1.10
+KV_RECLAIM_SIDECAR_BYTES = 8 * 1024 ** 2
+
+#: t2616/C7: forma do snapshot v4 quando o produto **nao** esta' em
+#: `units.scheduler.virtual_slots.kv_bytes_products` (nem e' 35B/27B). Um numero so', por token:
+#: o termo fixo do 35B (188,5 MiB) e' um artefato do GDN/recurrent dele e nao vale como default de
+#: outro modelo, e inventar um termo fixo seria pior que nao ter.
+KV_BYTES_PER_TOKEN_DEFAULT = KV_BYTES_PER_TOKEN_27B
+
+
+def blob_model(cfg, product: str = "") -> tuple[int, int, int]:
+    """`(base_bytes, bytes_per_token, draft_bytes)` do snapshot v4 **deste produto** (t2616/C7).
+
+    Ordem: (1) `virtual_slots.kv_bytes_products.<produto>` — a forma declarada para o produto,
+    com os valores medidos, aceitando `base_bytes`, `bytes_per_token` e `draft_bytes` (somado ao
+    termo fixo); (2) o modelo **medido** do 35B (J1 da t2311, residuo zero em 5 tamanhos);
+    (3) `kv_bytes_per_token` da config (27B e afins), sem termo fixo.
+
+    Por que por produto: o modelo unico dimensionado para o 35B errava a estimativa de QUALQUER
+    outro modelo — para o Inkling (17 KiB/token de KV nao-SWA + ~265 MiB de estado SWA/recurrente
+    + ~16,6 MiB do draft, medidos na t2604/t2601) o erro vai de ~1,7x a ~4x. A estimativa e' o que
+    a admissao usa para liberar espaco no cofre: subestimar produzia ENOSPC e `too_large` no park,
+    sempre em silencio.
+    """
+    produtos = getattr(cfg, "kv_bytes_products", None) or {}
+    entry = produtos.get(str(product or "")) if isinstance(produtos, dict) else None
+    if isinstance(entry, dict):
+        try:
+            base = max(0, int(entry.get("base_bytes", 0) or 0))
+            per = max(0, int(entry.get("bytes_per_token", 0) or 0))
+            draft = max(0, int(entry.get("draft_bytes", 0) or 0))
+        except (TypeError, ValueError):
+            base = per = draft = 0
+        if base > 0 or per > 0:
+            return base + draft, per, draft
+    if str(product or "") == "35b":
+        return KV_BASE_BYTES_35B, KV_BYTES_PER_TOKEN_35B, 0
+    per = int(getattr(cfg, "kv_bytes_per_token", 0) or KV_BYTES_PER_TOKEN_DEFAULT)
+    return 0, max(0, per), 0
+
+
+def park_ceiling(cfg, product: str = "") -> int:
+    """Teto do park (bytes) do produto: `max_park_bytes_products` > `max_park_bytes` (t2616/C7).
+
+    `0` = sem teto. O global continua sendo o pior caso medido do 35B (3,5 GiB); um produto cujo
+    slot cheio nao cabe nesse teto (Inkling 131k = 4,63 GiB no limite superior da forma) declara o
+    proprio — sem isso o park vira `too_large` e a sessao cai em prefill frio por dimensionamento,
+    nao por falta de hardware.
+    """
+    tetos = getattr(cfg, "max_park_bytes_products", None) or {}
+    if isinstance(tetos, dict) and str(product or "") in tetos:
+        try:
+            return max(0, int(tetos[str(product)] or 0))
+        except (TypeError, ValueError):
+            return 0
+    try:
+        return max(0, int(getattr(cfg, "max_park_bytes", 0) or 0))
+    except (TypeError, ValueError):
+        return 0
+
 #: Taxas medidas (MB/s) para o save/restore de estado v4, por perfil.
 #: `amd_pair` e a medicao do **35B no par RX+MI50** (J1 da t2311, medianas por ponto:
 #: restore 906-1 290, save 766-1 114 MB/s) e e o default desta politica. `mi50`/`cross`
@@ -123,6 +228,32 @@ DEFAULT_PROFILE = "amd_pair"
 VRAM = "vram"
 HOST = "host"
 ABSENT = "absent"
+
+
+def victim_block(rec: Resident | None, busy: set, inflight: set) -> str:
+    """Por que esta sessao **nao** pode sair da VRAM agora (`""` = pode).
+
+    A recusa `victim_busy` da admissao escondia quatro situacoes diferentes (t2589):
+
+    * `absent` — o cofre **nao conhece** a residencia (registro nunca criado, reconciliacao
+      marcou a sessao `absent` ou ela foi despejada). Nao e' "em uso": e' desconhecimento, e
+      o `BoardState` (dono do slot, escrito no despacho) e' a autoridade que faltava;
+    * `immovable` — `no_kv_persist`: o KV dela nao pode sair da VRAM (protecao real);
+    * `busy` — o slot esta reservado por um pedido em curso (`slot_busy`);
+    * `inflight` — a sessao tem lease em voo (pode estar em outro slot/placa).
+
+    So' `busy`/`inflight`/`immovable` sao impedimento de verdade. Quem chama usa o motivo
+    para escolher OUTRA vitima ociosa e para dizer no journal/metrica por que nao deu.
+    """
+    if rec is None or rec.state != VRAM or rec.slot is None:
+        return "absent"
+    if not rec.movable:
+        return "immovable"
+    if rec.session_id in busy:
+        return "busy"
+    if rec.session_id in inflight:
+        return "inflight"
+    return ""
 
 
 class VirtualSlotRefused(RuntimeError):
@@ -179,6 +310,11 @@ class VirtualSlotsStats:
     reconciled: int = 0
     #: t2503 passo 0 (a): vítimas pequenas descartadas sem save (`< min_park_tokens`).
     discarded_small: int = 0
+    #: t2520: vítimas que o engine ja' tinha largado (`kv_vazio`) — slot liberado sem save.
+    discarded_empty: int = 0
+    #: t2589: posses adotadas do `BoardState` quando o cofre nao as tinha como residentes
+    #: (antes disto o slot ficava permanentemente nao-despejavel -> 503 `victim_busy`).
+    adopted: int = 0
     refused: dict[str, int] = field(default_factory=dict)
 
     def as_dict(self) -> dict:
@@ -188,6 +324,8 @@ class VirtualSlotsStats:
             "restore_bytes": self.restore_bytes, "restore_s": round(self.restore_s, 3),
             "reconciled": self.reconciled,
             "discarded_small": self.discarded_small,
+            "discarded_empty": self.discarded_empty,
+            "adopted": self.adopted,
             "refused": dict(sorted(self.refused.items())),
         }
 
@@ -207,6 +345,9 @@ class VirtualSlotPolicy:
         self.stats = VirtualSlotsStats()
         self._hand: dict[str, int] = {}      # backend -> proximo slot do ponteiro
         self._seq = 0
+        #: t2605: marcas recentes por placa (`kind`, sessao, detalhe, instante) — a
+        #: "origem provavel" que o journal publica quando uma posse e' adotada.
+        self._marks: dict[str, list[tuple[float, str, str, str]]] = {}
 
     # -- config ---------------------------------------------------------
     @property
@@ -283,11 +424,56 @@ class VirtualSlotPolicy:
         """t2503 passo 0 (a): vítima pequena liberada sem save (nao e' falha de park)."""
         self.stats.discarded_small += 1
 
+    def note_discarded_empty(self) -> None:
+        """t2520: vítima que o engine ja' tinha largado (`kv_vazio`) — liberada sem save."""
+        self.stats.discarded_empty += 1
+
     def note_refused(self, reason: str) -> None:
         self.stats.refused[reason] = self.stats.refused.get(reason, 0) + 1
 
+    def note_adopted(self) -> None:
+        """t2589: a posse veio do `BoardState`, nao do cofre (divergencia resolvida)."""
+        self.stats.adopted += 1
+
     def forget(self, session_id: str) -> None:
         self.sessions.pop(session_id, None)
+
+    # -- origem das adocoes (t2605) --------------------------------------
+    #: quantas marcas cada placa guarda (as mais recentes primeiro ao formatar).
+    MAX_MARKS = 8
+
+    def note_origin(self, kind: str, *, backend: str = "", session_id: str = "",
+                    detail: str = "", now: float = 0.0) -> None:
+        """Registra uma marca recente que pode explicar uma adocao de posse (t2605).
+
+        A correcao do `victim_busy` (t2589) adota a posse que o `BoardState` exerce, mas
+        nao dizia **o que** criou a divergencia. Quem escreve posse (despacho, migracao,
+        troca de setup, reconciliacao, despejo unificado) deixa aqui a marca; a adocao a
+        publica no journal, entao a proxima ocorrencia ja' nasce diagnosticada — sem isso
+        a sugestao 2 da t2589 (invariante) continuaria cega em producao.
+        """
+        if not backend:
+            return
+        lista = self._marks.setdefault(str(backend), [])
+        lista.append((float(now or 0.0), str(kind), str(session_id or ""), str(detail or "")))
+        del lista[:-self.MAX_MARKS]
+
+    def origin_marks(self, backend: str, session_id: str = "") -> str:
+        """Marcas da placa (e da sessao) como texto curto para o journal.
+
+        `setup_switch@00:41:02(S-MIX->S-FN),migracao@00:48:32(warm_v4 amd/1->amd/0)`.
+        Devolve `""` quando nao ha' marca — a linha de log nao inventa causa.
+        """
+        import time as _time
+
+        partes: list[str] = []
+        for ts, kind, sid, detail in self._marks.get(str(backend), ()):
+            if sid and session_id and sid != session_id:
+                continue
+            hora = ("-" if ts <= 0 else
+                    _time.strftime("%H:%M:%S", _time.localtime(ts)))
+            partes.append(f"{kind}@{hora}" + (f"({detail})" if detail else ""))
+        return ",".join(partes[-4:])
 
     def reconcile(self, backend: str, *, slots_total: int, occupied: dict[int, int],
                   owners: dict[int, str] | None = None) -> list[str]:
@@ -330,6 +516,42 @@ class VirtualSlotPolicy:
             fixed.append(rec.session_id)
         return fixed
 
+    def adoption_candidates(self, backend: str, *, slots_total: int,
+                            occupied: dict[int, int],
+                            owners: dict[int, str] | None = None,
+                            ) -> list[tuple[int, str, int]]:
+        """Slots em que o board exerce posse e o `/slots` CONFIRMA KV, sem registro `vram`.
+
+        t2605: a reconciliacao so' sabia **rebaixar** (`vram -> absent`); a posse que o
+        `BoardState` exerce e o engine confirma (`tokens > 0`) nunca era promovida, entao a
+        divergencia sobrevivia a cada reconciliacao — e o proximo pedido pagava adocao +
+        save de ~180 MB no 35B (ou ficava preso, antes do t2589). Devolve
+        `(slot, sessao, tokens)` do que pode ser adotado; quem chama executa (o cofre tem o
+        `v4_bytes`/`no_kv_persist` da sessao, a politica nao).
+
+        Nao adopta por duvida: slot cujo `/slots` nao confirma KV fica de fora (la' quem
+        manda e' o `reconcile`, que rebaixa a sessao para `absent`).
+        """
+        out: list[tuple[int, str, int]] = []
+        total = max(0, int(slots_total))
+        for slot, sid in sorted((owners or {}).items()):
+            if not sid:
+                continue
+            try:
+                n = int(slot)
+            except (TypeError, ValueError):
+                continue
+            if not (0 <= n < total):
+                continue
+            tokens = int(occupied.get(n, 0) or 0)
+            if tokens <= 0:
+                continue
+            rec = self.sessions.get(sid)
+            if rec is not None and rec.state == VRAM and (rec.backend, rec.slot) == (backend, n):
+                continue
+            out.append((n, sid, tokens))
+        return out
+
     def drop_backend(self, backend: str) -> None:
         """Engine reiniciou/perdeu epoch: o que estava nessa placa virou `absent`."""
         for rec in self.sessions.values():
@@ -366,16 +588,34 @@ class VirtualSlotPolicy:
 
     # -- estimativas (so para admissao/backpressure; nunca gate de correcao) ----
     def kv_bytes(self, tokens: int, product: str = "35b") -> int:
-        """Tamanho estimado do snapshot v4 (o mesmo do save) para `tokens`.
+        """Tamanho estimado do snapshot v4 (o mesmo do save) para `tokens` **deste produto**.
 
-        `35b`: `188,5 MiB + 12 980 B/token` — modelo medido no J1 da t2311, com o KV do
-        draft MTP incluido. `27b`: so o KV por token (nao ha termo fixo medido).
+        A forma vem de `blob_model` (t2616/C7): `kv_bytes_products.<produto>` quando declarada,
+        senao `188,5 MiB + 12 980 B/token` no `35b` (modelo medido no J1 da t2311, com o KV do
+        draft MTP incluido) e `kv_bytes_per_token` nos demais (27B: so' o KV por token, nao ha'
+        termo fixo medido).
         """
         n = max(0, int(tokens))
-        if product == "35b":
-            return KV_BASE_BYTES_35B + n * KV_BYTES_PER_TOKEN_35B
-        per = int(getattr(self.cfg, "kv_bytes_per_token", 0) or KV_BYTES_PER_TOKEN_27B)
-        return n * per
+        base, per, _draft = blob_model(self.cfg, product)
+        return max(0, int(base)) + n * max(0, int(per))
+
+    def park_ceiling(self, product: str = "") -> int:
+        """Teto do park (bytes) deste produto — ver `park_ceiling()` no modulo."""
+        return park_ceiling(self.cfg, product)
+
+    def reclaim_bytes(self, nbytes: int, tokens: int, product: str = "35b") -> int:
+        """Bytes que o despejo desta sessao devolve: **o medido manda** (F-258/t2514).
+
+        `nbytes` > 0 e' o tamanho real ja' medido do snapshot (familia inteira, `stat`) —
+        nao se mexe nele. Sem medicao, o modelo de `kv_bytes` decide, com a folga
+        `KV_RECLAIM_RESERVE` + `KV_RECLAIM_SIDECAR_BYTES`: subestimar aqui e' o que fez o
+        cofre passar do teto (a estimativa liberava espaco que o arquivo real nao cabia).
+        """
+        medido = max(0, int(nbytes or 0))
+        if medido > 0:
+            return medido
+        est = self.kv_bytes(tokens, product)
+        return int(est * KV_RECLAIM_RESERVE) + KV_RECLAIM_SIDECAR_BYTES
 
     def restore_s(self, nbytes: int, profile: str = "") -> float:
         """Latencia estimada do restore (s). Perfil explicito > `cfg.restore_mbps` > medido."""
@@ -398,8 +638,7 @@ class VirtualSlotPolicy:
     # -- politica -------------------------------------------------------
     def is_evictable(self, rec: Resident, busy: set, inflight: set) -> bool:
         """Sessao pode sair da VRAM: residente, sem tarefa, movel e nao protegida."""
-        return (rec.state == VRAM and rec.slot is not None and rec.movable
-                and rec.session_id not in busy and rec.session_id not in inflight)
+        return not victim_block(rec, busy, inflight)
 
     def choose_victim(self, backend: str, *, busy=frozenset(), inflight=frozenset(),
                       slots_total: int = 0, protect: str = "") -> Resident | None:
@@ -468,8 +707,12 @@ class VirtualSlotPolicy:
             self.note_refused("no_victim")
             return AdmissionDecision("refuse", session_id, backend, None, reason="no_victim")
         cap = self.host_cap_bytes(vault_cap)
-        reclaim = victim.nbytes or self.kv_bytes(victim.tokens, victim.product or product)
-        park_teto = int(getattr(self.cfg, "max_park_bytes", 0) or 0)
+        # F-258/t2514: `reclaim` medido quando existe, senao modelo com folga. Sem isso a
+        # admissao liberava espaco para um snapshot que nao cabia (o `.dft`/`.ckpt` e o
+        # `tokens` atrasado do registro nao entravam na conta).
+        reclaim = self.reclaim_bytes(victim.nbytes, victim.tokens,
+                                     victim.product or product)
+        park_teto = self.park_ceiling(victim.product or product)
         if park_teto > 0 and reclaim > park_teto:
             self.note_refused("too_large")
             return AdmissionDecision("refuse", session_id, backend, None, victim=victim,

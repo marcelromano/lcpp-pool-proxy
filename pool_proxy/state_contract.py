@@ -15,10 +15,29 @@ publicar `state_version 5` (cabecalho do blob com o identificador de layout) e o
 `state_version: 4`, entao TODA restore era recusada. `state_versions_aceitos` e uma lista
 (`[4, 5]` na janela de transicao) e `check_version()` compara o blob com o engine com motivo
 explicito (`state_version_mismatch(blob=4,engine=5)`), como ja se fazia com o layout.
+
+t2597: a comparacao passou a ser SIMETRICA e a olhar a proveniencia dos BYTES. O sentido que a
+t2405 deixava passar -- blob com identificador contra engine que nao publica nenhum (build
+legado) -- e' justamente o que a t2595 mediu: o endpoint lacrado limpa o slot antes de o leitor
+nativo recusar, entao a restore nao pode nem ser pedida. As identidades tem tres estados
+(`TAG`/`LEGACY`/`UNKNOWN`):
+
+* `TAG`     -- `state_layout` anunciado (contrato do engine no save, metadado do blob ou o hash
+  do proprio cabecalho, `kv/state_header.py`);
+* `LEGACY`  -- a ponta declara o container v4 SEM discriminante (engine antiga, blob v4 legado);
+* `UNKNOWN` -- nao ha' com o que provar (metadado ausente e cabecalho ilegivel/desconhecido).
+
+Sao cold miss: tags diferentes, tag contra legado (os dois sentidos) e proveniencia desconhecida
+contra um engine que publica tag. `allow_legacy` (`state_layout_legacy_refuse: false`) so' abre a
+janela de rollout do sentido BLOB sem id x engine com id -- ele nunca autoriza mandar um blob
+com tag para um motor legado.
 """
 import hashlib
 import json
+import re
 from collections.abc import Mapping
+
+from .engine import PROPS
 
 
 class StateContractError(ValueError):
@@ -32,8 +51,19 @@ LEGACY = {"family": "fork-v2", "kv_layout": "fork-v2", "state_version": 2,
 LAYOUT_KEY = "state_layout"
 #: versao nativa do container de estado (o parser do engine compara antes de tocar no blob)
 VERSION_KEY = "state_version"
-#: descritor canonico que gerou o identificador (auditoria; o pool so compara o id)
+#: descritor canonico que gerou o identificador (auditoria e gate de handoff)
 LAYOUT_DESC_KEY = "state_layout_descriptor"
+
+#: t2916: campos do descritor que precisam ser IGUAIS entre as duas pontas do handoff. O
+#: identificador `ss-<hex>` ja' cobre tudo isso (e' o hash do descritor), mas ele so' existe quando
+#: as duas pontas publicam tag: com `handoff_require_descriptor` a comparacao e' por CAMPO, entao a
+#: recusa diz QUAL folha divergiu (`rs_seq`, `kv_unified`, os tipos de KV por camada...). E' o que
+#: separa "o par nao carrega o mesmo perfil especulativo" de "os dois lados sao legados".
+# Legacy descriptors keep their geometry checks; portable engines publish only
+# the sequence format, in a distinct fingerprint namespace.
+DESC_CORE_KEYS = ("arch", "kv_unified", "n_seq_max", "rs_seq", "rs_replay", "seq_scope")
+_PAR_DESC = re.compile(r"(?<![\w:])([a-z_]+)=([^;,}]+)")
+_PAR_KV_LAYER = re.compile(r"(l\d+):k=([^,/]+)/[\d]+,v=(?:([^,;/]+)/[\d]+|undefined)")
 
 
 def base_layout(kv_layout) -> str:
@@ -53,27 +83,107 @@ def layout_of(contract) -> str:
     return ""
 
 
-def check_layout(blob, engine, *, allow_legacy: bool = False) -> tuple[bool, str]:
-    """Compara o identificador do BLOB com o do ENGINE antes de tentar a restore (F-055).
+#: identidades de layout (t2597) -- `TAG` tem id, `LEGACY` dispensa, `UNKNOWN` nao prova
+TAG = "tag"
+LEGACY_KIND = "legacy"
+UNKNOWN = "unknown"
+
+
+def layout_identity(value) -> tuple[str, str]:
+    """Identidade de layout de UMA ponta: ``(kind, id)`` -- sem I/O (t2597).
+
+    Aceita o contrato do engine (``state_contract`` normalizado) **ou** uma entrada de blob
+    (`{state_layout, state_contract, ...}`): o campo explicito vence, depois o sufixo de
+    `kv_layout`, depois o contrato aninhado. Um contrato que declara `state_version`/`family`
+    sem identificador e' ``LEGACY`` (a ponta afirmou que nao ha' discriminante); um valor
+    ausente/ilegivel e' ``UNKNOWN`` (nao ha' afirmacao nenhuma a comparar).
+    """
+    if not isinstance(value, Mapping):
+        return UNKNOWN, ""
+    explicit = layout_of(value)
+    if explicit:
+        return TAG, explicit
+    nested = value.get("state_contract")
+    if isinstance(nested, Mapping):
+        inner = layout_identity(nested)
+        if inner[0] != UNKNOWN:
+            return inner
+    if any(key in value for key in (VERSION_KEY, "family", "kv_layout", "contract")):
+        return LEGACY_KIND, ""
+    return UNKNOWN, ""
+
+
+def blob_identity(entry, header=None) -> tuple[str, str]:
+    """Identidade do BLOB: metadado do pool x cabecalho dos bytes (t2597).
+
+    O cabecalho (`kv/state_header.probe`) e' a verdade dos BYTES e vence o metadado quando os
+    dois discordam: um blob replay gravado por uma build que ainda nao anunciava o
+    identificador tem metadado "sem tag", e era exatamente esse que a comparacao antiga
+    deixaria ir para um engine legado. Metadado e bytes discordando = ``UNKNOWN`` (nao da'
+    para provar), e proveniencia desconhecida e' cold miss contra quem publica tag.
+    """
+    meta = layout_identity(entry)
+    kind = getattr(header, "kind", None)
+    layout = str(getattr(header, "layout", "") or "")
+    if header is None or kind in (None, UNKNOWN):
+        return meta                       # so' o metadado fala: usa o que ele disser
+    if kind == LEGACY_KIND:
+        return (LEGACY_KIND, "") if meta[0] != TAG else (UNKNOWN, "")
+    if not layout:
+        return UNKNOWN, ""            # tag sem id no cabecalho: nao identifica geometria
+    if meta[0] == TAG and meta[1] != layout:
+        return UNKNOWN, ""
+    return TAG, layout
+
+
+def compare_layout(blob, target, *, allow_legacy: bool = False) -> tuple[bool, str]:
+    """Compara duas IDENTIDADES de layout (blob x engine) antes do POST (t2597).
 
     Devolve ``(ok, motivo)``:
 
-    * ``(True, "")``    -- identificadores iguais, ou engine antigo que nao publica id (nada a
-      comparar: o comportamento volta a ser o de antes da t2405);
-    * ``(False, "state_layout_mismatch")`` -- os dois lados anunciam ids diferentes: a restore
-      falharia no engine (o incidente `mismatched layer count` da t2391) e nao deve ser tentada;
-    * ``(False, "state_layout_unknown")``  -- blob legado (sem id) contra engine que publica id:
-      a procedencia do blob nao pode ser provada. Default refusa; `allow_legacy` (config
-      `state_layout_legacy_refuse: false`) deixa tentar uma vez, com o engine como rede.
+    * ``(True, "")`` -- dois legados (nada a provar, comportamento pre-t2405) ou a mesma tag;
+    * ``(False, "state_layout_mismatch")`` -- tags diferentes, ou uma ponta tem tag e a outra
+      declara o envelope sem discriminante (os dois sentidos). O engine legado limpa o slot
+      antes de chamar o leitor nativo, entao esse POST nunca e' gratuito;
+    * ``(False, "state_layout_unknown")`` -- o blob nao prova o layout (metadado ausente e
+      cabecalho ilegivel) contra um engine com tag. `allow_legacy` abre esse caso (janela de
+      rollout, engine como rede de seguranca).
+
+    Blob de proveniencia desconhecida contra engine legado continua permitido: sem tag em
+    nenhuma das pontas nao ha' o que comparar (e' o comportamento pre-t2405, que a t2595 nao
+    mediu em risco -- o dano medido esta' no sentido do blob marcado).
     """
-    want, have = layout_of(blob), layout_of(engine)
-    if not have:
+    bkind, bid = blob
+    tkind, tid = target
+    if tkind == UNKNOWN:
+        # engine sem identidade legivel: nao e' prova de compatibilidade nem de recusa
+        return False, "state_layout_unknown"
+    if bkind == UNKNOWN:
+        if tkind == LEGACY_KIND:
+            return True, ""                   # nada a comparar (sem tag em nenhuma ponta)
+        return False, "state_layout_unknown"
+    if bkind == LEGACY_KIND and tkind == LEGACY_KIND:
         return True, ""
-    if not want:
+    if bkind == TAG and tkind == TAG:
+        return (True, "") if bid == tid else (False, "state_layout_mismatch")
+    if tkind == TAG:                      # blob legado x engine com tag
         return (True, "") if allow_legacy else (False, "state_layout_unknown")
-    if want != have:
-        return False, "state_layout_mismatch"
-    return True, ""
+    # blob com tag x engine legado: fora da janela de rollout, nunca
+    return False, "state_layout_mismatch"
+
+
+def check_layout(blob, engine, *, allow_legacy: bool = False, header=None,
+                 identity=None) -> tuple[bool, str]:
+    """Compara o layout do BLOB com o do ENGINE antes de tentar a restore (F-055/t2597).
+
+    `blob` e' o metadado (contrato do engine no save, contrato normalizado ou entrada de blob);
+    `identity` permite passar a identidade ja' resolvida (inclusive a do cabecalho, via
+    `blob_identity(entry, header)`); `header` faz essa resolucao aqui. Sem nenhum dos dois o
+    metadado manda -- o comportamento de quem so' tem o contrato.
+    """
+    if identity is None:
+        identity = blob_identity(blob, header) if header is not None else layout_identity(blob)
+    return compare_layout(identity, layout_identity(engine), allow_legacy=allow_legacy)
 
 
 def version_of(contract) -> int | None:
@@ -81,6 +191,78 @@ def version_of(contract) -> int | None:
     c = contract if isinstance(contract, Mapping) else {}
     version = c.get(VERSION_KEY)
     return version if type(version) is int else None
+
+
+def descriptor_of(contract) -> str:
+    """Descritor canonico do layout publicado pela engine ("" se ela nao publica).
+
+    O descritor mora em `state_contract.state_layout_descriptor` (t2405) ou, para uma entrada de
+    blob, dentro do contrato aninhado. E' o descritor que gerou o identificador
+    `ss-<hex>`: inclui a geometria em engines antigas; com `seq_scope=portable`,
+    descreve somente o formato de uma sequencia.
+    """
+    c = contract if isinstance(contract, Mapping) else {}
+    desc = c.get(LAYOUT_DESC_KEY)
+    if isinstance(desc, str) and desc.strip():
+        return desc.strip()
+    nested = c.get("state_contract")
+    if isinstance(nested, Mapping):
+        inner = nested.get(LAYOUT_DESC_KEY)
+        if isinstance(inner, str) and inner.strip():
+            return inner.strip()
+    return ""
+
+
+def descriptor_fields(contract) -> dict[str, str]:
+    """Campos COMPARAVEIS do descritor, sem I/O (t2916).
+
+    Devolve `{campo: valor}` para os `DESC_CORE_KEYS` (multi-valor vira lista ordenada separada
+    por `,`: `n_seq_max` aparece no bloco `kv` e no `rec`) mais `kv_layers`, a assinatura dos
+    pares de tipo de KV por camada (`l3:q8_0/q4_0,...`) -- e' ela que denuncia um par com o mesmo
+    `kv_unified` e KV trocado. Descritor ausente/ilegivel devolve `{}` (quem chama decide se
+    ausencia e' recusa).
+    """
+    desc = descriptor_of(contract)
+    if not desc:
+        return {}
+    multi: dict[str, set[str]] = {}
+    for chave, valor in _PAR_DESC.findall(desc):
+        if chave in DESC_CORE_KEYS:
+            multi.setdefault(chave, set()).add(valor.strip())
+    campos = {k: ",".join(sorted(v)) for k, v in multi.items()}
+    camadas = _PAR_KV_LAYER.findall(desc)
+    if camadas:
+        campos["kv_layers"] = ",".join(sorted({f"{i}:{k}/{v}" for i, k, v in camadas}))
+    return campos
+
+
+def compare_descriptor(source, target, *, required: bool = False) -> tuple[bool, str]:
+    """Compara o DESCRITOR das duas pontas antes do save/POST (t2916).
+
+    * ``(True, "")`` -- os campos comparaveis batem (ou nenhuma das pontas publica descritor e
+      `required=False`, que e' o comportamento anterior);
+    * ``(False, "state_layout_descriptor_unknown(origem|destino)")`` -- `required=True` e uma das
+      pontas nao publica o descritor: sem ele nao ha' como provar que o perfil especulativo e a
+      geometria do KV sao os mesmos, e o resto do gate (`state_layout`) ja' aceita LEGACY;
+    * ``(False, "state_layout_descriptor_mismatch(<campo>:<origem>!=<destino>)")`` -- a folha
+      divergiu. O motivo viaja em `X-Pool-Reason` e nao tem espacos.
+    """
+    a, b = descriptor_fields(source), descriptor_fields(target)
+    if not a or not b:
+        if not required:
+            return True, ""
+        lado = "origem" if not a else "destino"
+        return False, f"state_layout_descriptor_unknown({lado})"
+    for campo in sorted(set(a) | set(b)):
+        va, vb = a.get(campo, ""), b.get(campo, "")
+        if va != vb:
+            return False, f"state_layout_descriptor_mismatch({campo}:{va or '-'}!={vb or '-'})"
+    # For the portable contract every byte of the canonical descriptor is a
+    # format field. Catch differences outside the diagnostic subset (row
+    # sizes, rotations, section order, etc.), independently of the layout ID.
+    if a.get("seq_scope") == "portable" and descriptor_of(source) != descriptor_of(target):
+        return False, "state_layout_descriptor_mismatch(seq_format)"
+    return True, ""
 
 
 def check_version(blob, engine) -> tuple[bool, str]:
@@ -151,15 +333,18 @@ def normalize(value):
     return out
 
 
-def select(source, target, *, allow_legacy_layout: bool = False):
+def select(source, target, *, allow_legacy_layout: bool = False, identity=None):
     source, target = normalize(source), normalize(target)
     if source["family"] != target["family"]:
         return None
     # o `kv_layout` base e o que a configuracao conhece; o identificador derivado e comparado
-    # separadamente (t2405) para o motivo ficar explicito em `check_layout()`.
+    # separadamente (t2405/t2597) para o motivo ficar explicito em `check_layout()`.
     if base_layout(source["kv_layout"]) != base_layout(target["kv_layout"]):
         return None
-    if not check_layout(source, target, allow_legacy=allow_legacy_layout)[0]:
+    # `identity` permite usar a identidade do BLOB ja' resolvida (metadado + cabecalho);
+    # sem ela vale o proprio `source`, como antes.
+    blob = identity if identity is not None else layout_identity(source)
+    if not compare_layout(blob, layout_identity(target), allow_legacy=allow_legacy_layout)[0]:
         return None
     common = set(source["write_versions"]) & set(target["read_versions"])
     # Writers currently expose only their native encoding, no format selector.
@@ -209,7 +394,7 @@ async def discover(request, client=None, *, observe=None):
                     pass
             raise
 
-    props = await call("GET", "/props", None)
+    props = await call("GET", PROPS, None)
     cap = await (client._get_capability(call) if client else call("GET", "/slot-operations", None))
     if not isinstance(props, dict) or not isinstance(cap, dict) or not cap.get("engine_epoch"):
         raise StateContractError("state discovery lacks authenticated child epoch")
@@ -217,4 +402,9 @@ async def discover(request, client=None, *, observe=None):
     if a is not None and b is not None and normalize(a) != normalize(b):
         raise StateContractError("props/capability state contract disagreement")
     return {"state_contract": normalize(b if b is not None else a),
-            "engine_epoch": cap["engine_epoch"], "engine_id": cap.get("engine_id")}
+            "engine_epoch": cap["engine_epoch"], "engine_id": cap.get("engine_id"),
+            # t2616/C10: o `/props` CRU vai junto. A identidade do handoff (`model_path`,
+            # ctx/slot real, `n_slots`) tem de vir da engine e nao so' da config — duas copias
+            # do mesmo GGUF em paths diferentes (ou dois quants de forma identica) passavam no
+            # gate e o restore carregava KV alheio. Quem nao usa o campo ignora (aditivo).
+            "props": props}

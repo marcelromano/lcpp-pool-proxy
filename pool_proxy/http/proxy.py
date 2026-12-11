@@ -14,13 +14,12 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 import re
 
 import aiohttp
 from aiohttp import web
 
-from ..engine import KvCapacity, UpstreamDown
+from ..engine import KvCapacity, EngineFail, UpstreamDown, auth_headers, slot_op_path
 from ..obs import request_log
 from ..routing.pool import BackendState
 from ..routing.request_info import RequestInfo
@@ -47,11 +46,6 @@ def _cache_n(tail: bytes) -> int | None:
     return int(m[-1]) if m else None
 
 
-def _auth(st: BackendState) -> dict[str, str]:
-    key = os.environ.get(st.cfg.key_env, "") if st.cfg.key_env else ""
-    return {"Authorization": f"Bearer {key}"} if key else {}
-
-
 class ProxyMixin:
 
     async def _forward(self, request: web.Request, st: BackendState, reason: str, raw: bytes,
@@ -72,15 +66,17 @@ class ProxyMixin:
         else:
             slot = payload.get('id_slot')
             if type(slot) is int and self.kv_privacy.slot(st.cfg.name, slot):
-                await self.cold_handoff.req(st, "POST", f"/slots/{slot}?action=erase", {})
+                await self.cold_handoff.req(st, "POST", slot_op_path("erase", slot), {})
         hdrs = {k: v for k, v in request.headers.items() if k.lower() not in DROP_REQ}
-        hdrs.update(_auth(st))
+        hdrs.update(auth_headers(st))
         hdrs["Content-Type"] = "application/json"
-        url = st.cfg.url.rstrip("/") + path
+        # t2513/S19: o POST cru (SEM prazo proprio — herda o da sessao) e a traducao da falha
+        # sao do cliente unico; a resposta volta VIVA porque o SSE e' lido aqui embaixo.
         try:
-            up = await self.session.post(url, data=raw, headers=hdrs)
-        except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as e:
-            raise UpstreamDown(f"{st.cfg.name}: {type(e).__name__}") from None
+            up = await self.engine.chat(self.engine.target(st), raw, hdrs, path=path)
+        except EngineFail as exc:
+            # mesma mensagem de antes: "<backend>: <nome da excecao>"
+            raise UpstreamDown(f"{st.cfg.name}: {exc.origin or exc.kind}") from None
         handoff_outcome = request_log.get_handoff(request)
         log.info("pedido: backend=%s motivo=%s handoff=%s", st.cfg.name, reason, handoff_outcome)
         request_log.backend(request, st.cfg.name, reason=reason, handoff=handoff_outcome)
@@ -109,8 +105,17 @@ class ProxyMixin:
                 from ..handoff import HandoffError
                 raise HandoffError("decode HTTP error")
             if "text/event-stream" in up.headers.get("Content-Type", ""):
-                resp = web.StreamResponse(status=up.status, headers=out_h)
-                await resp.prepare(request)
+                # L1/t2877: se a espera in-band ja' abriu (200 + SSE de posicao), o MESMO
+                # writer recebe os chunks do engine — nao ha' segundo `prepare`, nao ha'
+                # reescrita de status e o cliente ve' um stream so'. Antes do primeiro chunk
+                # do engine a tarefa emissora e' esperada (nenhuma escrita concorrente).
+                await self._wait_stream_stop(request)
+                waiter = self._wait_stream(request)
+                if waiter is not None and waiter.response is not None:
+                    resp = waiter.response
+                else:
+                    resp = web.StreamResponse(status=up.status, headers=out_h)
+                    await resp.prepare(request)
                 request[request_log.RESPONSE_STATUS_KEY] = resp.status
                 request["pool_response_started"] = True
                 tail = b""

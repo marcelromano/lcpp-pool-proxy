@@ -22,6 +22,8 @@ import os
 
 from aiohttp import web
 
+from ..scheduler import SetupSwitchRefused
+
 
 class SetupMixin:
     @staticmethod
@@ -52,7 +54,29 @@ class SetupMixin:
             "pinned": bool(getattr(units, "pinned", False)) if units is not None else False,
             "actuator": bool(getattr(getattr(scheduler, "ops", None), "controls_engines", False)),
             "last_switch": dict(scheduler.last_switch) if scheduler.last_switch else None,
+            # F-719: divida com o setup DECLARADO (troca para ele recusada; o worker
+            # reconcilia sozinho quando a placa desocupar) e o motivo da ultima recusa.
+            "setup_pending": getattr(scheduler, "declared_pending", None),
+            "last_refusal": (scheduler.last_refusal.as_dict()
+                             if getattr(scheduler, "last_refusal", None) is not None else None),
+            # F-416/t2578: resumo da politica de CARGA. O snapshot completo (janela, limites,
+            # demanda) fica em `/stats.scheduler.load_switch`; aqui vao os quatro campos que
+            # respondem "a politica quer trocar agora, e se nao, por que nao".
+            "load_switch": self._load_switch_state(scheduler),
         }
+
+    @staticmethod
+    def _load_switch_state(scheduler) -> dict | None:
+        ls = getattr(scheduler, "load_switch", None)
+        if ls is None:
+            return None
+        try:
+            snap = ls.snapshot()
+        except Exception:          # noqa: BLE001 - leitura nao derruba o endpoint
+            return None
+        return {"enabled": snap["enabled"], "mode": snap["mode"],
+                "in_overload": snap["in_overload"], "blocked_by": snap["blocked_by"],
+                "last_decision": snap["last_decision"]}
 
     async def setup_ep(self, request: web.Request):
         """GET = estado; POST {"setup": "...", "reason": "..."} = agenda a troca."""
@@ -84,4 +108,13 @@ class SetupMixin:
         except RuntimeError as exc:
             return web.json_response({"error": {"message": str(exc)}},
                                      status=409, headers={"Retry-After": "5"})
+        except SetupSwitchRefused as exc:
+            # F-719: recusa barata e NOMEADA (placa cercada por janela gpu-run). Calcula o
+            # corpo com o estado atual do scheduler para o cliente ver o porquê.
+            body = {"error": {"message": exc.message, "reason": exc.reason,
+                              "retry_after_s": exc.retry_after,
+                              "modes": scheduler.setup_modes()},
+                    "state": self._setup_state()}
+            headers = {"Retry-After": str(exc.retry_after)} if exc.retry_after else {}
+            return web.json_response(body, status=int(exc.status), headers=headers)
         return web.json_response({**info, "state": self._setup_state()}, status=202)

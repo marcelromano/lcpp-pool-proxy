@@ -19,10 +19,12 @@ import time
 from collections import OrderedDict
 from contextlib import closing
 from pathlib import Path
+from .engine import slot_op_path
 from .handoff import handoff_files_absent
 from .kv import snapshot as snaps
 from .slotops import pending_filenames
 from .snapshots import missing_snapshot, prune_missing_indexes
+from .state_contract import layout_of
 
 log = logging.getLogger("pool_proxy.sessions")
 
@@ -146,6 +148,53 @@ class LowSessions:
             self.entries.pop(sid)
         log.info('sessao: snapshot ausente %s; indice descartado, prefill normal', entry['file'])
         return True
+
+    def _blob_header(self, entry: dict):
+        """Cabecalho do blob no tmpfs local (`None` sem bytes locais/acessiveis)."""
+        from .kv.state_header import probe
+        name = entry.get('file') if isinstance(entry, dict) else None
+        tiers = getattr(self.app, 'tiers', None)
+        root = getattr(self.s, 'handoff_source_dir', '')
+        if not (isinstance(name, str) and name and root and not (tiers and tiers.owns(name))):
+            return None
+        return probe(Path(root) / name)
+
+    def _blob_identity(self, entry: dict):
+        """Identidade de layout do BLOB: metadado do pool + cabecalho do arquivo (t2597).
+
+        O pool grava `state_layout` no metadado desde esta tarefa; quando ele falta (linha
+        antiga, blob de uma build que ainda nao anunciava o identificador) o cabecalho v4 do
+        arquivo (`kv/state_header.probe`) e' a prova que resta, e ele vence o metadado. Copia no
+        tier frio nao tem bytes locais: a identidade fica sendo a do metadado.
+        """
+        from .state_contract import blob_identity
+        return blob_identity(entry, self._blob_header(entry))
+
+    def _blob_bytes_are_replay(self, entry: dict) -> bool:
+        """Os BYTES carregam o discriminante de replay (v4 F-512) apesar do metadado?"""
+        from .kv.state_header import TAG
+        header = self._blob_header(entry)
+        return bool(header is not None and header.kind == TAG and header.layout)
+
+    def _discard_unproven(self, entry: dict, why: str) -> None:
+        """Descarta da selecao um blob cujo layout nao da' para provar (t2597).
+
+        E' o caso dos snapshots do candidato gravados por uma build anterior ao discriminante:
+        o metadado diz "sem tag" e os bytes sao replay. Sem prova eles nunca podem ser
+        restaurados em seguranca (nem num motor legado, que limparia o slot), entao saem do
+        indice em vez de custar uma descoberta e um POST recusado por turno.
+        """
+        sid = entry.get('sid')
+        try:
+            self._remove_indexes(entry)
+        except Exception:      # noqa: BLE001 - retirada de indice nao derruba o turno
+            log.warning('sessao: retirada do indice de %s nao provada (%s)',
+                        entry.get('file'), why)
+        if self.entries.get(sid) is entry:
+            self.entries.pop(sid)
+        self._drop(entry)
+        log.warning('sessao: blob %s descartado da selecao (%s); prefill frio sem POST',
+                    entry.get('file'), why)
 
     def enabled(self) -> bool:
         return bool(self.s.low_session and self.s.handoff_source_dir)
@@ -295,6 +344,70 @@ class LowSessions:
             return item['size'] if item else 0
         # t2509/S18: bytes da familia (principal + `.ckpt`/`.dft`), num dono so'
         return snaps.size(self.s.handoff_source_dir, filename)
+
+    def usage_bytes(self) -> int:
+        """Bytes que a faixa low ocupa no tmpfs (soma dos indexados, familia inteira).
+
+        t2724 #1: e' o numero que o orcamento **unico** precisa da classe `low_session`;
+        sem ele o pool daria ao cofre a folga elastica que a faixa low ja' esta' usando.
+        Nao faz I/O novo alem do `stat` que o `_size` ja' faz.
+        """
+        total = 0
+        for entry in list(self.entries.values()):
+            try:
+                total += max(0, int(self._size(entry["file"])))
+            except OSError:
+                continue
+        return total
+
+    def _pick_victim(self, candidatos: list) -> tuple:
+        """Vitima do despejo: MENOR valor com a politica ligada; senao a primeira (t2154).
+
+        `candidatos` ja' vem sem pin e sem arquivo do tier (`_gc`). A ordem de insercao
+        (`next(...)`) e' o comportamento historico; com `vault.value.enabled` a vitima e' a
+        de menor `score` — o MESMO criterio do cofre (t2724 #1: despejo entre classes).
+        """
+        if candidatos and self._value_key(candidatos[0][1]) is not None:
+            com_chave = [(self._value_key(e), k, e) for k, e in candidatos]
+            com_chave = [item for item in com_chave if item[0] is not None]
+            if com_chave:
+                _chave, k, e = min(com_chave, key=lambda item: item[0])
+                return k, e
+        return candidatos[0]
+
+    def _value_key(self, entry: dict):
+        """Chave de despejo da faixa low com a politica por valor (t2724 #2).
+
+        O mesmo `ValuePolicy` que ordena o cofre ordena a faixa low: `score` por
+        prefill-segundos evitados por byte. Devolve `None` com a flag desligada — nesse caso
+        quem chama mantem a ordem de insercao de sempre (o comportamento da t2154).
+        """
+        sched = getattr(self.app, "scheduler", None)
+        policy = getattr(sched, "vault_value", None) if sched is not None else None
+        if policy is None:
+            return None
+        try:
+            return policy.order_key(_LowRecord(entry), time.time())
+        except Exception:                         # noqa: BLE001 - ordem e' ganho, nao requisito
+            return None
+
+    def _ceiling(self) -> int:
+        """Teto da faixa low: `low_session_max_bytes` ou a `allowance` do pool (t2724 #1).
+
+        Sem o scheduler (ou com `vault.pool.enabled: false`) devolve o teto da config — o
+        comportamento de sempre. Com o pool ligado o teto e' a **allowance** da classe, que
+        sob pressao no mount e' o teto mole e com folga pode passar dele.
+        """
+        sched = getattr(self.app, "scheduler", None)
+        medidor = getattr(sched, "vault_pool_ceiling", None) if sched is not None else None
+        if callable(medidor):
+            try:
+                valor = medidor("low_session")
+            except Exception:                     # noqa: BLE001 - teto e' ganho, nao requisito
+                valor = None
+            if valor is not None:
+                return max(0, int(valor))
+        return int(self.s.low_session_max_bytes)
 
     def _drop(self, e: dict) -> None:
         e["retired"] = True
@@ -458,7 +571,7 @@ class LowSessions:
                     if slot_idx in st.slot_busy:
                         continue
                     try:
-                        await self.app.cold_handoff.req(st, "POST", f"/slots/{slot_idx}?action=erase", {})
+                        await self.app.cold_handoff.req(st, "POST", slot_op_path("erase", slot_idx), {})
                         cleared.append(f"{backend_name}:{slot_idx}")
                     except Exception:
                         log.warning("privacy TTL erase falhou para %s:%s", backend_name, slot_idx)
@@ -470,7 +583,7 @@ class LowSessions:
                 if slot_idx in st.slot_busy:
                     continue
                 try:
-                    await self.app.cold_handoff.req(st, "POST", f"/slots/{slot_idx}?action=erase", {})
+                    await self.app.cold_handoff.req(st, "POST", slot_op_path("erase", slot_idx), {})
                     cleared.append(f"{backend_name}:{slot_idx}")
                 except Exception:
                     log.warning("privacy TTL erase falhou para %s:%s", backend_name, slot_idx)
@@ -603,11 +716,12 @@ class LowSessions:
                     usage += p.stat().st_size
             except OSError:
                 pass
-        while self.entries and usage > self.s.low_session_max_bytes:
-            candidate = next(((k, e) for k, e in self.entries.items()
-                              if not e.get("pins") and (not tiers or not tiers.owns(e['file']))), None)
-            if candidate is None:
+        while self.entries and usage > self._ceiling():
+            livres = [(k, e) for k, e in self.entries.items()
+                      if not e.get("pins") and (not tiers or not tiers.owns(e['file']))]
+            if not livres:
                 break
+            candidate = self._pick_victim(livres)
             _k, victim = candidate
             self.entries.pop(_k)
             usage -= self._size(victim["file"])
@@ -698,6 +812,9 @@ class LowSessions:
                     "model_mode_epoch": identity["mode_epoch"],
                     "model_config_id": identity["config_id"],
                     "state_contract": state['state_contract'],
+                    # t2597: identidade do layout persistida AO LADO do blob, para a restore
+                    # comparar blob x engine sem depender de re-descobrir o build que salvou.
+                    "state_layout": layout_of(state['state_contract']),
                     "state_epoch": state['engine_epoch']}
         def commit(envelope):
             if envelope.get("status") != "completed":
@@ -716,7 +833,7 @@ class LowSessions:
             if entry:
                 published.append(entry)
         try:
-            await self.app.cold_handoff.req(st, "POST", f"/slots/{slot}?action=save", {"filename": filename},
+            await self.app.cold_handoff.req(st, "POST", slot_op_path("save", slot), {"filename": filename},
                                             publish=commit, metadata=metadata,
                                             slot_model=identity['canonical'] if st.cfg.router else None)
         finally:
@@ -753,6 +870,7 @@ class LowSessions:
                  "model_mode_epoch": metadata.get("model_mode_epoch"),
                  "model_config_id": metadata.get("model_config_id"),
                  "state_contract": metadata.get("state_contract"),
+                 "state_layout": metadata.get("state_layout") or layout_of(metadata.get("state_contract")),
                  "state_epoch": metadata.get("state_epoch")}
         old = self.entries.pop(sid, None)
         if old:
@@ -797,7 +915,19 @@ class LowSessions:
             return False
         alias = e.get("model_alias", e.get("model", "")) or ""
         identity = self._identity(st, alias)
-        from .state_contract import check_layout, check_version, layout_of, select
+        from .state_contract import (check_layout, check_version, layout_identity,
+                                     layout_of, select)
+        # t2597: a identidade do BLOB vem do metadado e, quando ele nao prova nada, do
+        # cabecalho dos bytes. Resolvida ANTES da descoberta para o descarte de proveniencia
+        # impossivel nao custar um /props por turno.
+        meta = layout_identity(e)
+        blob = self._blob_identity(e)
+        if meta[0] == "legacy" and self._blob_bytes_are_replay(e):
+            # metadado "sem tag" + bytes replay: snapshot do candidato gravado por uma build
+            # anterior ao discriminante. A partir do metadado nao da' para provar nada e o
+            # motor legado limparia o slot: sai da selecao e o turno segue frio.
+            self._discard_unproven(e, "state_layout_unproven")
+            return _refuse("state_layout_unproven")
         try:
             state = await self.app.cold_handoff.state_contract(
                 st, identity['canonical'] if st.cfg.router else None)
@@ -823,13 +953,13 @@ class LowSessions:
             # antes de tentar. O incidente da t2391 (`mismatched layer count`) chegava ao engine
             # e virava HandoffError + cold prefill silencioso.
             allow_legacy = not bool(getattr(self.s, "state_layout_legacy_refuse", True))
-            layout_ok, layout_why = check_layout(e.get('state_contract'), state['state_contract'],
-                                                 allow_legacy=allow_legacy)
+            layout_ok, layout_why = check_layout(None, state['state_contract'],
+                                                 allow_legacy=allow_legacy, identity=blob)
             if not layout_ok:
                 log.warning(
                     "sessao: restore recusado por layout de estado backend=%s blob=%s engine=%s "
-                    "motivo=%s (turno segue em cold prefill)",
-                    st.cfg.name, layout_of(e.get('state_contract')) or '(sem id)',
+                    "motivo=%s (turno segue em cold prefill, sem POST)",
+                    st.cfg.name, blob[1] or f"({blob[0]})",
                     layout_of(state['state_contract']) or '(sem id)', layout_why)
                 metrics = getattr(self.app, 'metrics', None)
                 if metrics is not None:
@@ -837,9 +967,13 @@ class LowSessions:
                         metrics.state_layout_refusal(st.cfg.name, layout_why)
                     except Exception:      # noqa: BLE001 - metrica nunca derruba o restore
                         pass
+                if blob[0] == "unknown" and layout_why == "state_layout_unknown":
+                    # proveniencia que o pool nao consegue provar (nem metadado nem cabecalho):
+                    # nao ha' nada a ganhar mantendo o blob na selecao.
+                    self._discard_unproven(e, layout_why)
                 return _refuse(layout_why)
             if select(e.get('state_contract'), state['state_contract'],
-                      allow_legacy_layout=allow_legacy) is None:
+                      allow_legacy_layout=allow_legacy, identity=blob) is None:
                 return _refuse("state_contract")
         except Exception as exc:      # noqa: BLE001
             # Discovery failure is not permission to touch dirty/private residents.
@@ -903,7 +1037,7 @@ class LowSessions:
             if not self._cross_restore_allowed(e, st, identity):
                 log.warning("sessao: restore cross-engine fora da allowlist configurada; fail-closed")
                 return False
-        r = await self.app.cold_handoff.req(st, "POST", f"/slots/{slot}?action=restore", {"filename": e["file"]},
+        r = await self.app.cold_handoff.req(st, "POST", slot_op_path("restore", slot), {"filename": e["file"]},
                                            slot_model=identity['canonical'] if st.cfg.router else None,
                                            metadata={'state_epoch': state['engine_epoch']})
         restored = int(r.get("n_restored") or 0) >= self.s.low_session_min_tokens
@@ -929,3 +1063,26 @@ class LowSessions:
         for e in [x for x in self._retired_pinned if not x.get("pins")]:
             self._retired_pinned.remove(e)
             self._unlink(e)
+
+
+class _LowRecord:
+    """Adaptador `entrada da faixa low` -> duck-type de `vaultvalue.ValuePolicy`.
+
+    A entrada do `_gc` guarda o que a politica precisa: `tokens` (o prefill que o arquivo
+    economiza), `size` (bytes no tmpfs) e `last_used` (recencia). `product` vem do modelo
+    gravado no nome/metadado, para a taxa de prefill por produto.
+    """
+
+    __slots__ = ("session_id", "product", "tokens", "v4_bytes", "last_active_at", "board",
+                 "slot", "dispatch_count", "v4_cold")
+
+    def __init__(self, entry: dict) -> None:
+        self.session_id = str(entry.get("sid") or entry.get("file") or "")
+        self.product = str(entry.get("model") or entry.get("model_alias") or "")
+        self.tokens = int(entry.get("tokens") or 0)
+        self.v4_bytes = int(entry.get("size") or 0)
+        self.last_active_at = float(entry.get("last_used") or 0.0)
+        self.board = None
+        self.slot = None
+        self.dispatch_count = 0
+        self.v4_cold = None

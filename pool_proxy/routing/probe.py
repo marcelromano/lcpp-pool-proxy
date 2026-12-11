@@ -18,6 +18,12 @@ Regra de prefixo utilizavel (modelo hibrido, doc 21 sec. 10.2):
     (so ha estado restauravel ate o ultimo checkpoint; sem checkpoint valido => 0).
   - Sempre limitado a n_prompt - 1 (o servidor reprocessa ao menos 1 token).
   Com has_media o hash cobre so o texto: a estimativa e do trecho de texto.
+
+Modo (t2761): tudo acima e' o **modo exato**, e ele so' roda com `probe_prefix_hash_exact: true`
+no Settings. Default `false`: mesmo com o engine publicando `prefix_hash` (patch exp24 +
+`LLAMA_EXP24_PREFIX_HASH=1`), a placa entra no probe como "sem exp24" — a contagem exata de tokens
+continua (t1393), a afinidade por hash nao. Publicar o hash no engine nunca troca o modo do pool
+sozinho; a troca e' uma decisao explicita (t2718 §5, t2761).
 """
 from __future__ import annotations
 
@@ -28,9 +34,10 @@ import logging
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
-from typing import Any, Callable, Sequence
+from typing import Any, Sequence
 
-import aiohttp
+from ..engine import INPUT_TOKENS, EngineClient, EngineFail
+from .slotselect import pick_prefix_slot
 
 log = logging.getLogger("pool_proxy.probe")
 
@@ -41,6 +48,11 @@ TEMPLATE_KEYS = ("messages", "tools", "tool_choice", "chat_template_kwargs")
 class Affinity:
     reuse: int = 0
     slot: int | None = None
+    # t2774: livro-caixa de celulas do slot escolhido (`/slots` -> `kv_capacity`). `exclusive` sao as
+    # celulas que so' este slot segura (custo de VRAM do prefixo dele); `shared` sao as que ele divide
+    # com outro slot (prefixo compartilhado no KV unificado, custo zero). 0/0 = engine sem o campo.
+    exclusive_cells: int = 0
+    shared_cells: int = 0
 
 
 @dataclass
@@ -67,61 +79,85 @@ def usable_prefix(slot: dict, req_hash: list[str], n_prompt: int, block: int = 2
     return max(0, min(usable, n_prompt - 1))
 
 
+def slot_cells(slot: dict) -> tuple[int, int]:
+    """(exclusive_cells, shared_cells) de um slot do `/slots`; (0, 0) quando o engine nao publica.
+
+    O engine publica `kv_capacity.seq_cells` (todas as celulas do prefixo do slot) e
+    `seq_exclusive_cells` (as que so' ele segura, `llama-kv-cells.h::get_seq_capacity`). A diferenca e'
+    o que o slot divide com outro — no KV unificado com `--prefix-share` e' prefixo compartilhado de
+    fato (mesmas celulas, dois donos), e por isso nao custa VRAM nova.
+    """
+    cap = slot.get("kv_capacity") or {}
+    if not isinstance(cap, dict):
+        return 0, 0
+    try:
+        seq = int(cap.get("seq_cells") or 0)
+        exc = int(cap.get("seq_exclusive_cells") or 0)
+    except (TypeError, ValueError):
+        return 0, 0
+    if seq <= 0:
+        return 0, 0
+    exc = max(0, min(exc, seq))
+    return exc, seq - exc
+
+
 class ServerSlotProbe:
+    """Sonda de prefixo. O socket e' do `EngineClient` (S19) — aqui so' a decisao."""
+
     def __init__(self, settings) -> None:
         self.s = settings
-        self.session: aiohttp.ClientSession | None = None
-        self.auth: Callable[[Any], dict] = lambda st: {}
+        self.engine: EngineClient | None = None
         self.metrics = None
-        self.caps: dict[str, bool] = {}            # nome -> tem exp24
+        self.caps: dict[str, bool] = {}            # nome -> modo exato ATIVO (exp24 E flag ligada)
         self._cap_checked: dict[str, float] = {}
         self._slots_cache: dict[str, tuple[float, list]] = {}
         self._slots_tasks: dict[str, asyncio.Task] = {}
         self._tok_cache: OrderedDict[str, dict] = OrderedDict()
         self._tok_mode: dict[str, str] = {}        # nome -> "input_tokens" | "apply_tokenize"
 
-    def attach(self, session, auth, metrics) -> None:
-        self.session, self.auth, self.metrics = session, auth, metrics
+    def attach(self, engine: EngineClient, metrics) -> None:
+        self.engine, self.metrics = engine, metrics
+
+    def _target(self, st):
+        return self.engine.target(st)
 
     # ---- util ------------------------------------------------------------
     def _obs(self, stage: str, t0: float, backend: str = "", err: bool = False) -> None:
         if self.metrics:
             self.metrics.probe(stage, time.monotonic() - t0, backend, err)
 
-    async def _post(self, st, path: str, body: dict, timeout: float):
-        async with self.session.post(
-                st.cfg.url.rstrip("/") + path, json=body, headers=self.auth(st),
-                timeout=aiohttp.ClientTimeout(total=timeout)) as r:
-            if r.status != 200:
-                await r.read()
-                return r.status, None
-            return r.status, json.loads(await r.read())
-
     # ---- /slots ----------------------------------------------------------
+    def exact_enabled(self) -> bool:
+        """t2761: o modo exato por `prefix_hash` esta liberado nesta configuracao?
+
+        `False` (default) = o pool nao usa `prefix_hash` nem quando o engine o publica; a placa e'
+        tratada como "sem exp24". A leitura de `/slots` continua acontecendo (a capability e'
+        re-testada a cada `probe_recheck_s`), entao ligar a flag numa recarga basta.
+        """
+        return bool(getattr(self.s, "probe_prefix_hash_exact", False))
+
+    def _exact_cap(self, has_exp24: bool) -> bool:
+        """Capability efetiva: o engine publica o hash **e** o operador liberou o modo exato."""
+        return bool(has_exp24) and self.exact_enabled()
+
     async def _fetch_slots(self, st) -> list | None:
         name, t0 = st.cfg.name, time.monotonic()
-        try:
-            async with self.session.get(
-                    st.cfg.url.rstrip("/") + "/slots", headers=self.auth(st),
-                    timeout=aiohttp.ClientTimeout(total=self.s.probe_slots_timeout_s)) as r:
-                if r.status != 200:
-                    await r.read()
-                    self.caps[name], self._cap_checked[name] = False, time.monotonic()
-                    self._obs("slots", t0, name)
-                    return None
-                data = json.loads(await r.read())
-        except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError):
+        cap = await self.engine.capability(self._target(st), timeout=self.s.probe_slots_timeout_s)
+        if not cap.known:                 # timeout/erro: ignora no probe, nao altera a capability conhecida
             self._obs("slots", t0, name, err=True)
-            return None      # timeout/erro: ignora no probe, nao altera a capability conhecida
-        self._obs("slots", t0, name)
-        if not isinstance(data, list):
-            data = data.get("slots", []) if isinstance(data, dict) else []
-        self.caps[name] = any(isinstance(s, dict) and "prefix_hash" in s for s in data)
-        self._cap_checked[name] = time.monotonic()
-        if not self.caps[name]:
             return None
-        self._slots_cache[name] = (time.monotonic(), data)
-        return data
+        self._obs("slots", t0, name)
+        if not cap.ok:                    # HTTP != 200: a placa nao expoe exp24 agora
+            self.caps[name], self._cap_checked[name] = False, time.monotonic()
+            return None
+        exact = self._exact_cap(cap.has_exp24)
+        self.caps[name], self._cap_checked[name] = exact, time.monotonic()
+        if not exact:
+            # duas causas, mesma consequencia: sem patch no engine, ou patch publicado mas o
+            # modo exato desligado no pool (t2761). O hash nao e' guardado de proposito.
+            return None
+        self._slots_cache[name] = (time.monotonic(), cap.slots)
+        return cap.slots
 
     async def slots(self, st) -> list | None:
         name = st.cfg.name
@@ -146,8 +182,9 @@ class ServerSlotProbe:
         """Contagem (e, se o engine expuser exp24, hash) do prompt renderizado.
 
         `n` volta sempre que o engine responde a contagem, MESMO SEM prefix_hash: e o numero exato de tokens
-        do prompt e substitui a estimativa chars/chars_per_token na admissao (t1393 — nenhum dos dois engines
-        de producao expoe prefix_hash, entao a estimativa era usada em 100% dos pedidos).
+        do prompt e substitui a estimativa chars/chars_per_token na admissao (t1393).
+        `hash` so' volta no modo exato (`probe_prefix_hash_exact`, t2761); sem ele o reuso de prefixo
+        por hash fica indisponivel e a rota cai no espelho local, como numa placa sem o patch.
         `hash` None => sem dado de reuso de prefixo; so a contagem e utilizavel.
         """
         tb = {k: body[k] for k in TEMPLATE_KEYS if k in body}
@@ -157,31 +194,35 @@ class ServerSlotProbe:
             return self._tok_cache[key]
         name, t0, res = st.cfg.name, time.monotonic(), None
         to = self.s.probe_tokenize_timeout_s
+        target = self._target(st)
+        exact = self.exact_enabled()      # t2761: sem a flag o hash nao entra (contagem sim)
         try:
             if self._tok_mode.get(name) != "apply_tokenize":
-                _, d = await self._post(st, "/v1/chat/completions/input_tokens",
-                                        {**tb, "return_ids": True}, to)
+                reply = await self.engine.request(target, "POST", INPUT_TOKENS,
+                                                  json_body={**tb, "return_ids": True},
+                                                  timeout=to, parse="maybe")
+                d = reply.data if reply.status == 200 else None
                 n = int(d.get("input_tokens") or len(d.get("ids") or [])) if isinstance(d, dict) else 0
                 if n > 0:
                     self._tok_mode[name] = "input_tokens"
-                    res = {"n": n, "hash": d.get("prefix_hash"),
+                    res = {"n": n, "hash": d.get("prefix_hash") if exact else None,
                            "block": int(d.get("prefix_hash_block", 256) or 256)}
                 else:
                     self._tok_mode[name] = "apply_tokenize"
             if res is None:
-                _, a = await self._post(st, "/apply-template", tb, to)
-                if a and isinstance(a.get("prompt"), str):
+                a = await self.engine.apply_template(target, tb, timeout=to)
+                if isinstance(a.get("prompt"), str):
                     # mesma tokenizacao do chat: add_special=true, parse_special=true
-                    _, d = await self._post(st, "/tokenize",
-                                            {"content": a["prompt"], "add_special": True,
-                                             "parse_special": True, "return_ids": True}, to)
+                    d = await self.engine.tokenize(target, {
+                        "content": a["prompt"], "add_special": True,
+                        "parse_special": True, "return_ids": True}, timeout=to)
                     if isinstance(d, dict):
                         ids = d.get("ids") or d.get("tokens") or []
                         n = int(d.get("n_tokens") or len(ids) or 0)
                         if n > 0:
-                            res = {"n": n, "hash": d.get("prefix_hash"),
+                            res = {"n": n, "hash": d.get("prefix_hash") if exact else None,
                                    "block": int(d.get("prefix_hash_block", 256) or 256)}
-        except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError):
+        except EngineFail:
             self._obs("tokenize", t0, name, err=True)
             return None
         self._obs("tokenize", t0, name, err=res is None)
@@ -195,13 +236,13 @@ class ServerSlotProbe:
     async def analyze(self, backends: Sequence[Any], body: dict) -> ProbeResult:
         out = ProbeResult()
         cands = [st for st in backends if not st.cfg.overflow and st.healthy]
-        if not cands or self.session is None:
+        if not cands or self.engine is None:
             return out
         got = await asyncio.gather(*(self.slots(st) for st in cands), return_exceptions=True)
         live = [(st, s) for st, s in zip(cands, got) if isinstance(s, list) and self.caps.get(st.cfg.name)]
-        # A contagem exata de tokens NAO depende de exp24: sem backend "live" (nenhum expoe prefix_hash)
-        # ainda tokenizamos um candidato, senao a admissao fica presa na estimativa chars/chars_per_token
-        # (t1393: nenhum dos dois engines de producao expoe prefix_hash).
+        # A contagem exata de tokens NAO depende de exp24: sem backend "live" (nenhum expoe prefix_hash,
+        # ou o modo exato esta desligado — t2761) ainda tokenizamos um candidato, senao a admissao fica
+        # presa na estimativa chars/chars_per_token (t1393).
         tok = None
         for st in ([st for st, _ in live] or cands):   # um backend basta (mesmo modelo/tokenizador)
             tok = await self._tokenize(st, body)
@@ -211,15 +252,22 @@ class ServerSlotProbe:
             return out
         out.prompt_tokens = tok["n"]
         for st, slots in live:
-            best, best_busy = Affinity(), False
+            rows = []
             for sl in slots:
                 if not isinstance(sl, dict):
                     continue
-                u = usable_prefix(sl, tok.get("hash") or [], tok["n"], int(tok["block"]))
-                busy = bool(sl.get("is_processing"))
-                if u > best.reuse or (u == best.reuse and u > 0 and best_busy and not busy):
-                    best, best_busy = Affinity(u, sl.get("id")), busy
-            out.backends[st.cfg.name] = best
+                exc, shared = slot_cells(sl)
+                rows.append({
+                    "slot": sl.get("id"),
+                    "reuse": usable_prefix(sl, tok.get("hash") or [], tok["n"], int(tok["block"])),
+                    "busy": bool(sl.get("is_processing")),
+                    "exclusive_cells": exc,
+                    "shared_cells": shared,
+                })
+            pick = pick_prefix_slot(rows)
+            out.backends[st.cfg.name] = (Affinity(pick["reuse"], pick["slot"],
+                                                  pick["exclusive_cells"], pick["shared_cells"])
+                                         if pick else Affinity())
         return out
 
     async def find_owner(self, backends, messages):

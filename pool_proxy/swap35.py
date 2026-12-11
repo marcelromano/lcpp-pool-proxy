@@ -27,6 +27,7 @@ from pathlib import Path
 import aiohttp
 
 from .handoff import HandoffError
+from .engine import MODELS
 from .kv import snapshot as snaps
 from .routerctl import RouterError
 from .slotops import SlotOperationError, SlotOperations
@@ -298,7 +299,7 @@ class Swap35:
         """O preset carregado no destino tem de declarar o mesmo contrato de KV/np do prefill."""
         model = self.s.router_model
         try:
-            data = await mgr.ctl._req("GET", "/models", params={"autoload": "false"})
+            data = await mgr.ctl._req("GET", MODELS, params={"autoload": "false"})
         except (RouterError, aiohttp.ClientError, asyncio.TimeoutError, OSError) as exc:
             raise Handoff35Error("target_models", str(exc)) from None
         entry = next((m for m in ((data or {}).get("data") or []) if m.get("id") == model), None)

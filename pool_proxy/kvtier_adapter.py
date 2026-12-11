@@ -6,24 +6,8 @@ current flat filename APIs MUST NOT silently be pointed at these directories.
 """
 import asyncio
 import os
+from .kvtier_api import drain_cancelled  # noqa: F401  (reexport: o nucleo e' o dono)
 from .kvtiers import Refused
-
-
-async def drain_cancelled(task):
-    current = asyncio.current_task()
-    while not task.done():
-        try:
-            await asyncio.shield(task)
-        except asyncio.CancelledError:
-            if current is not None:
-                current.uncancel()
-        except Exception:
-            break
-    try:
-        task.result()
-    except BaseException:
-        pass
-    raise asyncio.CancelledError
 
 
 class TierAdapter:
