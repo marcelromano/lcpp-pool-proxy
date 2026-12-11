@@ -1,0 +1,11 @@
+{
+  "schema": "pool-entrega/2",
+  "entrega": "t2415",
+  "base": "deploy/config-t2275-gpu-window.yaml (referencia da t2275; diff do arquivo do deploy)",
+  "motivo": "t2415/F-082: `state_versions_aceitos: [4, 5]` no handoff — janela de transicao para o fork do 27B que grava `state_version 5`.",
+  "rollback": "esvaziar a lista (`state_versions_aceitos: []` = so' a versao nativa).",
+  "added": [
+    "settings.units.handoff.state_versions_aceitos.0",
+    "settings.units.handoff.state_versions_aceitos.1"
+  ]
+}

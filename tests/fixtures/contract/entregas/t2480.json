@@ -1,0 +1,10 @@
+{
+  "schema": "pool-entrega/2",
+  "entrega": "t2480",
+  "base": "deploy/config-t2275-gpu-window.yaml (referencia da t2275; diff do arquivo do deploy)",
+  "motivo": "t2480/F-219 — alerta de VRAM do companheiro com o sidecar quente: UMA folha nova no bloco `settings.stt.on_demand` (o piso de 4096 MiB = `WHISPER_MIN_FREE_MIB` da unit).",
+  "rollback": "reverter as folhas desta entrega na config do deploy (o valor anterior e o da viva/referencia citada no motivo).",
+  "added": [
+    "settings.stt.on_demand.warm_min_free_mib"
+  ]
+}

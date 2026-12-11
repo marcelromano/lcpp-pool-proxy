@@ -1,0 +1,10 @@
+{
+  "schema": "pool-entrega/2",
+  "entrega": "t2781",
+  "base": "deploy/config-t2275-gpu-window.yaml (referencia da t2275; diff do arquivo do deploy)",
+  "motivo": "t2781: prefixo P3 promovido no par — modo exato do probe por `prefix_hash`.",
+  "rollback": "reverter as folhas desta entrega na config do deploy (o valor anterior e o da viva/referencia citada no motivo).",
+  "added": [
+    "settings.probe_prefix_hash_exact"
+  ]
+}

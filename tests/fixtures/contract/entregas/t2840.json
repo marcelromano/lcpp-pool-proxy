@@ -1,0 +1,10 @@
+{
+  "schema": "pool-entrega/2",
+  "entrega": "t2840",
+  "base": "deploy/config-t2275-gpu-window.yaml (referencia da t2275; diff do arquivo do deploy)",
+  "motivo": "t2840 (F-522) — folha que a combinada ACRESCENTA: destino ALTERNATIVO de entrada do perfil `inkling`. O `setup` continua `S-INK-35` (3090, 131 072/slot — o melhor por turno), mas com a 3090 cercada por uma janela `gpu-run` o `switch_setup` recusa o start e o pedido levava 503 com a MI50 livre (medido 07/12). `S-INK-MI50-AUX` serve o mesmo produto na MI50 (32 768/slot) e mantem o 27B na 3090. Rollback = remover a folha (`fallback_setup: \\\"\\\"`).",
+  "rollback": "remover a folha (`fallback_setup: \\\"\\\"`).",
+  "added": [
+    "settings.units.on_demand.profiles.inkling.fallback_setup"
+  ]
+}

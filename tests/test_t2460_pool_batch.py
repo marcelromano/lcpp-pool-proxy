@@ -169,8 +169,11 @@ def _sched_stub(delay, *, parallel=True, fixed=False):
         boards=boards,
         metrics=None,
         virt=NS(enabled=True, applies=lambda b, p: True, reconcile=reconcilia,
+                 note_origin=lambda *a, **k: None,
                  cfg=NS(reconcile_timeout_s=5.0, reconcile_parallel=parallel)),
         _virt_view_timeouts={}, _virt_reconcile_unread=set(),
+        clock=lambda: 0.0,
+        _adopt_board_owners=lambda board, occupied: [],
         _publish_board_metrics=lambda: None)
     stub.reconciliadas = feitos
     # o metodo real por placa (usa `slot_view`, a loja e o `virt` do stub); atribuido na

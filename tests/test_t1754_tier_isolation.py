@@ -108,7 +108,12 @@ class Engine:
 
 
 class Mute:
-    """TCP que aceita a conexao e nunca responde (LXC/engine parado sem RST)."""
+    """TCP que aceita a conexao e nunca responde (LXC/engine parado sem RST).
+
+    t2720: contabiliza o que a prova estrutural do boot precisa — quantas conexoes abriram,
+    quantas o POOL fechou (`closed`) e quantas foram respondidas (`answered`, tem de ficar
+    em zero: e' o que prova que a ativacao nao esperou a resposta).
+    """
 
     def __init__(self, name="mi50-router", port=0):
         self.name = name
@@ -118,6 +123,14 @@ class Mute:
         self.url = ""
         self.server = None
         self.writers = []
+        self.opens = 0
+        self.closed = 0
+        self.answered = 0
+        self.lifetimes: list[float] = []
+
+    @property
+    def max_lifetime(self) -> float:
+        return max(self.lifetimes, default=0.0)
 
     async def start(self):
         self.server = await asyncio.start_server(self._hold, "127.0.0.1", self.port)
@@ -126,10 +139,20 @@ class Mute:
         return self
 
     async def _hold(self, reader, writer):
+        self.opens += 1
         self.writers.append(writer)
+        aberto = asyncio.get_running_loop().time()
         try:
             await reader.read()          # nunca responde: o cliente estoura o prazo
+            self.closed += 1             # EOF = o POOL desistiu e fechou o connect
+        except (ConnectionResetError, OSError):
+            self.closed += 1             # reset tambem e' o pool abandonando
         finally:
+            # t2720: quanto tempo o POOL segurou esta conexao. E' a medida direta do
+            # "prazo por backend": com o bootstrap pendurado no connect (o defeito da
+            # t1754), este numero cresce ate o timeout do socket, nao ate o prazo do
+            # handshake — e nenhuma carga de maquina o confunde com o resto da subida.
+            self.lifetimes.append(asyncio.get_running_loop().time() - aberto)
             writer.close()
 
     async def stop(self):
@@ -363,28 +386,68 @@ async def test_recusa_global_do_storage_ainda_fecha_a_ativacao(tmp_path):
 
 
 async def test_backend_mudo_nao_atrasa_a_subida_do_pool(tmp_path):
-    """Connect pendurado (sem RST) nao pode segurar a ativacao: prazo proprio por backend."""
+    """Connect pendurado (sem RST) nao pode segurar a ativacao: prazo proprio por backend.
+
+    t2720 (#3 do brief `t-pool-admissao-p3`): o limiar ABSOLUTO de 5 s saiu. Ele reprovava
+    por carga da maquina, nao por codigo — a t2716 mediu 1 falha em 5 repeticoes no control-host
+    com load 15-18 (`work/t2716/gates.md` §3), e nenhuma delas era regressao.
+
+    A prova agora e' estrutural e **por backend**, sem comparar duas subidas inteiras (essa
+    subtracao carregava o ruido de agendamento do CT e reprovava sem regressao):
+
+    1. a conexao do backend mudo e' ABANDONADA pelo pool — o servidor falso registra o
+       fechamento **sem nunca ter respondido** (`answered == 0`);
+    2. o tempo que o pool **segurou** aquela conexao (`max_lifetime`) cabe no prazo POR
+       BACKEND declarado (`kv_tiers_handshake_timeout_s`) vezes o fator de cancelamento. E'
+       a medida da coisa certa: com o bootstrap pendurado no connect (o defeito da t1754),
+       esse numero vai ate' o timeout do socket, nao ate' o prazo do handshake — e nao se
+       mistura com o tempo dos outros backends;
+    3. o backend sao entra no tier e o mudo fica de fora, com o pool de pe.
+    """
+    # Prazo POR BACKEND generoso para o caminho sadio (o handshake completo sao duas
+    # leituras + a montagem do store) e folgado para a carga de um CT compartilhado; o
+    # `handoff_timeout_s` alto de proposito: assim o UNICO limite do connect pendurado e'
+    # o prazo por backend — se o `wait_for` do `_tier_handshake` sumir, o mute vive ate'
+    # esse timeout (120 s) e a prova reprova na hora.
+    orcamento = 3.0
+    fator = 1.5             # cancelamento de connect pendurado em CT carregado
+
     mudo = Mute()
     await mudo.start()
     saudavel = Engine("rtx3090-27b", hot=tmp_path / "hot", cold=tmp_path / "cold",
                       roots=[str(tmp_path / "hot"), str(tmp_path / "cold")])
     await saudavel.start()
+    app = None
     try:
-        backends = [direct_backend(saudavel), router_backend(mudo)]
-        app = await open_session(App(build_cfg(tmp_path, backends,
-                                              kv_tiers_handshake_timeout_s=0.5)))
-        try:
-            inicio = asyncio.get_running_loop().time()
-            assert await app._start_tiers() is True
-            demora = asyncio.get_running_loop().time() - inicio
-            assert demora < 5, f"ativacao travada por backend mudo ({demora:.1f}s)"
-            assert app.tier_backends == {"rtx3090-27b"}
-            assert app.tiers_for("rtx3090-27b") is app.tiers
-            assert app.tiers_for("mi50-router") is None
-            assert app.kv_tiers_blocker is None
-        finally:
-            if app.session and not app.session.closed:
-                await app.session.close()
+        app = App(build_cfg(tmp_path, [direct_backend(saudavel), router_backend(mudo)],
+                            kv_tiers_handshake_timeout_s=orcamento,
+                            handoff_timeout_s=120.0, connect_timeout_s=30.0))
+        await open_session(app)
+        assert await app._start_tiers() is True
+        # (1) estrutural: o mudo nunca respondeu e a conexao foi abandonada pelo pool.
+        #     O EOF chega ao servidor falso no proximo ciclo do laco (o pool fecha o socket
+        #     ao cancelar o handshake), entao espera-se o FATO observavel, nao um tempo: o
+        #     limite aqui e' de iteracoes, nao de relogio.
+        for _ in range(100):
+            if mudo.closed:
+                break
+            await asyncio.sleep(0.01)
+        assert mudo.answered == 0, "o backend mudo respondeu — a prova estrutural perdeu o sentido"
+        assert mudo.opens >= 1 and mudo.closed >= 1, (
+            f"o pool nao abandonou o connect do backend mudo (abertos={mudo.opens}, "
+            f"fechados={mudo.closed})")
+        # (2) o custo do mudo e' o prazo POR BACKEND, nao a subida inteira
+        assert mudo.max_lifetime <= orcamento * fator, (
+            f"o pool segurou o connect do backend mudo por {mudo.max_lifetime:.2f}s "
+            f"(prazo por backend {orcamento:.2f}s x {fator:g}): a ativacao esperou o connect")
+        # (3) o resultado funcional da subida
+        assert app.tiers is not None
+        assert app.tier_backends == {"rtx3090-27b"}
+        assert app.tiers_for("rtx3090-27b") is app.tiers
+        assert app.tiers_for("mi50-router") is None
+        assert app.kv_tiers_blocker is None
     finally:
+        if app is not None and app.session and not app.session.closed:
+            await app.session.close()
         await mudo.stop()
         await saudavel.stop()

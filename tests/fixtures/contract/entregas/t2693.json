@@ -1,0 +1,20 @@
+{
+  "schema": "pool-entrega/2",
+  "entrega": "t2693",
+  "base": "deploy/config-t2275-gpu-window.yaml (referencia da t2275; diff do arquivo do deploy)",
+  "motivo": "t2693 — a geometria ctx/slot do Inkling nas AMD foi redimensionada pela VRAM REAL medida (MI50 16 GB, RX 20 GB): a combinada acrescenta UM preset (o do MI50, 32 768) a lista `ctx_presets` do produto. As folhas de `backends.rx-inkling`/`backends.mi50-inkling` e dos modos ja entram em `ADDED_T2635` (a viva de referencia e' anterior as engines HIP).",
+  "rollback": "reverter as folhas desta entrega na config do deploy (o valor anterior e o da viva/referencia citada no motivo).",
+  "added": [
+    "settings.units.products.inkling.ctx_presets.2"
+  ],
+  "changed": [
+    {
+      "caminho": "settings.units.scheduler.checkpoint_limits.inkling.max_bytes",
+      "antes": 1073741824,
+      "depois": 2147483648,
+      "bases": [
+        "candidato-t2317"
+      ]
+    }
+  ]
+}

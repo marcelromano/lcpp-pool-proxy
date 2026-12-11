@@ -3,7 +3,8 @@
     "app.py: f'{reason}+{cold}'",
     "app.py: reason",
     "app.py: refuse.reason or 'gpu_window'",
-    "app.py: str(why)"
+    "app.py: str(why)",
+    "media/voice.py: why.reason"
   ],
   "literals": [
     "dirty_snapshot",
@@ -12,6 +13,7 @@
     "low_no_slot",
     "low_upstream_error",
     "model_unavailable",
+    "no_loaded_board",
     "queue_timeout",
     "setup_unavailable",
     "starting",

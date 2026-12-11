@@ -1,0 +1,48 @@
+{
+  "schema": "pool-entrega/2",
+  "entrega": "t2841",
+  "base": "candidato da t2317 (`deploy/config-t2317-inkling.yaml`)",
+  "motivo": "t2841 — folhas que a combinada REMOVE de proposito do que a cadeia anterior declarava. O `rtx3090-inkling` perdeu as seis `handoff_*`: a engine do Inkling nao implementa o contrato v4 (`/props` sem `state_contract`, `/slot-operations` **501** nos dois payloads medidos na t2839 §4), entao o dreno de toda troca registrava `identidade ... indisponivel (SlotOperationError)` sem nunca salvar estado. O backend inteiro e' acrescimo da t2317 sobre a viva, por isso a ausencia aparece em `added` (diff contra as referencias antigas), nao em `removed`.",
+  "rollback": "redeclarar as seis folhas `handoff_*` do `rtx3090-inkling` e voltar a exercitar o contrato v4 (a engine responde 501 em `/slot-operations`, entao o rollback nao e' seguro hoje).",
+  "added": [],
+  "dropped": [
+    "backends.rtx3090-inkling.handoff_engine_identity",
+    "backends.rtx3090-inkling.handoff_gguf_path",
+    "backends.rtx3090-inkling.handoff_model_path",
+    "backends.rtx3090-inkling.handoff_preset.cache-type-k",
+    "backends.rtx3090-inkling.handoff_preset.cache-type-v",
+    "backends.rtx3090-inkling.handoff_preset.kv-unified"
+  ],
+  "removed": [
+    {
+      "caminho": "backends.rtx3090-inkling.handoff_gguf_path",
+      "bases": [
+        "live-control-host"
+      ]
+    },
+    {
+      "caminho": "backends.rtx3090-inkling.handoff_model_path",
+      "bases": [
+        "live-control-host"
+      ]
+    },
+    {
+      "caminho": "backends.rtx3090-inkling.handoff_preset.cache-type-k",
+      "bases": [
+        "live-control-host"
+      ]
+    },
+    {
+      "caminho": "backends.rtx3090-inkling.handoff_preset.cache-type-v",
+      "bases": [
+        "live-control-host"
+      ]
+    },
+    {
+      "caminho": "backends.rtx3090-inkling.handoff_preset.kv-unified",
+      "bases": [
+        "live-control-host"
+      ]
+    }
+  ]
+}

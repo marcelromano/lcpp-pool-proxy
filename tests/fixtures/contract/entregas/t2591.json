@@ -1,0 +1,10 @@
+{
+  "schema": "pool-entrega/2",
+  "entrega": "t2591",
+  "base": "deploy/config-t2275-gpu-window.yaml (referencia da t2275; diff do arquivo do deploy)",
+  "motivo": "t2591 (dono 03/12) — retenção de KV por valor esperado em SHADOW (só loga). Rollback = remover.",
+  "rollback": "reverter as folhas desta entrega na config do deploy (o valor anterior e o da viva/referencia citada no motivo).",
+  "added": [
+    "settings.kv_value_shadow"
+  ]
+}

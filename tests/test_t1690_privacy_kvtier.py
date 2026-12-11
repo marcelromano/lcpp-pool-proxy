@@ -20,6 +20,10 @@ import pytest
 
 from pool_proxy.config import BackendCfg, ModePolicy, Settings, Config
 from pool_proxy.kvprivacy import KVPrivacy
+# F-274/t2518: `kvtiers` importa `fcntl` (POSIX). Sem ele o arquivo NAO COLETAVA e a suite
+# inteira era interrompida por um erro de import — `importorskip` troca isso por um skip com
+# motivo, e o marcador `plugin` (tests/conftest.py::PLUGIN_FILES) continua valendo.
+pytest.importorskip("fcntl")
 from pool_proxy.kvtiers import FILES, Refused, TierStore
 from pool_proxy.kvtier_ledger import LedgerTierAdapter
 from pool_proxy.modes import ModeManager

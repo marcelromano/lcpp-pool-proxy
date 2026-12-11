@@ -4,7 +4,9 @@ Quatro entregas desta tarefa, todas com a flag **desligada** por padrao:
 
 1. **Orcamento do tmpfs num lugar so'** (`vault.tmpfs_bytes`/`handoff_slack_bytes` +
    `budget_report()`): cofre + `low_session` + folga do handoff <= `/kvslots`. A config viva
-   nao muda de valor (20 + 6 + 2 = 28 GiB de 32 GiB).
+   dos 30/11 nao declarava o mount (20 + 6 + 2 = 28 GiB de 32 GiB); a t2724 passou a declarar
+   (`vault.tmpfs_bytes: 32 GiB` + o bloco `vault.pool`) e a fixture propria deste modulo cobre
+   o caminho antigo **sem** `tmpfs_bytes`.
 2. **Indice duravel do cofre** reusando `snapshot_index` (`kind='session'`): o boot
    recupera as sessoes e o `prune_orphan_snapshots` so' poda **depois** do recover — sem
    isso um restart jogou fora 88 snapshots em 7 dias (t2501 §1.2).
@@ -46,6 +48,10 @@ from pool_proxy.vaultindex import FILENAME, VaultIndex  # noqa: E402
 GIB = 1024 ** 3
 CWD = Path(__file__).resolve().parents[1]
 DEPLOY = CWD / "deploy"
+#: t2729 — config ANTIGA (anterior a t2503) com o cofre sem `tmpfs_bytes` declarado. Fixture
+#: propria: a config VIVA passou a declarar o mount em 05/12 (t2724) e nao exercita mais o
+#: caminho "mount nao declarado, orcamento inerte".
+ANTIGA_SEM_TMPFS = Path(__file__).resolve().parent / "fixtures" / "config-antiga-sem-tmpfs.yaml"
 
 
 # ---------------------------------------------------------------------------
@@ -98,9 +104,9 @@ def _put_snapshot(directory, sched, sid, *, size=1024, age_s=0.0, board="rtx3090
 
 
 def _cold_vault(directory, *, cap_bytes=10 * GIB, ttl_s=48 * 3600.0, enabled=True,
-                hot_dir=None, verify_async=True):
+                hot_dir=None, verify_async=True, **over):
     cfg = VaultColdCfg(enabled=enabled, dir=str(Path(directory) / "cold"),
-                       cap_bytes=cap_bytes, ttl_s=ttl_s, verify_async=verify_async)
+                       cap_bytes=cap_bytes, ttl_s=ttl_s, verify_async=verify_async, **over)
     return ColdVault(cfg, str(hot_dir or directory))
 
 
@@ -147,12 +153,24 @@ def test_orcamento_do_tmpfs_reprova_estouro():
 
 
 def test_orcamento_sem_tamanho_declarado_nao_quebra_config_antiga():
-    """A config viva (e as antigas) continua valendo byte a byte: `tmpfs_bytes: 0` e' inerte."""
-    cfg = cfgmod.load(str(DEPLOY / "config-t2318-combined.yaml"))
+    """Config ANTIGA (sem `tmpfs_bytes` declarado) continua valendo byte a byte: `0` e' inerte.
+
+    t2729: a fixture e' PROPRIA (`fixtures/config-antiga-sem-tmpfs.yaml`) de proposito. Ate
+    04/12 este teste lia a config VIVA (`deploy/config-t2318-combined.yaml`) porque ela nascia
+    com `tmpfs_bytes: 0`; a t2724 (dono, 05/12) passou a DECLARAR os 32 GiB, entao a viva
+    deixou de exercitar o caminho antigo — quem o exercita agora e' esta fixture, e a viva tem
+    assert proprio de orcamento (`test_t2638_shadow_coverage.py::
+    test_config_viva_reduz_o_cofre_e_fixa_o_teto_de_parks`).
+    """
+    cfg = cfgmod.load(str(ANTIGA_SEM_TMPFS))
     vault = cfg.settings.units.scheduler.vault
     assert vault.tmpfs_bytes == 0
     assert vault.budget_report(cfg.settings.low_session_max_bytes)["fits"] is None
-    # as antigas com `low_session_max_bytes: 20 GiB` tambem carregam (regra de rollback)
+    # as antigas com `low_session_max_bytes: 20 GiB` tambem carregam (regra de rollback):
+    # 20 GiB de cofre + 20 GiB de low NAO cabem em 32 GiB e a config carrega assim mesmo,
+    # porque sem `tmpfs_bytes` declarado a conta nao tem contra o que ser comparada.
+    assert cfg.settings.low_session_max_bytes == 20 * GIB
+    assert vault.max_bytes == 20 * GIB
     assert cfgmod.load(str(DEPLOY / "config-handoff-router.yaml")) is not None
 
 
@@ -296,7 +314,14 @@ def test_cold_desligado_e_o_unlink_de_hoje(tmp_path):
     assert not (tmp_path / "cold").exists()      # nem o diretorio do frio e' criado
 
 
-async def test_cold_promote_materializa_e_apaga_a_copia(tmp_path):
+async def test_cold_promote_materializa_e_mantem_a_copia(tmp_path):
+    """t2716/#3: `keep_after_promote` (default true) — a geracao fria **fica**.
+
+    A geracao e' imutavel: promover de novo uma sessao que voltou a ser despejada e'
+    `os.replace` de uma copia ja' pronta, nao uma copia nova. E' o
+    `disk_keep_copy_after_restore` do TRT-LLM; a duplicata que isso cria no teto e' assunto
+    do `protected_copy_fraction` (ver `test_t2716_*`).
+    """
     hot = tmp_path / "hot"
     hot.mkdir()
     sched, _park, _clock, _cfg = _make(_hotdir(hot),
@@ -318,13 +343,35 @@ async def test_cold_promote_materializa_e_apaga_a_copia(tmp_path):
     assert rec.v4_snapshot["filename"].startswith("unit-cold-")
     novo = hot / rec.v4_snapshot["filename"]
     assert novo.exists() and novo.stat().st_size == 2048
-    assert not (tmp_path / "cold" / gen).exists()      # sem duplicar bytes
-    assert sched.vault_cold.stats()["bytes"] == 0
+    assert (tmp_path / "cold" / gen / "state.bin").exists()   # a copia fria fica
+    assert sched.vault_cold.stats()["bytes"] == 2048
     assert sched.vault_cold.stats()["promotions"] == 1
+    assert sched.vault_cold.stats()["bytes_by_tier"]["unique"] == 2048
     assert missing_snapshot(rec.v4_snapshot["filename"], [str(hot)], sched.vault_cold) is False
     # a sessao dentro do cofre conta os bytes de novo
     assert sched.vault_bytes() == 2048
     assert sched.vault_index.rows()[0]["file"] == rec.v4_snapshot["filename"]
+
+
+async def test_cold_promote_sem_keep_apaga_a_copia(tmp_path):
+    """t2716/#3: `keep_after_promote: false` = o comportamento antigo da t2503."""
+    hot = tmp_path / "hot"
+    hot.mkdir()
+    sched, _park, _clock, _cfg = _make(_hotdir(hot),
+                                       vault={"cold": {"enabled": True},
+                                              "index": {"enabled": True}},
+                                       index_dir=tmp_path / "idx")
+    sched.vault_cold = _cold_vault(tmp_path, hot_dir=hot, keep_after_promote=False)
+    rec, path = _put_snapshot(hot, sched, "s-volta", size=2048, age_s=7 * 3600)
+
+    sched.sweep_vault()
+    assert sched.vault_cold.wait_idle(10.0)
+    sched.sweep_vault()
+    gen = rec.v4_cold["generation"]
+
+    assert await sched._vault_promote(rec) is True
+    assert not (tmp_path / "cold" / gen).exists()      # sem duplicar bytes
+    assert sched.vault_cold.stats()["bytes"] == 0
 
 
 async def test_cold_quarentena_quando_a_copia_esta_truncada(tmp_path):

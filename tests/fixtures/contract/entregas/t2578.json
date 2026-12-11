@@ -1,0 +1,32 @@
+{
+  "schema": "pool-entrega/2",
+  "entrega": "t2578",
+  "base": "deploy/config-t2275-gpu-window.yaml (referencia da t2275; diff do arquivo do deploy)",
+  "motivo": "t2578/F-416 — as 23 folhas do bloco `settings.units.load_switch` (detector de sobrecarga sustentada do 27B que alterna S-MIX <-> S-AG). O deploy da t2581 insere o bloco do fragmento `deploy/load-switch-shadow.yaml` na combinada com `mode: shadow`: a política DECIDE e REGISTRA (`pool_load_switch_*`) sem trocar nada. Rollback = remover este bloco inteiro (nenhuma outra folha do arquivo depende dele); nenhuma folha EXISTENTE muda de valor.",
+  "rollback": "remover este bloco inteiro (nenhuma outra folha do arquivo depende dele); nenhuma folha EXISTENTE muda de valor.",
+  "added": [
+    "settings.units.load_switch.back_setup",
+    "settings.units.load_switch.busy_ratio",
+    "settings.units.load_switch.confirm_s",
+    "settings.units.load_switch.cooldown_s",
+    "settings.units.load_switch.enabled",
+    "settings.units.load_switch.evictions",
+    "settings.units.load_switch.floor_ctx",
+    "settings.units.load_switch.floor_np",
+    "settings.units.load_switch.lost_idle_s",
+    "settings.units.load_switch.max_hold_s",
+    "settings.units.load_switch.min_dwell_s",
+    "settings.units.load_switch.min_samples",
+    "settings.units.load_switch.mode",
+    "settings.units.load_switch.product",
+    "settings.units.load_switch.queue_depth",
+    "settings.units.load_switch.queue_wait_s",
+    "settings.units.load_switch.return_calm_s",
+    "settings.units.load_switch.return_demand_hits",
+    "settings.units.load_switch.return_demand_s",
+    "settings.units.load_switch.return_queue_idle_s",
+    "settings.units.load_switch.sample_s",
+    "settings.units.load_switch.setup",
+    "settings.units.load_switch.window_s"
+  ]
+}

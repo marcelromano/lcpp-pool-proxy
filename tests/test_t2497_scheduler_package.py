@@ -132,11 +132,26 @@ def test_snapshot_do_scheduler_publica_as_mesmas_chaves():
                                               # t2509 #7: folga unica do tmpfs + a chave
                                               # que a decidiu (`source`); #1: saves do
                                               # snapshot por resultado/motivo.
-                                              "floor", "saves"}
+                                              "floor", "saves",
+                                              # F-422/t2522: estado do guard de dono unico
+                                              # do diretorio (`ativo`/`inativo` + motivo).
+                                              "guard",
+                                              # t2591: decisao que a politica de retencao
+                                              # por valor esperado TOMARIA (modo shadow;
+                                              # `enabled: false` com a flag desligada).
+                                              "value_shadow",
+                                              # t2724 #2: politica por valor (score por
+                                              # prefill-s/byte). `enabled: false` com a flag
+                                              # desligada, forma estavel.
+                                              "value",
+                                              # t2653/F-523: contadores/ultimo pedido do
+                                              # descarte do cofre (`/pool/vault/purge`).
+                                              "purge"}
 
 
-@pytest.mark.parametrize("modulo", ["boards", "collectors", "vault", "vaulttier", "queue",
-                                    "migration", "setup", "__init__"])
+@pytest.mark.parametrize("modulo", ["boards", "collectors", "vault", "vaulttier",
+                                    "vaultpurge", "queue", "migration", "setup",
+                                    "__init__"])
 def test_cada_modulo_do_pacote_importa_sozinho(modulo: str):
     """Import isolado do submodulo: sem ciclo, o movimento pode ser bisectado por modulo."""
     import importlib

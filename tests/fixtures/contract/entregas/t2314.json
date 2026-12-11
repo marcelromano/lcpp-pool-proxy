@@ -1,0 +1,17 @@
+{
+  "schema": "pool-entrega/2",
+  "entrega": "t2314",
+  "base": "deploy/config-t2275-gpu-window.yaml (referencia da t2275; diff do arquivo do deploy)",
+  "motivo": "t2314 (G4b): o bloco `virtual_slots` do canario (posse vram|host + CLOCK) entra no arquivo do deploy; `enabled` foi desligado depois pela t2724 (ver `changed`).",
+  "rollback": "apagar o bloco `settings.units.scheduler.virtual_slots` (default do schema: OFF).",
+  "added": [
+    "settings.units.scheduler.virtual_slots.backends.0",
+    "settings.units.scheduler.virtual_slots.enabled",
+    "settings.units.scheduler.virtual_slots.host_cap_bytes",
+    "settings.units.scheduler.virtual_slots.max_park_bytes",
+    "settings.units.scheduler.virtual_slots.products.0",
+    "settings.units.scheduler.virtual_slots.profile",
+    "settings.units.scheduler.virtual_slots.restore_mbps",
+    "settings.units.scheduler.virtual_slots.save_mbps"
+  ]
+}

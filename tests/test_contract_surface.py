@@ -21,10 +21,12 @@ from contract_surface import (
     LIVE_CONFIG,
     check,
     config_snapshot,
+    config_vs_allowlist,
     live_config_keys,
     metrics_names,
     reason_vocabulary,
     route_table,
+    schema_allowlist,
     stats_tree,
 )
 
@@ -109,6 +111,11 @@ async def test_live_config_stats_tree_is_pinned(live_app):
     response = await live_app.stats_ep(_request())
     body = json.loads(response.text)
     assert body["flags"]["handoff_tier"] in (True, False)
+    scheduler = body["scheduler"]
+    assert scheduler["modular"]["mode"] == "active"
+    assert scheduler["traffic"]["mode"] == "shadow"
+    assert scheduler["traffic"]["owner"] == "modular"
+    assert scheduler["on_demand"] is None and scheduler["load_switch"] is None
     check("stats-tree-live.json", stats_tree(body))
 
 
@@ -118,3 +125,69 @@ async def test_live_config_metrics_names_are_pinned(live_app):
     names = metrics_names(response.text)
     assert any(name.startswith("pool_") for name in names)
     check("metrics-names-live.json", names)
+
+
+# ------------------------------------------------- allowlist do schema x config (t2885/F-714)
+# A allowlist sai das MESMAS dataclasses que o `_build` usa para recusar chave desconhecida
+# (`pool_proxy/config/schema.py`). Os testes abaixo cobram as tres direcoes que existem:
+# (a) toda chave da config VIVA e' campo da dataclass daquele node; (b) em todo node que a
+# config declara, os campos OBRIGATORIOS (sem default) aparecem; (c) no node raiz as chaves da
+# config sao EXATAMENTE os campos de `Config` — a direcao inversa completa nao existe para os
+# campos com default (o arquivo do deploy declara 29 dos 131 de `Settings`; o resto e' schema).
+
+
+def test_config_viva_esta_na_allowlist_do_schema():
+    """Nenhuma chave fora do schema e nenhum campo obrigatorio faltando, com o caminho exato."""
+    resultado = config_vs_allowlist(LIVE_CONFIG)
+    assert resultado["fora"] == [], ("chave na config viva fora da allowlist do schema",
+                                    resultado["fora"])
+    assert resultado["faltando"] == [], ("campo obrigatorio do schema ausente na config viva",
+                                        resultado["faltando"])
+    assert len(resultado["nodes"]) >= 25, (
+        f"so' {len(resultado['nodes'])} nodes conferidos — a varredura parou antes do fim")
+
+
+def test_a_allowlist_cobre_toda_dataclass_do_schema_e_o_node_auto_referente():
+    """Dataclass orfa (nada a alcanca) e ciclo sem corte sao defeito de schema, nao de config."""
+    import dataclasses
+
+    from pool_proxy.config import schema
+
+    allow = schema_allowlist()
+    classes = {nome for nome in dir(schema)
+               if isinstance(getattr(schema, nome), type)
+               and dataclasses.is_dataclass(getattr(schema, nome))
+               and getattr(schema, nome).__module__ == schema.__name__}
+    vistas = {spec["classe"] for spec in allow.values()}
+    assert classes == vistas, ("dataclass do schema que a config nao pode alcancar",
+                               sorted(classes - vistas))
+    # `EmbedOnDemandCfg.fallback` aponta para a propria classe: o no' existe UMA vez, marcado.
+    ciclos = [caminho for caminho, spec in allow.items() if spec.get("ciclo")]
+    assert ciclos, "o corte de dataclass auto-referente sumiu (allowlist pode explodir)"
+    assert all(allow[c]["classe"] == "EmbedOnDemandCfg" for c in ciclos)
+
+
+def test_a_raiz_da_config_viva_casa_com_o_schema():
+    """Vice-versa no node raiz: as chaves do YAML sao EXATAMENTE os campos de `Config`."""
+    import yaml
+
+    from pool_proxy.config import schema
+
+    allow = schema_allowlist()
+    raiz = yaml.safe_load(LIVE_CONFIG.read_text(encoding="utf-8")) or {}
+    assert sorted(raiz) == allow["config"]["chaves"], (
+        "chave do topo da config fora do schema (ou campo de `Config` nao declarado)")
+
+
+def test_a_allowlist_tem_dentes(tmp_path):
+    """Config com chave extra e com obrigatoria faltando REPROVA (a checagem nao e' decorativa)."""
+    import yaml
+
+    data = yaml.safe_load(LIVE_CONFIG.read_text(encoding="utf-8"))
+    data["settings"]["units"]["scheduler"]["chave_que_nao_existe"] = 1
+    del data["backends"][0]["name"]                     # `BackendCfg.name` e' obrigatorio
+    alvo = tmp_path / "config.yaml"
+    alvo.write_text(yaml.safe_dump(data), encoding="utf-8")
+    resultado = config_vs_allowlist(alvo)
+    assert any(c.endswith("chave_que_nao_existe") for c in resultado["fora"]), resultado
+    assert any(c.endswith(".name") for c in resultado["faltando"]), resultado

@@ -20,10 +20,61 @@ from pathlib import Path
 
 import pytest
 
-from conftest import INTEGRATION_FILES, SLOW_FILES
+from conftest import INTEGRATION_FILES, PLUGIN_FILES, PLUGIN_POSIX_ONLY, SLOW_FILES
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
+
+#: Modulos do plugin de KV em tiers (F-274). Um teste marcado `plugin` tem de citar pelo
+#: menos um deles: e' o que separa "testa o plugin" de "entrou na lista por engano".
+PLUGIN_IMPORTS = ("kvtiers", "kvtier_ledger", "kvtier_worker", "kvtier_adapter",
+                  "kvtier_prefetch", "vaultcold", "vaultindex", "kvtier_plugin",
+                  "vaultplugin", "vaulttier", "kv_tiers_enabled", "TierStore", "ColdVault",
+                  "vault_index", "vault_cold")
+
+
+def test_plugin_files_existem_e_tem_motivo():
+    """`PLUGIN_FILES` (F-274) e' o dono da marcacao `plugin`: caminho/motivo verdadeiros."""
+    problemas = []
+    for rel, motivo in sorted(PLUGIN_FILES.items()):
+        if not (ROOT / rel).is_file():
+            problemas.append(f"{rel}: nao existe (a marcacao `plugin` nao pega nada)")
+        if len(str(motivo).strip()) < 8:
+            problemas.append(f"{rel}: motivo curto/ausente ({motivo!r})")
+    assert not problemas, "PLUGIN_FILES invalido:\n  " + "\n  ".join(problemas)
+
+
+def test_arquivo_do_plugin_cita_o_plugin():
+    """A direcao que apodrece: um teste sem nada do plugin entrando na lista (ou o contrario)."""
+    if _espelho_publico():
+        pytest.skip("espelho publico: as listas citam testes que so existem no repo privado")
+    fora = [rel for rel in PLUGIN_FILES
+            if not any(nome in (ROOT / rel).read_text(encoding="utf-8")
+                       for nome in PLUGIN_IMPORTS)]
+    assert not fora, ("arquivo em PLUGIN_FILES que nao cita nenhum modulo do plugin "
+                      f"(tire da lista): {sorted(fora)}")
+
+
+def test_o_subconjunto_posix_do_plugin_esta_declarado():
+    """Quem precisa de `fcntl` e' subconjunto da lista do plugin (e continua existindo)."""
+    if _espelho_publico():
+        pytest.skip("espelho publico: as listas citam testes que so existem no repo privado")
+    assert set(PLUGIN_POSIX_ONLY) <= set(PLUGIN_FILES), (
+        sorted(set(PLUGIN_POSIX_ONLY) - set(PLUGIN_FILES)))
+    for rel in PLUGIN_POSIX_ONLY:
+        fonte = (ROOT / rel).read_text(encoding="utf-8")
+        assert "kvtiers" in fonte or "kv_tiers_enabled" in fonte, (
+            f"{rel}: declarado POSIX-only mas nao cita o kvtiers/D2 (rode no Windows de novo?)")
+
+
+def test_lista_do_plugin_nao_e_a_suite_inteira():
+    """Marcar tudo como `plugin` apagaria a distincao (e o `-m plugin` mentiria)."""
+    if _espelho_publico():
+        pytest.skip("espelho publico: a cobertura das listas e' do repo privado")
+    tudo = {p.relative_to(ROOT).as_posix() for p in HERE.rglob("test_*.py")}
+    assert set(PLUGIN_FILES) <= tudo, sorted(set(PLUGIN_FILES) - tudo)
+    assert len(PLUGIN_FILES) < len(tudo) / 2, (
+        f"{len(PLUGIN_FILES)} de {len(tudo)} arquivos marcados `plugin`: a lista cresceu demais")
 
 
 def test_slow_files_exist():

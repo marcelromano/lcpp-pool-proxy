@@ -26,11 +26,14 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import os
 import sys
 import threading
 import time
 import urllib.request
+from contextlib import contextmanager
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[4]                     # .../llama-coordinator
@@ -43,6 +46,30 @@ NOW = 1_700_000_500.0
 STARTED = 1_700_000_000.0
 UUID_RX = "GPU-2d4056c3af2f7817"
 UUID_3090 = "GPU-63063a5a-39b7-6276-8837-53730aefc19d"
+
+#: Nome de host injetado no `/health` de cada fixture (t2527): fixo e **de laboratorio**.
+#: O bridge publica `os.uname().nodename`; sem pino o fixture carrega o host de quem gerou.
+HOST_AMD = "bridge-amd"
+HOST_NVIDIA = "bridge-nvidia"
+
+
+@contextmanager
+def uname_fixo(nodename: str):
+    """Pina `os.uname().nodename` enquanto o snapshot e' montado (t2527).
+
+    O `/health` de cada ponte publica `os.uname().nodename` (`health_bridge.py`); sem o pino o
+    fixture carrega o hostname de QUEM gerou — vazio no Windows (nao ha `uname`) e o nome do
+    CT no Linux — e o caso `test_fixture_e_o_que_a_ponte_publica_hoje` reprovava em todo
+    POSIX. O hostname aqui e' o mesmo tipo de injecao que o sysfs/proc/journal: um valor
+    FIXO, de laboratorio, que nao nomeia nenhum host do parque (nome de host real e' o que o
+    gate do export publico nao pode encontrar no espelho).
+    """
+    from collections import namedtuple
+
+    uname = namedtuple("uname_result", "sysname nodename release version machine")
+    fake = uname("Linux", nodename, "6.8.12-fixo", "#1 SMP falso", "x86_64")
+    with mock.patch.object(os, "uname", create=True, new=lambda: fake):
+        yield
 
 #: Linha real de `nvidia-smi --query-gpu=...` do rtx3090-host (2026-11-22, engine ociosa), ordem de
 #: `nvidia_health_bridge.GPU_FIELDS`.
@@ -177,6 +204,11 @@ def build_amd(tmp: Path) -> dict:
         proc_root=str(proc),
         min_vram_gib=0.5,
         cache_ms=0,
+        # t2527: a placa VIZINHA (t2474, bloco `mi50`) so' entra no `/health` quando o sysfs
+        # dela existe — e no control-host (control-plane) o `/sys` do host e' visivel, entao o fixture
+        # ganhava um bloco `mi50` que o JSON versionado nao tem e o teste reprovava. Mesma
+        # regra do resto do gerador: hardware e' INJETADO, nunca lido da maquina.
+        mi50_enabled=False,
     )
     hub = hb.JournalHub(cfg, reader=make_reader(hb))
     prime(hb, hub)                       # prova sincrona, como no arranque real
@@ -198,7 +230,8 @@ def build_amd(tmp: Path) -> dict:
             now=NOW,
         )
 
-    return get_health(_Builder(hb, build))
+    with uname_fixo(HOST_AMD):
+        return get_health(_Builder(hb, build))
 
 
 def build_nvidia(tmp: Path) -> dict:
@@ -248,7 +281,8 @@ def build_nvidia(tmp: Path) -> dict:
             now=NOW,
         )
 
-    return get_health(_Builder(hb, build))
+    with uname_fixo(HOST_NVIDIA):
+        return get_health(_Builder(hb, build))
 
 
 def dump(name: str, payload: dict) -> str:

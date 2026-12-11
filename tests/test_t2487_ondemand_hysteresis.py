@@ -89,10 +89,13 @@ def _modes() -> dict:
     }
 
 
-#: Perfil como a config VIVA o declara desde a t2317 (nenhuma histerese: 0 em tudo).
+#: Perfil da t2317 (nenhuma histerese). Desde a F-239/t2514 os tres campos nascem `AUTO`
+#: (em `hold: false` isso VIRA histerese); para fixar o comportamento antigo a config
+#: escreve `0` neles — e' o rollback explicito.
 INK_OLD = {"product": "inkling", "setup": "S-INK", "back_setup": "S-MIX", "hold": False,
            "retry_after_s": 300, "demand_ttl_s": 900, "wait_s": 900, "dwell_s": 0,
-           "defer_max_s": 120, "min_dwell_s": 60, "idle_s": 900}
+           "defer_max_s": 120, "min_dwell_s": 60, "idle_s": 900,
+           "back_demand_persist_s": 0, "back_min_idle_s": 0, "min_switch_interval_s": 0}
 
 #: Perfil do candidato t2487 (t2493: hoje esta' em `deploy/config-t2318-combined.yaml`).
 INK_NEW = {**INK_OLD, "setup": "S-INK-35", "back_demand_persist_s": 120,
@@ -418,19 +421,30 @@ async def test_27b_espera_a_troca_no_sink35_em_vez_de_503():
 # ---------------------------------------------------------------------------
 
 
-def test_sem_config_de_histerese_nada_muda():
-    """Perfil da t2317 carrega com tudo 0 e a politica nao ganha atraso nenhum."""
+def test_zero_escrito_e_o_rollback_para_a_politica_antiga():
+    """`0` ESCRITO (nao o default) desliga a histerese: o perfil carrega como na t2317.
+
+    F-239/t2514: o default dos tres campos virou `AUTO` (em `hold: false` vira histerese);
+    o desligamento explicito continua sendo `0` — e' o rollback de uma folha.
+    """
     cfg = make_cfg([INK_OLD])
     prof = cfg.settings.units.on_demand.profiles[0]
     assert prof.back_demand_persist_s == 0.0 and prof.back_min_idle_s == 0.0
     assert prof.min_switch_interval_s == 0.0 and prof.flap_cooldown_s == 0.0
     assert prof.flap_window_s == 900.0 and prof.flap_max_switches == 2
+    # e o `AUTO` (default) no MESMO perfil vira histerese (a regra nova)
+    automatico = make_cfg([{k: v for k, v in INK_OLD.items()
+                            if not k.endswith(("_persist_s", "_idle_s", "_interval_s"))}])
+    auto = automatico.settings.units.on_demand.profiles[0]
+    assert (auto.back_demand_persist_s, auto.back_min_idle_s,
+            auto.min_switch_interval_s) == (120.0, 60.0, 300.0)
 
 
 @pytest.mark.parametrize("patch, trecho", [
-    ({"back_demand_persist_s": -1}, "back_demand_persist_s"),
-    ({"back_min_idle_s": -1}, "back_min_idle_s"),
-    ({"min_switch_interval_s": -1}, "min_switch_interval_s"),
+    # `-1` e' o AUTO (F-239/t2514); o invalido e' qualquer outro negativo.
+    ({"back_demand_persist_s": -5}, "back_demand_persist_s"),
+    ({"back_min_idle_s": -2}, "back_min_idle_s"),
+    ({"min_switch_interval_s": -0.5}, "min_switch_interval_s"),
     ({"flap_cooldown_s": -1}, "flap_cooldown_s"),
     ({"flap_window_s": -1}, "flap_window_s"),
     ({"flap_max_switches": 0}, "flap_max_switches"),

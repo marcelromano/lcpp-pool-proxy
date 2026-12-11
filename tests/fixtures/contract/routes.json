@@ -1,6 +1,7 @@
 [
   "GET /health",
   "GET /metrics",
+  "GET /pool/plan",
   "GET /pool/setup",
   "GET /slots",
   "GET /stats",
@@ -9,6 +10,7 @@
   "POST /pool/drain",
   "POST /pool/resume",
   "POST /pool/setup",
+  "POST /pool/vault/purge",
   "POST /v1/audio/transcriptions",
   "POST /v1/chat/completions",
   "POST /v1/embeddings",

@@ -1,0 +1,111 @@
+{
+  "schema": "pool-entrega/2",
+  "entrega": "t2317",
+  "base": "deploy/config-t2275-gpu-window.yaml (referencia da t2275; diff do arquivo do deploy)",
+  "motivo": "t2317 (F-108): o produto `inkling` no parque — backend `rtx3090-inkling` (unit `nvidia-ik-inkling`), o setup `S-INK`, o segundo perfil do `on_demand` e a regra `gpu_window_products.inkling: {enabled: false}`; mais as folhas que a criacao da config combinada absorveu da viva (o arquivo de referencia da t2275 nao as declarava). O bloco escalar do `on_demand` virou lista de perfis e sai na secao `removed`.",
+  "rollback": "remover o produto `inkling`, o backend `rtx3090-inkling`, o setup `S-INK` e o 2o perfil do `on_demand` (o diff contra a referencia da t2275 volta a ser zero); o perfil `flashnext`/S-FN nao muda.",
+  "added": [
+    "backends.rtx3090-inkling.ctx_max",
+    "backends.rtx3090-inkling.decode_tps",
+    "backends.rtx3090-inkling.engine_id",
+    "backends.rtx3090-inkling.engine_owner",
+    "backends.rtx3090-inkling.key_env",
+    "backends.rtx3090-inkling.model_aliases.inkling-2-mini",
+    "backends.rtx3090-inkling.models.0",
+    "backends.rtx3090-inkling.name",
+    "backends.rtx3090-inkling.np",
+    "backends.rtx3090-inkling.prefill_tps",
+    "backends.rtx3090-inkling.slotops_ledger_dir",
+    "backends.rtx3090-inkling.url",
+    "backends.rtx3090-inkling.vision",
+    "models.4",
+    "settings.units.actuator.engines.rtx3090-inkling.host",
+    "settings.units.actuator.engines.rtx3090-inkling.unit",
+    "settings.units.modes.S-INK.block",
+    "settings.units.modes.S-INK.description",
+    "settings.units.modes.S-INK.placements.27b.backend",
+    "settings.units.modes.S-INK.placements.27b.ctx",
+    "settings.units.modes.S-INK.placements.27b.model",
+    "settings.units.modes.S-INK.placements.27b.product",
+    "settings.units.modes.S-INK.placements.27b.units.0",
+    "settings.units.modes.S-INK.placements.inkling.backend",
+    "settings.units.modes.S-INK.placements.inkling.ctx",
+    "settings.units.modes.S-INK.placements.inkling.model",
+    "settings.units.modes.S-INK.placements.inkling.product",
+    "settings.units.modes.S-INK.placements.inkling.units.0",
+    "settings.units.on_demand.profiles.flashnext.back_setup",
+    "settings.units.on_demand.profiles.flashnext.defer_max_s",
+    "settings.units.on_demand.profiles.flashnext.dwell_s",
+    "settings.units.on_demand.profiles.flashnext.idle_s",
+    "settings.units.on_demand.profiles.flashnext.min_dwell_s",
+    "settings.units.on_demand.profiles.flashnext.product",
+    "settings.units.on_demand.profiles.flashnext.setup",
+    "settings.units.on_demand.profiles.flashnext.wait_s",
+    "settings.units.on_demand.profiles.inkling.back_setup",
+    "settings.units.on_demand.profiles.inkling.defer_max_s",
+    "settings.units.on_demand.profiles.inkling.demand_ttl_s",
+    "settings.units.on_demand.profiles.inkling.dwell_s",
+    "settings.units.on_demand.profiles.inkling.hold",
+    "settings.units.on_demand.profiles.inkling.idle_s",
+    "settings.units.on_demand.profiles.inkling.min_dwell_s",
+    "settings.units.on_demand.profiles.inkling.product",
+    "settings.units.on_demand.profiles.inkling.retry_after_s",
+    "settings.units.on_demand.profiles.inkling.setup",
+    "settings.units.on_demand.profiles.inkling.wait_s",
+    "settings.units.products.inkling.ctx_min",
+    "settings.units.products.inkling.models.0",
+    "settings.units.scheduler.gpu_log_paths.rtx3090-inkling",
+    "settings.units.scheduler.gpu_window_products.inkling.enabled",
+    "settings.units.scheduler.health_bridges.http://192.0.2.66:8011/health.engines.rtx3090-inkling"
+  ],
+  "removed": [
+    {
+      "caminho": "settings.units.on_demand.back_setup",
+      "bases": [
+        "live-t2275"
+      ]
+    },
+    {
+      "caminho": "settings.units.on_demand.defer_max_s",
+      "bases": [
+        "live-t2275"
+      ]
+    },
+    {
+      "caminho": "settings.units.on_demand.dwell_s",
+      "bases": [
+        "live-t2275"
+      ]
+    },
+    {
+      "caminho": "settings.units.on_demand.idle_s",
+      "bases": [
+        "live-t2275"
+      ]
+    },
+    {
+      "caminho": "settings.units.on_demand.min_dwell_s",
+      "bases": [
+        "live-t2275"
+      ]
+    },
+    {
+      "caminho": "settings.units.on_demand.product",
+      "bases": [
+        "live-t2275"
+      ]
+    },
+    {
+      "caminho": "settings.units.on_demand.setup",
+      "bases": [
+        "live-t2275"
+      ]
+    },
+    {
+      "caminho": "settings.units.on_demand.wait_s",
+      "bases": [
+        "live-t2275"
+      ]
+    }
+  ]
+}

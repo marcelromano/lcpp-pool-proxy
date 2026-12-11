@@ -108,9 +108,10 @@ def test_contract_for_usa_per_product_quando_declarado():
     sched.units_cfg.handoff.per_product["27b"] = SimpleNamespace(
         family="mainline-v1.0.0+fork", kv_layout="upstream-v1.0.0-rotation",
         state_version=4, state_versions_aceitos=[4], cache_type_k="q8_0",
-        cache_type_v="q4_0", allow_cold_fallback=False)
+        cache_type_v="q4_0", allow_cold_fallback=False, handoff_max_tokens=250000)
     pc = sched.contract_for("27b")
     assert pc.cache_type_v == "q4_0" and pc.allow_cold_fallback is False
+    assert pc.handoff_max_tokens == 250000
     # e o `35b`, sem entrada propria, cai no default do parque
     assert sched.contract_for("35b").cache_type_v == "q8_0"
 

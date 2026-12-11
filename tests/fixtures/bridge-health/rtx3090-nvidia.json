@@ -1,8 +1,10 @@
 {
   "backends": {
     "rtx3090-27b": "nvidia-ik",
+    "rtx3090-27b-long": "nvidia-ik-long",
     "rtx3090-35b": "nvidia-ik-35b",
-    "rtx3090-inkling": "nvidia-ik-inkling"
+    "rtx3090-inkling": "nvidia-ik-inkling",
+    "rtx3090-inkling-long": "nvidia-ik-inkling-long"
   },
   "engines": {
     "nvidia-ik": {
@@ -133,6 +135,92 @@
       "vram_gib": 0.0,
       "vram_proven": false,
       "vram_source": "nvidia-smi:compute-apps"
+    },
+    "nvidia-ik-inkling-long": {
+      "active": false,
+      "backends": [
+        "rtx3090-inkling-long"
+      ],
+      "cpu_fallback": null,
+      "gpu_compute_pids": [
+        64094
+      ],
+      "health_error": null,
+      "health_ok": true,
+      "health_status": "ok",
+      "health_status_code": 200,
+      "journal_bytes": 0,
+      "journal_bytes_last": 0,
+      "journal_checked": false,
+      "journal_degraded_total": 0,
+      "journal_duration_s": null,
+      "journal_fail_streak": 0,
+      "journal_fail_threshold": 3,
+      "journal_failed_total": 0,
+      "journal_last_ok_at": null,
+      "journal_lines": 0,
+      "journal_ok_streak": 0,
+      "journal_reads": 0,
+      "journal_reason": "unit_inactive",
+      "journal_state": "failed",
+      "journal_truncated": false,
+      "n_restarts": 0,
+      "on_gpu": false,
+      "pid": null,
+      "port": 8001,
+      "started_at": null,
+      "sub_state": "dead",
+      "unit": "nvidia-ik-inkling-long",
+      "unit_error": null,
+      "unit_state": "inactive",
+      "uptime_s": null,
+      "vram_error": null,
+      "vram_gib": 0.0,
+      "vram_proven": false,
+      "vram_source": "nvidia-smi:compute-apps"
+    },
+    "nvidia-ik-long": {
+      "active": false,
+      "backends": [
+        "rtx3090-27b-long"
+      ],
+      "cpu_fallback": null,
+      "gpu_compute_pids": [
+        64094
+      ],
+      "health_error": null,
+      "health_ok": true,
+      "health_status": "ok",
+      "health_status_code": 200,
+      "journal_bytes": 0,
+      "journal_bytes_last": 0,
+      "journal_checked": false,
+      "journal_degraded_total": 0,
+      "journal_duration_s": null,
+      "journal_fail_streak": 0,
+      "journal_fail_threshold": 3,
+      "journal_failed_total": 0,
+      "journal_last_ok_at": null,
+      "journal_lines": 0,
+      "journal_ok_streak": 0,
+      "journal_reads": 0,
+      "journal_reason": "unit_inactive",
+      "journal_state": "failed",
+      "journal_truncated": false,
+      "n_restarts": 0,
+      "on_gpu": false,
+      "pid": null,
+      "port": 8001,
+      "started_at": null,
+      "sub_state": "dead",
+      "unit": "nvidia-ik-long",
+      "unit_error": null,
+      "unit_state": "inactive",
+      "uptime_s": null,
+      "vram_error": null,
+      "vram_gib": 0.0,
+      "vram_proven": false,
+      "vram_source": "nvidia-smi:compute-apps"
     }
   },
   "gpu": {
@@ -170,7 +258,7 @@
     "vram_total_gib": 24.0,
     "vram_used_gib": 19.4
   },
-  "host": "",
+  "host": "bridge-nvidia",
   "ok": true,
   "readonly": true,
   "schema": 1,

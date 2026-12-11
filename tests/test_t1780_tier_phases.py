@@ -13,19 +13,29 @@ from pathlib import Path
 
 import pytest
 
+# F-274/t2518: `kvtiers` importa `fcntl` (POSIX). Sem ele o arquivo NAO COLETAVA e a suite
+# inteira era interrompida por um erro de import — `importorskip` troca isso por um skip com
+# motivo, e o marcador `plugin` (tests/conftest.py::PLUGIN_FILES) continua valendo.
+pytest.importorskip("fcntl")
 from pool_proxy.kvtier_ledger import LedgerTierAdapter
 from pool_proxy.kvtier_phase import (PhaseClock, PhaseRecorder, engine_timings, key_class,
                                      percentile, phase)
 from pool_proxy.kvtier_worker import TierWorker
 from pool_proxy.kvtiers import FILES, HotBudgetRefused, Refused, TierStore
+from threads_probe import registrar
 
 CAP = 1024 * 1024
 
 
 def make_store(root, **kw):
     kw.setdefault('cold_cap', 8 * CAP)
-    return TierStore(Path(root) / 'hot', Path(root) / 'cold', cap=kw.pop('cap', CAP),
-                     margin=0, **kw)
+    store = TierStore(Path(root) / 'hot', Path(root) / 'cold', cap=kw.pop('cap', CAP),
+                      margin=0, **kw)
+    # F-449/t2529: a auditoria assincrona sobe uma thread `kvtier-audit` por store;
+    # registrada aqui, a fixture autouse do `tests/threads_probe.py` a fecha no fim do
+    # teste (sem isso ela ficava varrendo a fila pelo resto da suite).
+    registrar(store)
+    return store
 
 
 def save(store, key='session', fill=b'x', mb=1):

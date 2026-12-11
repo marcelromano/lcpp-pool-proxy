@@ -1,0 +1,11 @@
+{
+  "schema": "pool-entrega/2",
+  "entrega": "t2523",
+  "base": "deploy/config-t2275-gpu-window.yaml (referencia da t2275; diff do arquivo do deploy)",
+  "motivo": "01/12 (F-421, t2523): o dono ativou o alias `local/aux` (produto 35b, SEM `fallback_products` — o fallback e' por produto).",
+  "rollback": "reverter as folhas desta entrega na config do deploy (o valor anterior e o da viva/referencia citada no motivo).",
+  "added": [
+    "models.6",
+    "settings.units.products.35b.models.1"
+  ]
+}

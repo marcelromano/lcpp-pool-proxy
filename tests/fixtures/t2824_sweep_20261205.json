@@ -1,0 +1,571 @@
+{
+ "cenario_1848": {
+  "budget_bytes": 4294967296,
+  "bytes_total": 10866295296,
+  "candidatos": [
+   {
+    "bytes": 700922620,
+    "idle_s": 805.0,
+    "session_id": "81f94949008680bc1d6966efb33140c3318e478d1707b9b30ceb6c82ee429050",
+    "tokens": 1039,
+    "turns": 1,
+    "value_s": 0.0423
+   },
+   {
+    "bytes": 1000000000,
+    "idle_s": 2600.0,
+    "session_id": "34bd0734c985835046eb625111b2882356ea85abb90d639896c901438d335e23",
+    "tokens": 0,
+    "turns": 1,
+    "value_s": 8.0
+   },
+   {
+    "bytes": 1200000000,
+    "idle_s": 1900.0,
+    "session_id": "2bd02a54d303a6ae555566cab4714b16b54c109817a28ea7859cff9a16cc82dd",
+    "tokens": 82000,
+    "turns": 30,
+    "value_s": 20.0
+   },
+   {
+    "bytes": 1050000000,
+    "idle_s": 500.0,
+    "session_id": "c6522e05906ca317c749a001d2e43471744db6884efb34339043d25de2fda44c",
+    "tokens": 0,
+    "turns": 1,
+    "value_s": 240.0
+   },
+   {
+    "bytes": 1500000000,
+    "idle_s": 300.0,
+    "session_id": "9eaa4c9e9ccb0c15d13b662cbea9ff05352405bb8bef547efb4f147266ed4f25",
+    "tokens": 51261,
+    "turns": 7,
+    "value_s": 494.85
+   },
+   {
+    "bytes": 5415372676,
+    "idle_s": 700.0,
+    "session_id": "a4bc7d1f85885066c06a9a3eeaff5a887d90e036440ee580f91f2c3e0c7200ab",
+    "tokens": 72978,
+    "turns": 17,
+    "value_s": 3000.0
+   }
+  ],
+  "medido": {
+   "net_s": -734.85,
+   "protect_s": 0,
+   "sacrifice_s": 734.85,
+   "victims_lru": [
+    "34bd0734c985835046eb625111b2882356ea85abb90d639896c901438d335e23",
+    "2bd02a54d303a6ae555566cab4714b16b54c109817a28ea7859cff9a16cc82dd",
+    "81f94949008680bc1d6966efb33140c3318e478d1707b9b30ceb6c82ee429050",
+    "a4bc7d1f85885066c06a9a3eeaff5a887d90e036440ee580f91f2c3e0c7200ab"
+   ],
+   "victims_value": [
+    "81f94949008680bc1d6966efb33140c3318e478d1707b9b30ceb6c82ee429050",
+    "34bd0734c985835046eb625111b2882356ea85abb90d639896c901438d335e23",
+    "2bd02a54d303a6ae555566cab4714b16b54c109817a28ea7859cff9a16cc82dd",
+    "c6522e05906ca317c749a001d2e43471744db6884efb34339043d25de2fda44c",
+    "9eaa4c9e9ccb0c15d13b662cbea9ff05352405bb8bef547efb4f147266ed4f25",
+    "a4bc7d1f85885066c06a9a3eeaff5a887d90e036440ee580f91f2c3e0c7200ab"
+   ]
+  },
+  "need_bytes": 6571328000
+ },
+ "fonte": "work/t2823/evidence/kv_value_shadow.log (t2823; cópia somente leitura do control-host)",
+ "incarnacao": {
+  "differ": 66,
+  "evaluations": 106,
+  "fim": "2026-12-05T19:03:33+00:00",
+  "ini": "2026-12-05T18:18:08+00:00",
+  "net_s": -38452.47,
+  "protect_s": 973.07,
+  "sacrifice_s": 39425.54
+ },
+ "janela": [
+  "2026-12-05T18:18",
+  "2026-12-05T19:04"
+ ],
+ "o_que_e_cenario": "cenario_1848: bytes/value_s por sessão (o log só guarda o agregado e UM candidato completo); escolhidos para reproduzir o conjunto de vítimas medido, protect_s=0 e sacrifice_s=734,85 s",
+ "o_que_e_medido": [
+  "need_bytes",
+  "budget_bytes",
+  "bytes_total",
+  "candidates",
+  "victims_lru",
+  "victims_value",
+  "protect_s",
+  "sacrifice_s",
+  "net_s",
+  "counters"
+ ],
+ "rotulo": "t2824 — varredura do shadow de KV por valor, 05/12 18:18-19:03",
+ "scans": [
+  {
+   "agree": true,
+   "budget_bytes": 4294967296,
+   "bytes_total": 1699251344,
+   "candidates": 1,
+   "counters": {
+    "agree": 1,
+    "calls": 32,
+    "differ": 0,
+    "evaluations": 1,
+    "protect_s": 0.0,
+    "sacrifice_s": 0.0,
+    "victims_lru": 0,
+    "victims_value": 0
+   },
+   "kind": "vault_probe",
+   "need_bytes": 0,
+   "net_s": 0,
+   "protect_s": 0,
+   "sacrifice_s": 0,
+   "ts": "2026-12-05T18:18:08+00:00",
+   "victims_lru": [],
+   "victims_value": [],
+   "worst": {
+    "bytes": 1699251344,
+    "cold_s": 46.27,
+    "e_remaining": 2.0,
+    "p_cont": 0.792,
+    "p_return": 0.9847,
+    "product": "35b",
+    "score": 4.24706e-08,
+    "session": "2bd02a54d303a6ae555566cab4714b16b54c109817a28ea7859cff9a16cc82dd",
+    "tokens": 97440,
+    "turns": 1,
+    "value_s": 72.17
+   }
+  },
+  {
+   "agree": true,
+   "budget_bytes": 4294967296,
+   "bytes_total": 2264264816,
+   "candidates": 2,
+   "counters": {
+    "agree": 14,
+    "calls": 58,
+    "differ": 0,
+    "evaluations": 14,
+    "protect_s": 0.0,
+    "sacrifice_s": 0.0,
+    "victims_lru": 2,
+    "victims_value": 2
+   },
+   "kind": "vault_probe",
+   "need_bytes": 0,
+   "net_s": 0,
+   "protect_s": 0,
+   "sacrifice_s": 0,
+   "ts": "2026-12-05T18:23:09+00:00",
+   "victims_lru": [],
+   "victims_value": [],
+   "worst": {
+    "bytes": 485582320,
+    "cold_s": 7.33,
+    "e_remaining": 2.6,
+    "p_cont": 0.578,
+    "p_return": 0.9327,
+    "product": "35b",
+    "score": 2.11728e-08,
+    "session": "34bd0734c985835046eb625111b2882356ea85abb90d639896c901438d335e23",
+    "tokens": 15447,
+    "turns": 2,
+    "value_s": 10.28
+   }
+  },
+  {
+   "agree": true,
+   "budget_bytes": 4294967296,
+   "bytes_total": 6994261552,
+   "candidates": 4,
+   "counters": {
+    "agree": 29,
+    "calls": 90,
+    "differ": 1,
+    "evaluations": 30,
+    "protect_s": 973.07,
+    "sacrifice_s": 0.05,
+    "victims_lru": 21,
+    "victims_value": 21
+   },
+   "kind": "vault_probe",
+   "need_bytes": 2699294256,
+   "net_s": 0,
+   "protect_s": 0,
+   "sacrifice_s": 0,
+   "ts": "2026-12-05T18:28:21+00:00",
+   "victims_lru": [
+    "34bd0734c985835046eb625111b2882356ea85abb90d639896c901438d335e23",
+    "2bd02a54d303a6ae555566cab4714b16b54c109817a28ea7859cff9a16cc82dd",
+    "81f94949008680bc1d6966efb33140c3318e478d1707b9b30ceb6c82ee429050"
+   ],
+   "victims_value": [
+    "81f94949008680bc1d6966efb33140c3318e478d1707b9b30ceb6c82ee429050",
+    "34bd0734c985835046eb625111b2882356ea85abb90d639896c901438d335e23",
+    "2bd02a54d303a6ae555566cab4714b16b54c109817a28ea7859cff9a16cc82dd"
+   ],
+   "worst": {
+    "bytes": 700922620,
+    "cold_s": 1.59,
+    "e_remaining": 1.0,
+    "p_cont": 0.031,
+    "p_return": 0.9586,
+    "product": "27b",
+    "score": 6.73569e-11,
+    "session": "81f94949008680bc1d6966efb33140c3318e478d1707b9b30ceb6c82ee429050",
+    "tokens": 1039,
+    "turns": 1,
+    "value_s": 0.05
+   }
+  },
+  {
+   "agree": false,
+   "budget_bytes": 4294967296,
+   "bytes_total": 7852143284,
+   "candidates": 5,
+   "counters": {
+    "agree": 40,
+    "calls": 116,
+    "differ": 3,
+    "evaluations": 43,
+    "protect_s": 973.07,
+    "sacrifice_s": 66.87,
+    "victims_lru": 55,
+    "victims_value": 57
+   },
+   "kind": "vault_probe",
+   "need_bytes": 3557175988,
+   "net_s": -19.33,
+   "protect_s": 0,
+   "sacrifice_s": 19.33,
+   "ts": "2026-12-05T18:33:23+00:00",
+   "victims_lru": [
+    "34bd0734c985835046eb625111b2882356ea85abb90d639896c901438d335e23",
+    "2bd02a54d303a6ae555566cab4714b16b54c109817a28ea7859cff9a16cc82dd",
+    "81f94949008680bc1d6966efb33140c3318e478d1707b9b30ceb6c82ee429050",
+    "a4bc7d1f85885066c06a9a3eeaff5a887d90e036440ee580f91f2c3e0c7200ab"
+   ],
+   "victims_value": [
+    "81f94949008680bc1d6966efb33140c3318e478d1707b9b30ceb6c82ee429050",
+    "34bd0734c985835046eb625111b2882356ea85abb90d639896c901438d335e23",
+    "c6522e05906ca317c749a001d2e43471744db6884efb34339043d25de2fda44c",
+    "2bd02a54d303a6ae555566cab4714b16b54c109817a28ea7859cff9a16cc82dd",
+    "a4bc7d1f85885066c06a9a3eeaff5a887d90e036440ee580f91f2c3e0c7200ab"
+   ],
+   "worst": {
+    "bytes": 700922620,
+    "cold_s": 1.59,
+    "e_remaining": 1.0,
+    "p_cont": 0.031,
+    "p_return": 0.9115,
+    "product": "27b",
+    "score": 6.40454e-11,
+    "session": "81f94949008680bc1d6966efb33140c3318e478d1707b9b30ceb6c82ee429050",
+    "tokens": 1039,
+    "turns": 1,
+    "value_s": 0.04
+   }
+  },
+  {
+   "agree": false,
+   "budget_bytes": 4294967296,
+   "bytes_total": 10866295296,
+   "candidates": 6,
+   "counters": {
+    "agree": 40,
+    "calls": 138,
+    "differ": 14,
+    "evaluations": 54,
+    "protect_s": 973.07,
+    "sacrifice_s": 3341.29,
+    "victims_lru": 99,
+    "victims_value": 118
+   },
+   "kind": "vault_probe",
+   "need_bytes": 6571328000,
+   "net_s": -734.85,
+   "protect_s": 0,
+   "sacrifice_s": 734.85,
+   "ts": "2026-12-05T18:38:25+00:00",
+   "victims_lru": [
+    "34bd0734c985835046eb625111b2882356ea85abb90d639896c901438d335e23",
+    "2bd02a54d303a6ae555566cab4714b16b54c109817a28ea7859cff9a16cc82dd",
+    "81f94949008680bc1d6966efb33140c3318e478d1707b9b30ceb6c82ee429050",
+    "a4bc7d1f85885066c06a9a3eeaff5a887d90e036440ee580f91f2c3e0c7200ab"
+   ],
+   "victims_value": [
+    "81f94949008680bc1d6966efb33140c3318e478d1707b9b30ceb6c82ee429050",
+    "34bd0734c985835046eb625111b2882356ea85abb90d639896c901438d335e23",
+    "2bd02a54d303a6ae555566cab4714b16b54c109817a28ea7859cff9a16cc82dd",
+    "c6522e05906ca317c749a001d2e43471744db6884efb34339043d25de2fda44c",
+    "9eaa4c9e9ccb0c15d13b662cbea9ff05352405bb8bef547efb4f147266ed4f25",
+    "a4bc7d1f85885066c06a9a3eeaff5a887d90e036440ee580f91f2c3e0c7200ab"
+   ],
+   "worst": {
+    "bytes": 700922620,
+    "cold_s": 1.59,
+    "e_remaining": 1.0,
+    "p_cont": 0.031,
+    "p_return": 0.8876,
+    "product": "27b",
+    "score": 6.23662e-11,
+    "session": "81f94949008680bc1d6966efb33140c3318e478d1707b9b30ceb6c82ee429050",
+    "tokens": 1039,
+    "turns": 1,
+    "value_s": 0.04
+   }
+  },
+  {
+   "agree": false,
+   "budget_bytes": 4294967296,
+   "bytes_total": 10866295296,
+   "candidates": 6,
+   "counters": {
+    "agree": 40,
+    "calls": 158,
+    "differ": 24,
+    "evaluations": 64,
+    "protect_s": 973.07,
+    "sacrifice_s": 10497.99,
+    "victims_lru": 139,
+    "victims_value": 178
+   },
+   "kind": "vault_probe",
+   "need_bytes": 6571328000,
+   "net_s": -700.88,
+   "protect_s": 0,
+   "sacrifice_s": 700.88,
+   "ts": "2026-12-05T18:43:26+00:00",
+   "victims_lru": [
+    "34bd0734c985835046eb625111b2882356ea85abb90d639896c901438d335e23",
+    "2bd02a54d303a6ae555566cab4714b16b54c109817a28ea7859cff9a16cc82dd",
+    "81f94949008680bc1d6966efb33140c3318e478d1707b9b30ceb6c82ee429050",
+    "a4bc7d1f85885066c06a9a3eeaff5a887d90e036440ee580f91f2c3e0c7200ab"
+   ],
+   "victims_value": [
+    "81f94949008680bc1d6966efb33140c3318e478d1707b9b30ceb6c82ee429050",
+    "34bd0734c985835046eb625111b2882356ea85abb90d639896c901438d335e23",
+    "2bd02a54d303a6ae555566cab4714b16b54c109817a28ea7859cff9a16cc82dd",
+    "c6522e05906ca317c749a001d2e43471744db6884efb34339043d25de2fda44c",
+    "9eaa4c9e9ccb0c15d13b662cbea9ff05352405bb8bef547efb4f147266ed4f25",
+    "a4bc7d1f85885066c06a9a3eeaff5a887d90e036440ee580f91f2c3e0c7200ab"
+   ],
+   "worst": {
+    "bytes": 700922620,
+    "cold_s": 1.59,
+    "e_remaining": 1.0,
+    "p_cont": 0.031,
+    "p_return": 0.8786,
+    "product": "27b",
+    "score": 6.17339e-11,
+    "session": "81f94949008680bc1d6966efb33140c3318e478d1707b9b30ceb6c82ee429050",
+    "tokens": 1039,
+    "turns": 1,
+    "value_s": 0.04
+   }
+  },
+  {
+   "agree": false,
+   "budget_bytes": 4294967296,
+   "bytes_total": 11352838136,
+   "candidates": 7,
+   "counters": {
+    "agree": 40,
+    "calls": 182,
+    "differ": 36,
+    "evaluations": 76,
+    "protect_s": 973.07,
+    "sacrifice_s": 18845.97,
+    "victims_lru": 187,
+    "victims_value": 256
+   },
+   "kind": "vault_probe",
+   "need_bytes": 7057870840,
+   "net_s": -695.62,
+   "protect_s": 0,
+   "sacrifice_s": 695.62,
+   "ts": "2026-12-05T18:48:28+00:00",
+   "victims_lru": [
+    "34bd0734c985835046eb625111b2882356ea85abb90d639896c901438d335e23",
+    "2bd02a54d303a6ae555566cab4714b16b54c109817a28ea7859cff9a16cc82dd",
+    "81f94949008680bc1d6966efb33140c3318e478d1707b9b30ceb6c82ee429050",
+    "a4bc7d1f85885066c06a9a3eeaff5a887d90e036440ee580f91f2c3e0c7200ab"
+   ],
+   "victims_value": [
+    "81f94949008680bc1d6966efb33140c3318e478d1707b9b30ceb6c82ee429050",
+    "34bd0734c985835046eb625111b2882356ea85abb90d639896c901438d335e23",
+    "522aff1335c2814a0116000af9e5a99332583abb2527f3b85987eaceff53086d",
+    "2bd02a54d303a6ae555566cab4714b16b54c109817a28ea7859cff9a16cc82dd",
+    "c6522e05906ca317c749a001d2e43471744db6884efb34339043d25de2fda44c",
+    "9eaa4c9e9ccb0c15d13b662cbea9ff05352405bb8bef547efb4f147266ed4f25",
+    "a4bc7d1f85885066c06a9a3eeaff5a887d90e036440ee580f91f2c3e0c7200ab"
+   ],
+   "worst": {
+    "bytes": 700922620,
+    "cold_s": 1.59,
+    "e_remaining": 1.0,
+    "p_cont": 0.031,
+    "p_return": 0.8719,
+    "product": "27b",
+    "score": 6.12637e-11,
+    "session": "81f94949008680bc1d6966efb33140c3318e478d1707b9b30ceb6c82ee429050",
+    "tokens": 1039,
+    "turns": 1,
+    "value_s": 0.04
+   }
+  },
+  {
+   "agree": false,
+   "budget_bytes": 4294967296,
+   "bytes_total": 11352838136,
+   "candidates": 7,
+   "counters": {
+    "agree": 40,
+    "calls": 202,
+    "differ": 46,
+    "evaluations": 86,
+    "protect_s": 973.07,
+    "sacrifice_s": 25761.12,
+    "victims_lru": 227,
+    "victims_value": 326
+   },
+   "kind": "vault_probe",
+   "need_bytes": 7057870840,
+   "net_s": -688.49,
+   "protect_s": 0,
+   "sacrifice_s": 688.49,
+   "ts": "2026-12-05T18:53:30+00:00",
+   "victims_lru": [
+    "34bd0734c985835046eb625111b2882356ea85abb90d639896c901438d335e23",
+    "2bd02a54d303a6ae555566cab4714b16b54c109817a28ea7859cff9a16cc82dd",
+    "81f94949008680bc1d6966efb33140c3318e478d1707b9b30ceb6c82ee429050",
+    "a4bc7d1f85885066c06a9a3eeaff5a887d90e036440ee580f91f2c3e0c7200ab"
+   ],
+   "victims_value": [
+    "81f94949008680bc1d6966efb33140c3318e478d1707b9b30ceb6c82ee429050",
+    "34bd0734c985835046eb625111b2882356ea85abb90d639896c901438d335e23",
+    "522aff1335c2814a0116000af9e5a99332583abb2527f3b85987eaceff53086d",
+    "2bd02a54d303a6ae555566cab4714b16b54c109817a28ea7859cff9a16cc82dd",
+    "c6522e05906ca317c749a001d2e43471744db6884efb34339043d25de2fda44c",
+    "9eaa4c9e9ccb0c15d13b662cbea9ff05352405bb8bef547efb4f147266ed4f25",
+    "a4bc7d1f85885066c06a9a3eeaff5a887d90e036440ee580f91f2c3e0c7200ab"
+   ],
+   "worst": {
+    "bytes": 700922620,
+    "cold_s": 1.59,
+    "e_remaining": 1.0,
+    "p_cont": 0.031,
+    "p_return": 0.8666,
+    "product": "27b",
+    "score": 6.08896e-11,
+    "session": "81f94949008680bc1d6966efb33140c3318e478d1707b9b30ceb6c82ee429050",
+    "tokens": 1039,
+    "turns": 1,
+    "value_s": 0.04
+   }
+  },
+  {
+   "agree": false,
+   "budget_bytes": 4294967296,
+   "bytes_total": 11352838136,
+   "candidates": 7,
+   "counters": {
+    "agree": 40,
+    "calls": 222,
+    "differ": 56,
+    "evaluations": 96,
+    "protect_s": 973.07,
+    "sacrifice_s": 32616.02,
+    "victims_lru": 267,
+    "victims_value": 396
+   },
+   "kind": "vault_probe",
+   "need_bytes": 7057870840,
+   "net_s": -683.28,
+   "protect_s": 0,
+   "sacrifice_s": 683.28,
+   "ts": "2026-12-05T18:58:32+00:00",
+   "victims_lru": [
+    "34bd0734c985835046eb625111b2882356ea85abb90d639896c901438d335e23",
+    "2bd02a54d303a6ae555566cab4714b16b54c109817a28ea7859cff9a16cc82dd",
+    "81f94949008680bc1d6966efb33140c3318e478d1707b9b30ceb6c82ee429050",
+    "a4bc7d1f85885066c06a9a3eeaff5a887d90e036440ee580f91f2c3e0c7200ab"
+   ],
+   "victims_value": [
+    "81f94949008680bc1d6966efb33140c3318e478d1707b9b30ceb6c82ee429050",
+    "34bd0734c985835046eb625111b2882356ea85abb90d639896c901438d335e23",
+    "522aff1335c2814a0116000af9e5a99332583abb2527f3b85987eaceff53086d",
+    "2bd02a54d303a6ae555566cab4714b16b54c109817a28ea7859cff9a16cc82dd",
+    "c6522e05906ca317c749a001d2e43471744db6884efb34339043d25de2fda44c",
+    "9eaa4c9e9ccb0c15d13b662cbea9ff05352405bb8bef547efb4f147266ed4f25",
+    "a4bc7d1f85885066c06a9a3eeaff5a887d90e036440ee580f91f2c3e0c7200ab"
+   ],
+   "worst": {
+    "bytes": 700922620,
+    "cold_s": 1.59,
+    "e_remaining": 1.0,
+    "p_cont": 0.031,
+    "p_return": 0.8622,
+    "product": "27b",
+    "score": 6.05789e-11,
+    "session": "81f94949008680bc1d6966efb33140c3318e478d1707b9b30ceb6c82ee429050",
+    "tokens": 1039,
+    "turns": 1,
+    "value_s": 0.04
+   }
+  },
+  {
+   "agree": false,
+   "budget_bytes": 4294967296,
+   "bytes_total": 11352838136,
+   "candidates": 7,
+   "counters": {
+    "agree": 40,
+    "calls": 242,
+    "differ": 66,
+    "evaluations": 106,
+    "protect_s": 973.07,
+    "sacrifice_s": 39425.54,
+    "victims_lru": 307,
+    "victims_value": 466
+   },
+   "kind": "vault_probe",
+   "need_bytes": 7057870840,
+   "net_s": -679.17,
+   "protect_s": 0,
+   "sacrifice_s": 679.17,
+   "ts": "2026-12-05T19:03:33+00:00",
+   "victims_lru": [
+    "34bd0734c985835046eb625111b2882356ea85abb90d639896c901438d335e23",
+    "2bd02a54d303a6ae555566cab4714b16b54c109817a28ea7859cff9a16cc82dd",
+    "81f94949008680bc1d6966efb33140c3318e478d1707b9b30ceb6c82ee429050",
+    "a4bc7d1f85885066c06a9a3eeaff5a887d90e036440ee580f91f2c3e0c7200ab"
+   ],
+   "victims_value": [
+    "81f94949008680bc1d6966efb33140c3318e478d1707b9b30ceb6c82ee429050",
+    "34bd0734c985835046eb625111b2882356ea85abb90d639896c901438d335e23",
+    "522aff1335c2814a0116000af9e5a99332583abb2527f3b85987eaceff53086d",
+    "2bd02a54d303a6ae555566cab4714b16b54c109817a28ea7859cff9a16cc82dd",
+    "c6522e05906ca317c749a001d2e43471744db6884efb34339043d25de2fda44c",
+    "9eaa4c9e9ccb0c15d13b662cbea9ff05352405bb8bef547efb4f147266ed4f25",
+    "a4bc7d1f85885066c06a9a3eeaff5a887d90e036440ee580f91f2c3e0c7200ab"
+   ],
+   "worst": {
+    "bytes": 700922620,
+    "cold_s": 1.59,
+    "e_remaining": 1.0,
+    "p_cont": 0.031,
+    "p_return": 0.8584,
+    "product": "27b",
+    "score": 6.0313e-11,
+    "session": "81f94949008680bc1d6966efb33140c3318e478d1707b9b30ceb6c82ee429050",
+    "tokens": 1039,
+    "turns": 1,
+    "value_s": 0.04
+   }
+  }
+ ]
+}

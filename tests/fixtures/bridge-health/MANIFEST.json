@@ -3,16 +3,20 @@
     "rtx3090-nvidia.json": {
       "backends": [
         "rtx3090-27b",
+        "rtx3090-27b-long",
         "rtx3090-35b",
-        "rtx3090-inkling"
+        "rtx3090-inkling",
+        "rtx3090-inkling-long"
       ],
       "engines": [
         "nvidia-ik",
         "nvidia-ik-35b",
-        "nvidia-ik-inkling"
+        "nvidia-ik-inkling",
+        "nvidia-ik-inkling-long",
+        "nvidia-ik-long"
       ],
       "schema": 1,
-      "sha256": "725c6262062bea88356c4a05483d536f2786927ab94575d7a2f966eab8febd6d",
+      "sha256": "5953c4e17d717c4b16cf3cad67e991a6ad62a7297e638cea9f019f535f58a597",
       "source": "rtx3090-health-bridge"
     },
     "rx-amd.json": {
@@ -28,7 +32,7 @@
         "u-rx-flashnext"
       ],
       "schema": 1,
-      "sha256": "96c693eddab0c989b50a04d0b2d74c48a3094ce4097fef7d30655f57a92159a8",
+      "sha256": "209c92703a0afb63578a42e3c848cf963667580c6a2eff79d69bf32464f46d09",
       "source": "rx-health-bridge"
     }
   },

@@ -1,0 +1,202 @@
+{
+  "schema": "testes-cortados/1",
+  "suite": "pool",
+  "dono": "container pool-proxy (suite rapida -m fast)",
+  "revisao": "2026-12-01",
+  "validade_dias": 180,
+  "medicao": {
+    "onde": "control-host/Linux (oficial) e Windows, arvore compartilhada",
+    "comando": "python tools/revisar_lentos.py --atualizar  (frente rapida com -n 4 --dist loadfile)",
+    "janela": "2026-12-01T17:23Z",
+    "observacao": "t2527: a frente rapida roda em PARALELO quando ha' pytest-xdist (`-n min(4,cpu) --dist loadfile`, o mesmo argv de tools/predeploy_gate.py). Medido nesta janela no control-host com o host em loadavg 2-5 (producao no ar): sequencial 197-242 s; -n 4 65-75 s. No Windows: 92,5 s -> 82,9 s sequencial (depois da t2527) e 34-38 s com -n 5..6 --dist loadfile. Os `segundos` por arquivo continuam vindo da frente LENTA (-m slow) sequencial: ela mede espera de relogio real e o paralelo mudaria o que ela mede. t2529/F-448: as entradas de test_t2143/test_t2179 foram remedidas a mao no control-host (loadavg ~4,4) depois da consolidacao, e a do arquivo parametrizado entrou com a mesma medicao; o `--atualizar` do runner nao rodou nesta janela.",
+    "loadavg": [
+      2.2,
+      3.64,
+      3.71
+    ],
+    "workers": 4,
+    "rapido_s": 47.52
+  },
+  "limiares": {
+    "fast_ct": 40,
+    "fast_windows": 30,
+    "suite_total_ct": 180
+  },
+  "falhas_base": {
+    "fast": [],
+    "lento": []
+  },
+  "arquivos": {
+    "tests/test_contention.py": {
+      "marcadores": [
+        "slow"
+      ],
+      "motivo": "contencao: espera de liberacao",
+      "segundos": 13.38,
+      "medido_em": "2026-12-01",
+      "onde": "ct"
+    },
+    "tests/test_drain.py": {
+      "marcadores": [
+        "slow"
+      ],
+      "motivo": "dreno: TTL/lease de parede (espera real de liberacao do slot)",
+      "segundos": 6.34,
+      "medido_em": "2026-12-01",
+      "onde": "ct"
+    },
+    "tests/test_handoff.py": {
+      "marcadores": [
+        "slow"
+      ],
+      "motivo": "handoff: estagios com timeout (espera de parede de proposito)",
+      "segundos": 24.57,
+      "medido_em": "2026-12-01",
+      "onde": "ct"
+    },
+    "tests/test_handoff_router.py": {
+      "marcadores": [
+        "slow"
+      ],
+      "motivo": "transporte do handoff contra router falso",
+      "segundos": 21.95,
+      "medido_em": "2026-12-01",
+      "onde": "ct"
+    },
+    "tests/test_low_priority.py": {
+      "marcadores": [
+        "slow"
+      ],
+      "motivo": "faixa low: idle/espera de parede",
+      "segundos": 5.72,
+      "medido_em": "2026-12-01",
+      "onde": "ct"
+    },
+    "tests/test_modes.py": {
+      "marcadores": [
+        "slow"
+      ],
+      "motivo": "troca de modelo no router falso (espera de status)",
+      "segundos": 37.85,
+      "medido_em": "2026-12-01",
+      "onde": "ct"
+    },
+    "tests/test_pool.py": {
+      "marcadores": [
+        "slow"
+      ],
+      "motivo": "ponta a ponta com backend falso (health/retry de parede)",
+      "segundos": 12.0,
+      "medido_em": "2026-12-01",
+      "onde": "ct"
+    },
+    "tests/test_postsave.py": {
+      "marcadores": [
+        "slow"
+      ],
+      "motivo": "escritor pos-resposta esperando o job",
+      "segundos": 18.16,
+      "medido_em": "2026-12-01",
+      "onde": "ct"
+    },
+    "tests/test_state_contract.py": {
+      "marcadores": [
+        "slow"
+      ],
+      "motivo": "contrato de estado com timeouts",
+      "segundos": 12.27,
+      "medido_em": "2026-12-01",
+      "onde": "ct"
+    },
+    "tests/test_t1856_repro.py": {
+      "marcadores": [
+        "slow"
+      ],
+      "motivo": "fence de KV sujo com poll de parede",
+      "segundos": 4.57,
+      "medido_em": "2026-12-01",
+      "onde": "ct"
+    },
+    "tests/test_t2151_http_health.py": {
+      "marcadores": [
+        "slow"
+      ],
+      "motivo": "coletor de saude HTTP com intervalo real de amostragem",
+      "segundos": 0.66,
+      "medido_em": "2026-12-01",
+      "onde": "ct"
+    },
+    "tests/test_t2405_state_layout.py": {
+      "marcadores": [
+        "slow"
+      ],
+      "motivo": "layout de estado: criacao/sweep de arquivos",
+      "segundos": 19.59,
+      "medido_em": "2026-12-01",
+      "onde": "ct"
+    },
+    "tests/test_t2441_stt_wait.py": {
+      "marcadores": [
+        "slow"
+      ],
+      "motivo": "janela de espera do STT (poll de parede entre legs)",
+      "segundos": 16.16,
+      "medido_em": "2026-12-01",
+      "onde": "ct"
+    },
+    "tests/test_t2447_stt_hedge.py": {
+      "marcadores": [
+        "slow"
+      ],
+      "motivo": "hedge do STT: corrida de relogio real",
+      "segundos": 18.09,
+      "medido_em": "2026-12-01",
+      "onde": "ct"
+    },
+    "tests/test_t2460_pool_batch.py": {
+      "marcadores": [
+        "slow"
+      ],
+      "motivo": "batch vs interativo: espera de admissao",
+      "segundos": 10.78,
+      "medido_em": "2026-12-01",
+      "onde": "ct"
+    },
+    "tests/test_t2471_pool_policy.py": {
+      "marcadores": [
+        "slow"
+      ],
+      "motivo": "politica de admissao com relogio real",
+      "segundos": 8.07,
+      "medido_em": "2026-12-01",
+      "onde": "ct"
+    },
+    "tests/test_t2474_stt_failover.py": {
+      "marcadores": [
+        "slow"
+      ],
+      "motivo": "failover do STT (timeout de leg)",
+      "segundos": 3.47,
+      "medido_em": "2026-12-01",
+      "onde": "ct"
+    },
+    "tests/test_t2480_pool_batch.py": {
+      "marcadores": [
+        "slow"
+      ],
+      "motivo": "batch: espera de watchdog (timeout de parede)",
+      "segundos": 7.36,
+      "medido_em": "2026-12-01",
+      "onde": "ct"
+    },
+    "tests/test_t2529_u_hip_contrato.py": {
+      "marcadores": [
+        "slow"
+      ],
+      "motivo": "wrapper HIP: subprocesso + espera de VRAM/contrato (parametrizado por produto, consolidado de t2143+t2179)",
+      "segundos": 6.56,
+      "medido_em": "2026-12-01",
+      "onde": "ct"
+    }
+  }
+}

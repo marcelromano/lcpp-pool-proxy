@@ -1,0 +1,13 @@
+{
+  "schema": "pool-entrega/2",
+  "entrega": "t2839",
+  "base": "deploy/config-t2275-gpu-window.yaml (referencia da t2275; diff do arquivo do deploy)",
+  "motivo": "t2839 — DEGRAU DE CONTEXTO do MESMO alias (dispensa o alias de contexto longo no cliente): o produto `inkling` declara que acima de 131 072 tokens o pedido vai para o preset longo (`preset_overflow`), o perfil `inkling-long` passa a poder ser acordado tambem a partir do `S-INK-35` (`extra_setups`) e a volta devolve o parque ao preset padrao de origem (`back_prev`) em vez do `S-MIX`. Quatro folhas aditivas; nenhuma folha existente muda de valor. Rollback = remover as quatro (o pool volta ao comportamento da t2811: so' o alias longo alcanca ctx > 131 072 e a volta sempre vai ao `back_setup`).",
+  "rollback": "remover as quatro (o pool volta ao comportamento da t2811: so' o alias longo alcanca ctx > 131 072 e a volta sempre vai ao `back_setup`).",
+  "added": [
+    "settings.units.on_demand.profiles.inkling-long.back_prev",
+    "settings.units.on_demand.profiles.inkling-long.extra_setups.0",
+    "settings.units.products.inkling.preset_overflow.above_tokens",
+    "settings.units.products.inkling.preset_overflow.product"
+  ]
+}

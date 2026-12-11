@@ -125,7 +125,6 @@ async def test_estimado_abaixo_e_real_acima_estaciona(tmp_path):
     [],                                                       # sem leitura
     [{"id": 0, "is_processing": True, "n_prompt_tokens": 560}],  # tarefa em voo
     [{"id": 0}],                                              # sem contador nenhum
-    [{"id": 0, "kv_capacity": {"known": True, "used_cells": 0}}],  # slot vazio
     [{"id": 1, "n_prompt_tokens": 560}],                      # o slot da vitima nao esta la
 ])
 async def test_sem_leitura_confiavel_cai_no_registro(tmp_path, slots):
@@ -136,6 +135,30 @@ async def test_sem_leitura_confiavel_cai_no_registro(tmp_path, slots):
 
     assert park.saves == 0
     assert sched.virt.stats.discarded_small == 1      # mesma decisao de antes (registro)
+
+
+async def test_slot_vazio_conhecido_nao_e_leitura_ilegivel(tmp_path):
+    """t2520: `kv_capacity.used_cells == 0` e' dado, nao duvida — nao cai no registro.
+
+    Antes (t2509) esse caso entrava no parametro "slot vazio" de
+    `test_sem_leitura_confiavel_cai_no_registro`: a leitura era descartada, valia o
+    `tokens` ESTIMADO do registro e o despejo tentava salvar um slot vazio ->
+    `sem_tokens (kv_vazio)` -> `park_failed` -> 503 (journal de 01/12). Agora e' o
+    caminho do `_discard_empty_victim`: slot liberado, zero save, sessao fria.
+    """
+    sched, park = _make(tmp_path, slots=[{"id": 0, "kv_capacity": {"known": True,
+                                                                  "used_cells": 0}}],
+                        virt={"enabled": True})
+    board, _rec = _victim(sched, tokens=9000)         # o registro diz 9000, o engine 0
+
+    await sched._park_slot_for(board, 0, "outra")
+
+    assert park.saves == 0                            # nada a salvar: nao chama a engine
+    assert sched.virt.stats.discarded_empty == 1
+    assert sched.virt.stats.discarded_small == 0
+    assert sched.virt.stats.refused == {}
+    assert sched.virt.residency("vitima") == ABSENT
+    assert board.slot_sessions.get(0) is None
 
 
 async def test_registro_acima_do_piso_sem_leitura_estaciona(tmp_path):

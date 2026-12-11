@@ -1,0 +1,12 @@
+{
+  "schema": "pool-entrega/2",
+  "entrega": "t2985",
+  "base": "origin/master f866c8c84",
+  "motivo": "F-792: ctx por slot de 262144 no rtx3090-q4, com teto de handoff quente em 250000 sem limitar o prefill frio. A geometria antiga de 131072 deixa de ser declarada.",
+  "rollback": "Restaurar o env do rtx3090-host e a configuracao anterior, incluindo o preset de 131072 no produto e no placement, sem contrato de teto por produto.",
+  "added": [
+    "settings.units.handoff.per_product.qwen4.handoff_max_tokens",
+    "settings.units.handoff.per_product.qwen4.state_versions_aceitos.0",
+    "settings.units.handoff.per_product.qwen4.state_versions_aceitos.1"
+  ]
+}

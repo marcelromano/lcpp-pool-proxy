@@ -23,11 +23,16 @@ from pathlib import Path
 import pytest
 
 from pool_proxy.config import Settings, from_dict
+# F-274/t2518: `kvtiers` importa `fcntl` (POSIX). Sem ele o arquivo NAO COLETAVA e a suite
+# inteira era interrompida por um erro de import — `importorskip` troca isso por um skip com
+# motivo, e o marcador `plugin` (tests/conftest.py::PLUGIN_FILES) continua valendo.
+pytest.importorskip("fcntl")
 from pool_proxy.handoff import ColdHandoff, HandoffError
 from pool_proxy.kvtier_ledger import LedgerTierAdapter
 from pool_proxy.kvtier_phase import PhaseClock
 from pool_proxy.kvtier_prefetch import PrefetchJob, TrioPrefetcher
 from pool_proxy.kvtiers import FILES, Refused, TierStore, stat_snapshot
+from threads_probe import registrar
 
 CAP = 32 * 1024 * 1024
 MIB = 1024 * 1024
@@ -35,8 +40,13 @@ MIB = 1024 * 1024
 
 def make_store(root, **kw):
     kw.setdefault('cold_cap', 64 * MIB)
-    return TierStore(Path(root) / 'hot', Path(root) / 'cold', cap=kw.pop('cap', CAP),
-                     margin=0, **kw)
+    store = TierStore(Path(root) / 'hot', Path(root) / 'cold', cap=kw.pop('cap', CAP),
+                      margin=0, **kw)
+    # F-449/t2529: a auditoria assincrona sobe uma thread `kvtier-audit` por store;
+    # registrada aqui, a fixture autouse do `tests/threads_probe.py` a fecha no fim do
+    # teste (sem isso ela ficava varrendo a fila pelo resto da suite).
+    registrar(store)
+    return store
 
 
 def save(store, key='session', fill=b'x', size=1024):
@@ -186,15 +196,25 @@ def test_audit_sweep_requeues_a_dropped_job(root, monkeypatch):
 
 
 def test_audit_sweep_reaudits_an_approved_generation(root):
+    """O sweep reaudita uma geracao ja' aprovada (>= 2 vereditos 'ok'), com espera por PRAZO.
+
+    t2527: a espera era so' pelo primeiro `swept`; o segundo veredito podia chegar depois e o
+    teste virava flake com o CT carregado (o sweep e' 0,05 s). Agora a condicao que o teste
+    afirma e' a que ele espera, com prazo unico.
+    """
     store = make_store(root, stat_verify=True, audit_sweep_s=0.05, audit_retry_s=0.02)
     gid = save(store, 'sess-a.bin')
     token, _path = store.pin('sess-a.bin')
     store.unpin(token, terminal_verified=True)
-    deadline = time.monotonic() + 5
-    while time.monotonic() < deadline and store.audit.counts['swept'] < 1:
+
+    def oks() -> int:
+        return [s['outcome'] for s in store.audit.recent if s['generation'] == gid].count('ok')
+
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and (store.audit.counts['swept'] < 1 or oks() < 2):
         time.sleep(0.02)
     assert store.audit.counts['swept'] >= 1
-    assert [s['outcome'] for s in store.audit.recent if s['generation'] == gid].count('ok') >= 2
+    assert oks() >= 2, f"sweep nao reauditou (ok={oks()}, counts={store.audit.counts})"
     assert store.stats()['corrupt_generations'] == 0
 
 
