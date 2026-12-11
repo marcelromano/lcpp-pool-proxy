@@ -1,0 +1,20 @@
+{
+  "schema": "pool-entrega/2",
+  "entrega": "t2865",
+  "base": "deploy/config-t2275-gpu-window.yaml e fixtures/config-t2318-combined-live-a62e797f.yaml",
+  "motivo": "t2865/F-720 — V q4_0 no KV do par (35B): o preset de handoff do `amd-block-35b` acompanha o env promovido (`U_HIP_CACHE_TYPE_V=q4_0`).",
+  "rollback": "devolver o valor antigo (IQ4_XS + 1 140/100).",
+  "added": [],
+  "changed": [
+    {
+      "caminho": "backends.amd-block-35b.handoff_preset.cache-type-v",
+      "antes": "q8_0",
+      "depois": "q4_0",
+      "bases": [
+        "live-t2275",
+        "live-control-host",
+        "candidato-t2317"
+      ]
+    }
+  ]
+}

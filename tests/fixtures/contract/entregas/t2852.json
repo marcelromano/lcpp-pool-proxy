@@ -1,0 +1,22 @@
+{
+  "schema": "pool-entrega/2",
+  "entrega": "t2852",
+  "base": "deploy/config-t2275-gpu-window.yaml (referencia da t2275; diff do arquivo do deploy)",
+  "motivo": "t2852/F-693 — CONTRATO DE ESTADO da familia `inkling-long` (o perfil LONGO do Inkling, `--kvq`): as quatro folhas de handoff no backend `rtx3090-inkling-long` e o `per_product.inkling-long` com `state_version: 5`/`state_versions_aceitos: [5]` (o container v5 tem hash de layout, e o hash cobre a tag do formato empacotado do kvq). Aditivas: nenhuma folha existente muda de valor. Rollback = remover as treze (o pool volta a tratar a sessao do perfil longo como fria, que era o comportamento da t2841). Aplicado junto com a promocao do `libllama 5dc9d8c8` sobre o payload t2849 e com as duas flags `--slot-operation-owner/-engine-id` no EnvironmentFile do rtx3090-host; a evidencia esta em `work/t2852b/PROMOCAO.md` (janela `t2852b-w1`: `/props` v5 + `ss-bc26…`, `/slot-operations` 200, save/restore de 32k com ACK e proximo token identico).",
+  "rollback": "remover as treze (o pool volta a tratar a sessao do perfil longo como fria, que era o comportamento da t2841).",
+  "added": [
+    "backends.rtx3090-inkling-long.handoff_engine_identity",
+    "backends.rtx3090-inkling-long.handoff_gguf_path",
+    "backends.rtx3090-inkling-long.handoff_model_path",
+    "backends.rtx3090-inkling-long.handoff_preset.cache-type-k",
+    "backends.rtx3090-inkling-long.handoff_preset.cache-type-v",
+    "backends.rtx3090-inkling-long.handoff_preset.kv-unified",
+    "settings.units.handoff.per_product.inkling-long.allow_cold_fallback",
+    "settings.units.handoff.per_product.inkling-long.cache_type_k",
+    "settings.units.handoff.per_product.inkling-long.cache_type_v",
+    "settings.units.handoff.per_product.inkling-long.family",
+    "settings.units.handoff.per_product.inkling-long.kv_layout",
+    "settings.units.handoff.per_product.inkling-long.state_version",
+    "settings.units.handoff.per_product.inkling-long.state_versions_aceitos.0"
+  ]
+}

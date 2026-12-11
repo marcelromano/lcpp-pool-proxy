@@ -1,0 +1,29 @@
+{
+  "schema": "pool-entrega/2",
+  "entrega": "t2741",
+  "base": "deploy/config-t2275-gpu-window.yaml (referencia da t2275; diff do arquivo do deploy)",
+  "motivo": "t2741 — o bloco do COFRE FRIO LIGADO (`vault.cold`), a entrega do brief `t-cofre-ligar-frio`: cascata SSD(18 GiB, piso 2 GiB) -> tank(96 GiB) da t2728, corte de checkpoints SEM codec (`codec: none` + `codec_checkpoints: last`), `write_through: false`, `offload_min_priority: 30` e `keep_after_promote: true`.",
+  "rollback": "`enabled: false` (as geracoes frias ficam no disco; o diretorio nao e' tocado).",
+  "added": [
+    "settings.units.scheduler.vault.cold.codec",
+    "settings.units.scheduler.vault.cold.codec_checkpoints",
+    "settings.units.scheduler.vault.cold.descent_enabled",
+    "settings.units.scheduler.vault.cold.enabled",
+    "settings.units.scheduler.vault.cold.io_threads",
+    "settings.units.scheduler.vault.cold.keep_after_promote",
+    "settings.units.scheduler.vault.cold.offload_min_priority",
+    "settings.units.scheduler.vault.cold.promote_timeout_s",
+    "settings.units.scheduler.vault.cold.protected_copy_fraction",
+    "settings.units.scheduler.vault.cold.tiers.0.cap_bytes",
+    "settings.units.scheduler.vault.cold.tiers.0.dir",
+    "settings.units.scheduler.vault.cold.tiers.0.min_free_bytes",
+    "settings.units.scheduler.vault.cold.tiers.1.cap_bytes",
+    "settings.units.scheduler.vault.cold.tiers.1.dir",
+    "settings.units.scheduler.vault.cold.tiers.1.min_free_bytes",
+    "settings.units.scheduler.vault.cold.ttl_s",
+    "settings.units.scheduler.vault.cold.verify_async",
+    "settings.units.scheduler.vault.cold.verify_reread",
+    "settings.units.scheduler.vault.cold.write_through",
+    "settings.units.scheduler.vault.cold.write_through_idle_s"
+  ]
+}

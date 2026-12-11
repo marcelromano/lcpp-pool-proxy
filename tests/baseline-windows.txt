@@ -1,0 +1,49 @@
+# Falhas de AMBIENTE do Windows na suite rapida (`-m fast`) — F-398 (t2518).
+#
+# O que entra aqui: falha PRE-EXISTENTE da suite rapida no Windows que nenhum codigo novo
+# causou (POSIX-only disfarcado de falha, caminho de estado `/var/lib/...`, config de
+# exemplo do CT, subprocesso/permissao que nao existe na arvore compartilhada). O que NAO
+# entra: falha que o Windows nao explica — essa e' regressao e tem de doer no portao.
+#
+# Formato: um nodeid (ou prefixo de nodeid/arquivo) por linha; `#` comenta ate' o fim.
+# Quem le^: `tools/predeploy_gate.py` (`tests/baseline-<plataforma>.txt`, escolhido pela
+# plataforma). O `--baseline ARQUIVO` do portao vence este default.
+# Guarda do dado: `tests/test_t2518_predeploy_baseline.py` (linha aponta para teste que
+# existe, sem sobreposicao com a baseline POSIX, cabecalho com a procedencia).
+#
+# Regenerado em 2026-12-01 (t2518): `python tools/predeploy_gate.py` na arvore compartilhada
+# do Windows, CONFERINDO uma a uma que a falha e' de ambiente. `tests/test_estrutura_f1.py`
+# e `tests/test_t1754_tier_isolation.py` sairam daqui: o plugin de KV em tiers (F-274) agora
+# e' pulado no Windows (`tests/conftest.py::PLUGIN_FILES`), entao nao falham mais.
+#
+# Revisado em 2026-12-01 (t2527): as 3 entradas de `test_r0_fix2.py` (configs R1) sairam —
+# a falha nao era de plataforma, era o diretorio FALSO da sysfs da RX chamado
+# `0000:85:00.0` (`:` e' proibido no Windows). O teste usa `pci-dev` e passa nas 3 configs
+# aqui; o caminho PCI de verdade continua conferido pela config. Sobraram 25 entradas, todas
+# de `test_testjobs_*` (job root POSIX `/var/lib/gpu-executor` e bits de permissao) e
+# `test_state_dir` (`/var/lib/pool-proxy`).
+tests/test_state_dir.py::test_default_state_dir_is_var_lib
+tests/test_testjobs_executor.py::test_executor_fora_do_ar_nao_abre_janela
+tests/test_testjobs_executor.py::test_executor_recusa_submit_vira_failed
+tests/test_testjobs_executor.py::test_executor_some_no_meio_nao_deixa_job_pendurado
+tests/test_testjobs_executor.py::test_fila_do_gpu_run_ocupada_nao_toma_lease
+tests/test_testjobs_executor.py::test_gate_testjob_lease_ve_o_lease_depois_do_fim
+tests/test_testjobs_executor.py::test_gpu_admitido_com_executor_de_pe_e_engine_parada
+tests/test_testjobs_executor.py::test_kill_switch_do_pool_aborta_no_executor
+tests/test_testjobs_executor.py::test_parse_job_gpu_usa_root_do_executor
+tests/test_testjobs_executor.py::test_preempta_no_executor_e_retoma_com_resume
+tests/test_testjobs_executor.py::test_validate_remote_command_formato
+tests/test_testjobs_wiring.py::test_endpoint_submit_sem_budget_422_e_valido_202
+tests/test_testjobs_wiring.py::test_parse_job_cpu_partial_exige_allow_cpu
+tests/test_testjobs_wiring.py::test_parse_job_valido_vira_spec_com_budget_de_wall
+tests/test_testjobs_wiring.py::test_prod_gate_falha_interna_nunca_derruba_a_producao
+tests/test_testjobs_wiring.py::test_prod_gate_preempta_job_preemptivel_e_serve_local
+tests/test_testjobs_wiring.py::test_prod_gate_rota_para_placa_alternativa_com_o_modelo
+tests/test_testjobs_wiring.py::test_prod_gate_sem_alternativa_espera_e_da_503_com_retry_after
+tests/test_testjobs_wiring.py::test_runtime_executa_job_de_cpu_e_grava_artefatos
+tests/test_testjobs_wiring.py::test_runtime_job_de_gpu_admitido_com_engine_parada_e_hold
+tests/test_testjobs_wiring.py::test_runtime_job_de_gpu_espera_engine_parada
+tests/test_testjobs_wiring.py::test_runtime_kill_switch_aborta_e_nao_admite
+tests/test_testjobs_wiring.py::test_runtime_preempta_cpu_por_trafego_e_retoma_com_resume
+tests/test_testjobs_wiring.py::test_validate_command_aceita_script_do_job_root
+tests/test_testjobs_wiring.py::test_validate_command_recusa_sem_bit_de_execucao

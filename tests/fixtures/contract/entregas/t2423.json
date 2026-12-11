@@ -1,0 +1,14 @@
+{
+  "schema": "pool-entrega/2",
+  "entrega": "t2423",
+  "base": "deploy/config-t2275-gpu-window.yaml (referencia da t2275; diff do arquivo do deploy)",
+  "motivo": "t2423/F-095 — folhas do alias `inkling-2-mini-doc` (documento longo, draft n_max=1). Declaradas a parte porque tem contrato proprio em `test_t2423_doc_alias.py`.",
+  "rollback": "reverter as folhas desta entrega na config do deploy (o valor anterior e o da viva/referencia citada no motivo).",
+  "added": [
+    "backends.rtx3090-inkling.model_aliases.inkling-2-mini-doc",
+    "backends.rtx3090-inkling.models.1",
+    "models.5",
+    "settings.model_body_defaults.inkling-2-mini-doc.speculative.n_max",
+    "settings.units.products.inkling.models.1"
+  ]
+}

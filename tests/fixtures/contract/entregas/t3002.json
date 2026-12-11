@@ -1,0 +1,15 @@
+{
+  "schema": "pool-entrega/2",
+  "entrega": "t3002",
+  "base": "deploy/config-t2318-combined.yaml",
+  "motivo": "F-870: modular passa de shadow a active (somente combinacoes nomeadas); on_demand e load_switch ficam inertes e traffic continua shadow. As bases antigas nao declaram modular nem load_switch: suas folhas continuam no catalogo de acrescimos.",
+  "rollback": "Voltar scheduler.modular para shadow; para restaurar tambem as politicas anteriores, reativar on_demand.enabled e load_switch.enabled (este ultimo em shadow).",
+  "changed": [
+    {
+      "caminho": "settings.units.on_demand.enabled",
+      "antes": true,
+      "depois": false,
+      "bases": ["live-t2275", "live-control-host"]
+    }
+  ]
+}

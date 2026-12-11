@@ -43,12 +43,42 @@ def _package_of(module: str, is_package: bool) -> str:
     return module.rsplit(".", 1)[0] if "." in module else ""
 
 
+#: t2527: o arquivo parseia a MESMA arvore (`pool_proxy/`, `tests/`, `bench/`, `coord/`) em
+#: ~20 testes, e o `test_t2518_plugin_isolation` reusa `imported_targets`; sem cache cada caso
+#: pagava o `ast.parse` de 40+ arquivos (0,1-0,3 s por caso no Windows, onde o FS e' o custo).
+#: O cache e' por PROCESSO e invalidado por `mtime_ns`+`size`: nada aqui escreve nos arquivos
+#: do pacote durante a sessao (o teste que cria schema/doc usa `tmp_path`, outro caminho).
+_TEXTOS: dict[Path, tuple[tuple[int, int], str]] = {}
+_TREES: dict[Path, tuple[tuple[int, int, int], ast.AST]] = {}
+_FILES: dict[tuple[Path, int], list[Path]] = {}
+
+
+def texto(path: Path) -> str:
+    """Conteudo do arquivo, lido uma vez por sessao (chave: caminho + mtime + tamanho)."""
+    marca = path.stat()
+    chave = (marca.st_mtime_ns, marca.st_size)
+    guardado = _TEXTOS.get(path)
+    if guardado is None or guardado[0] != chave:
+        _TEXTOS[path] = (chave, path.read_text(encoding="utf-8"))
+    return _TEXTOS[path][1]
+
+
+def arvore(path: Path) -> ast.AST:
+    """`ast.parse` do arquivo, uma vez por sessao (mesma validade do `texto`)."""
+    fonte = texto(path)
+    marca = (*_TEXTOS[path][0], len(fonte))
+    guardado = _TREES.get(path)
+    if guardado is None or guardado[0] != marca:
+        _TREES[path] = (marca, ast.parse(fonte, filename=str(path)))
+    return _TREES[path][1]
+
+
 def imported_targets(path: Path) -> list[tuple[int, str]]:
     """Todos os modulos absolutos que `path` importa: ``(linha, modulo)``."""
     is_package = path.name == "__init__.py"
     module = module_name(path)
     package = _package_of(module, is_package)
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    tree = arvore(path)
     out: list[tuple[int, str]] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -70,7 +100,15 @@ def imported_targets(path: Path) -> list[tuple[int, str]]:
 
 
 def python_files(directory: Path) -> list[Path]:
-    return sorted(p for p in directory.rglob("*.py") if "__pycache__" not in p.parts)
+    """Arquivos `.py` da arvore, ordenados uma vez por sessao (o `rglob` e' o custo)."""
+    if not directory.is_dir():
+        return []
+    chave = (directory, directory.stat().st_mtime_ns)
+    guardado = _FILES.get(chave)
+    if guardado is None:
+        guardado = sorted(p for p in directory.rglob("*.py") if "__pycache__" not in p.parts)
+        _FILES[chave] = guardado
+    return guardado
 
 
 # ------------------------------------------------------------------------------- regras
@@ -256,7 +294,7 @@ def test_no_code_imports_the_old_module_paths():
         for path in python_files(directory):
             if path.name == "test_import_boundaries.py":
                 continue               # este arquivo declara os nomes antigos de proposito
-            text = path.read_text(encoding="utf-8")
+            text = texto(path)
             for old in RAIZES_ANTIGAS:
                 for pattern in (rf"\bfrom {re.escape(old)} import",
                                 rf"\bimport {re.escape(old)}\b"):
@@ -278,7 +316,7 @@ SESSION_OWNERS = {"pool_proxy/app.py", "pool_proxy/gpu_executor_client.py"}
 def test_only_declared_modules_open_http_sessions():
     found: set[str] = set()
     for path in python_files(PKG):
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        tree = arvore(path)
         for node in ast.walk(tree):
             if isinstance(node, ast.Call) and ast.unparse(node.func).endswith("ClientSession"):
                 found.add(path.relative_to(ROOT).as_posix())
@@ -287,6 +325,79 @@ def test_only_declared_modules_open_http_sessions():
         f"{sorted(SESSION_OWNERS)}, encontrados: {sorted(found)}. "
         "Unificar em `engine.py` (S19) e' um passo com nome proprio, nao um efeito colateral."
     )
+
+
+# ------------------------------------------------- dono do cliente de engine (S19)
+#: Depois da S19 **um** modulo fala HTTP com engine: `pool_proxy/engine.py`. O `App.session`
+#: continua sendo o dono do socket (`SESSION_OWNERS`), mas quem monta URL, prazo, cabecalho e
+#: traducao de falha e' o cliente. Antes da S19 cada camada montava
+#: `st.cfg.url.rstrip("/") + path` por conta propria (handoff, probe, health, routerctl,
+#: repasse) e cada uma classificava a falha do seu jeito — a duplicacao que a onda 4 remove.
+ENGINE_CLIENT = "pool_proxy/engine.py"
+
+#: Verbos HTTP que abrem uma chamada de rede (`ast` ve' o metodo, nao o alvo).
+HTTP_VERBS = frozenset({"get", "post", "put", "patch", "delete", "head", "request"})
+
+#: Excecoes **declaradas**: falam HTTP na sessao do pool com OUTRO servico (nao a engine).
+#: Cada uma tem motivo e o teste reprova a excecao orfa (servico migrado, entrada que sobra).
+HTTP_OTHER_SERVICES: dict[str, str] = {
+    "pool_proxy/stt.py": "servico STT/whisper (legs e `/health` do leg), nao a engine do pool",
+    "pool_proxy/embed.py": "embedder BGE-M3 sob demanda (`/v1/embeddings` e `/health`), nao a engine do pool",
+    "pool_proxy/swap35.py": "`prefill35-ctl` do rtx3090-host (`/engine/...` da janela do 35B)",
+    "pool_proxy/media/voice.py": "executor de voz (estudio-voz/backends TTS-STT, F-106), nao a engine do pool",
+    "pool_proxy/media/comfy.py": "instancias ComfyUI (`/prompt`, `/history`, `/queue`; F-106), nao a engine do pool",
+}
+#: (O `gpu_executor_client` fala com a fila do `gpu-run` por sessao **propria** — ele ja' esta
+#: pinado em `SESSION_OWNERS`, e o verbo dele e' `sess.request(...)` num local, nao na sessao
+#: do pool: o teste de sessao e' quem reprova um segundo dono de socket.)
+
+#: Atributos cujo `.get(` e' de dicionario, nao de HTTP: um `session`/`slots` de dicionario.
+_SESSION_ATTRS = {"session", "self.session", "app.session", "self.app.session",
+                  "self._session()", "ctl.session"}
+
+
+def _is_pool_session(value: ast.AST) -> bool:
+    return ast.unparse(value) in _SESSION_ATTRS
+
+
+def test_only_the_engine_client_talks_http_to_an_engine():
+    """AST: nenhum modulo fora do cliente monta URL de engine nem chama verbo na sessao.
+
+    Duas direcoes, porque as duas apodrecem sozinhas:
+
+    * `session.request/get/post(...)` fora de `engine.py` e dos servicos declarados — um
+      segundo cliente de engine nascendo numa camada nova reprova aqui;
+    * URL montada a mao com `cfg.url` dentro de um verbo HTTP — a conta
+      `st.cfg.url.rstrip("/") + path` (a que existia em cinco modulos) so' pode existir no
+      cliente. `endpoint=st.cfg.url` (ledger) e `RouterCtl(..., st.cfg.url, ...)` nao sao
+      chamadas HTTP e continuam livres.
+    """
+    offenders: list[str] = []
+    seen_exceptions: set[str] = set()
+    for path in python_files(PKG):
+        relative = path.relative_to(ROOT).as_posix()
+        tree = arvore(path)
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                    and node.func.attr in HTTP_VERBS):
+                continue
+            call = ast.unparse(node)
+            if _is_pool_session(node.func.value):
+                if relative in HTTP_OTHER_SERVICES:
+                    seen_exceptions.add(relative)
+                elif relative != ENGINE_CLIENT:
+                    offenders.append(f"{relative}:{node.lineno}: {call[:70]} (sessao do pool)")
+            if "cfg.url" in call:
+                offenders.append(f"{relative}:{node.lineno}: monta URL de engine em "
+                                 f"{node.func.attr}()")
+    assert not offenders, (
+        "chamada HTTP a engine fora de `pool_proxy/engine.py` (S19); use o cliente unico "
+        "(`self.app.engine.<props|slots|tokenize|apply_template|completion|health|slot_op_path>`):"
+        "\n"
+        + "\n".join(offenders))
+    assert seen_exceptions == set(HTTP_OTHER_SERVICES), (
+        "excecao declarada sem uso em `HTTP_OTHER_SERVICES`: "
+        f"{sorted(set(HTTP_OTHER_SERVICES) - seen_exceptions)}")
 
 
 # ------------------------------------------------------------ bench e' so' de teste

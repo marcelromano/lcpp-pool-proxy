@@ -232,6 +232,14 @@ def stats_tree(value):
     no e' objeto, lista ou folha), exatamente o que um dashboard le.
     """
     if isinstance(value, dict):
+        # t2885: mapa com chaves TODAS numericas e' DADO do host, nao superficie. O caso real e'
+        # `scheduler.vault.cold.bytes_by_level` (`{"0": .., "1": ..}`): o numero de niveis vem
+        # dos tiers do cofre frio que existem NO HOST — no Windows a lista e' vazia e no control-host
+        # tem dois niveis, entao o snapshot ficava com a forma de UMA plataforma e o teste
+        # compara nas duas (`test_live_config_stats_tree_is_pinned`). A forma publicada e'
+        # `{}` nas duas: o NOME do node continua pinado, as chaves de DADO nao.
+        if value and all(isinstance(k, str) and k.isdigit() for k in value):
+            return {}
         return {str(k): stats_tree(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
         return {"[]": _merge([stats_tree(v) for v in value])}
@@ -329,3 +337,138 @@ def live_config_keys(path: Path | None = None) -> list[str]:
 
     walk(data, "")
     return sorted(out)
+
+
+# ---------------------------------------------------------------- allowlist do schema (t2885)
+#: Notacao do caminho ate' um NODE de mapa do YAML: nome do campo e, para lista/dict de
+#: dataclass, `*` no lugar do indice/chave dinamica (`units.modes.*.placements`). As chaves
+#: desse node sao os campos da dataclass correspondente — e' a "allowlist do schema".
+def _tipo(texto: str):
+    """Nome de dataclass dentro de uma anotacao (`X`, `list[X]`, `dict[str, X] | None`).
+
+    `config/schema.py` usa `from __future__ import annotations`, entao `field.type` e' STRING:
+    sem resolver o texto, todo campo apareceria como folha escalar e a allowlist nao existiria.
+    """
+    from pool_proxy.config import schema
+
+    base = texto.replace("Optional[", "[").replace(" ", "")
+    base = base.split("|")[0].strip()
+    if base.startswith("list[") and base.endswith("]"):
+        return _tipo(base[5:-1])
+    if base.startswith(("dict[", "Dict[")) and base.endswith("]"):
+        return _tipo(base[base.index(",") + 1:-1])
+    if base.startswith(("tuple[", "Tuple[")) and base.endswith("]"):
+        return _tipo(base[base.index("[") + 1:-1].split(",")[0])
+    obj = getattr(schema, base, None)
+    return obj if isinstance(obj, type) and dataclasses.is_dataclass(obj) else None
+
+
+def schema_allowlist(raiz=None) -> dict[str, dict]:
+    """``{node: {"classe", "chaves", "obrigatorias", "filhos", "ciclo"?}}``.
+
+    Cada node de MAPA que o arquivo do deploy pode ter, deduzido das dataclasses de
+    `config/schema.py` — a MESMA fonte do `_build`, que recusa chave desconhecida. `filhos`
+    diz, por campo, para onde o valor desce:
+
+    * ``{"node": <caminho>, "tipo": "um"}``    — o valor E' o node (dataclass aninhada);
+    * ``{"node": <caminho>, "tipo": "lista"}`` — cada item da lista e' o node;
+    * ``{"node": <caminho>, "tipo": "mapa"}``  — cada VALOR do mapa e' o node (chave dinamica:
+      `units.modes.*`, `backends.*`, `testjobs.boards.*`, `actuator.engines.*`...).
+
+    `ciclo` marca a dataclass auto-referente (`EmbedOnDemandCfg.fallback`): um nivel e' o que a
+    config pode declarar, e sem o corte o caminho cresceria para sempre.
+    """
+    from pool_proxy.config import schema
+
+    raiz = raiz or schema.Config
+    out: dict[str, dict] = {}
+
+    def spec_de(cls, ciclo: bool = False) -> dict:
+        campos = dataclasses.fields(cls)
+        return {
+            "classe": cls.__name__,
+            "chaves": sorted(f.name for f in campos),
+            "obrigatorias": sorted(f.name for f in campos
+                                   if f.default is dataclasses.MISSING
+                                   and f.default_factory is dataclasses.MISSING),
+            "filhos": {},
+            "ciclo": ciclo,
+        }
+
+    def anda(cls, caminho: str, ancestrais: frozenset = frozenset()) -> None:
+        if caminho in out:
+            return
+        out[caminho] = spec_de(cls)
+        for campo in dataclasses.fields(cls):
+            filho = _tipo(_annotation(campo))
+            if filho is None:
+                continue
+            nota = _annotation(campo).replace(" ", "")
+            if nota.startswith(("list[", "List[")):
+                tipo = "lista"
+            elif nota.startswith(("dict[", "Dict[")):
+                tipo = "mapa"
+            else:
+                tipo = "um"
+            alvo = f"{caminho}.{campo.name}"
+            out[caminho]["filhos"][campo.name] = {"node": alvo, "tipo": tipo}
+            if filho in ancestrais | {cls}:
+                out.setdefault(alvo, spec_de(filho, ciclo=True))
+                continue
+            anda(filho, alvo, ancestrais | {cls})
+
+    anda(raiz, "config")
+    return out
+
+
+def config_vs_allowlist(config_path: Path | None = None) -> dict[str, list[str]]:
+    """Confere a config VIVA contra a allowlist do schema, node a node.
+
+    Devolve ``{"fora": [...], "faltando": [...], "nodes": [...]}``:
+
+    * ``fora``     — chave na config que NAO e' campo da dataclass daquele node (o `_build`
+      recusaria; aqui o erro vem com o caminho e sem carregar engine nenhuma);
+    * ``faltando`` — campo OBRIGATORIO (sem default) da dataclass que a config nao declara;
+    * ``nodes``    — nodes de mapa visitados (para o relatorio provar a cobertura).
+
+    A direcao inversa completa (toda chave da allowlist presente na config) nao existe para
+    campo com default: o arquivo do deploy declara 29 dos 131 campos de `Settings` e o resto e'
+    default do schema. O que se cobra de verdade e': **no node raiz, as chaves da config sao
+    exatamente os campos de `Config`** (`test_..._raiz_casa_com_o_schema`), e em todo node as
+    obrigatorias aparecem.
+    """
+    import yaml
+
+    from pool_proxy.config import schema
+
+    allow = schema_allowlist(schema.Config)
+    data = yaml.safe_load(Path(config_path or LIVE_CONFIG).read_text(encoding="utf-8")) or {}
+    fora: list[str] = []
+    faltando: list[str] = []
+    visitados: list[str] = []
+
+    def anda(node, caminho: str, profundidade: int = 0) -> None:
+        spec = allow.get(caminho)
+        if spec is None or not isinstance(node, dict) or profundidade > 32:
+            return
+        visitados.append(caminho)
+        for chave in sorted(set(node) - set(spec["chaves"])):
+            fora.append(f"{caminho}.{chave}" if caminho != "config" else chave)
+        for chave in spec["obrigatorias"]:
+            if chave not in node:
+                faltando.append(f"{caminho}.{chave}")
+        for chave, valor in node.items():
+            filho = spec["filhos"].get(chave)
+            if filho is None:
+                continue
+            if filho["tipo"] == "lista":
+                for item in valor or []:
+                    anda(item, filho["node"], profundidade + 1)
+            elif filho["tipo"] == "mapa":
+                for item in (valor or {}).values():
+                    anda(item, filho["node"], profundidade + 1)
+            else:
+                anda(valor, filho["node"], profundidade + 1)
+
+    anda(data, "config")
+    return {"fora": fora, "faltando": faltando, "nodes": sorted(set(visitados))}

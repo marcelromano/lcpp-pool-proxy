@@ -9,14 +9,33 @@ reintroduzir o codigo morto removido.
   o `__init__` reexportando o ponto de import historico;
 * F5: `build()` e os endpoints/middlewares vem de `pool_proxy/http/`, e a tabela de
   rotas e a mesma (superficie externa do DESENHO §5).
+
+F-412/t2519#2: o arquivo nao e' mais `PLUGIN_POSIX_ONLY` inteiro no Windows. Cada caso
+declara o que precisa (`importorskip("fcntl")` so' no caso que importa o `kvtiers`), entao
+os outros tres rodam nas duas plataformas — era isso que deixava a contagem do `Settings`
+e a tabela de rotas apodrecerem sem ninguem ver.
+
+Os dois numeros magicos que apodreceram (106 campos, 14 rotas escritas a mao) sairam: a
+contagem do `Settings` vem do snapshot de contrato (`tests/fixtures/contract/
+config-keys.json`, que o `test_contract_surface.py` obriga a regerar) e a tabela de rotas
+vem de `routes.json`. Chave ou rota nova passa a doer num lugar so'.
 """
 import dataclasses
+import json
+import os
+from pathlib import Path
 
 import pytest
 
 from conftest import Fake, make_cfg
 from pool_proxy import config as cfgmod
 from pool_proxy.app import App
+
+CONTRATO = Path(os.path.dirname(__file__)) / "fixtures" / "contract"
+
+
+def _contrato(nome: str):
+    return json.loads((CONTRATO / nome).read_text(encoding="utf-8"))
 
 
 def _app():
@@ -57,9 +76,13 @@ def test_f3_config_e_pacote_schema_mais_validate():
                  "TestJobsBoard", "TestJobsCfg", "TestJobsPolicy"):
         assert getattr(pacote, nome) is getattr(schema, nome)
     assert pacote.from_dict is validate.from_dict and pacote.load is validate.load
-    # as 100 chaves do Settings continuam as mesmas (contrato do YAML vivo); t2098/R7
-    # acrescentou so `units` (bloco inerte por default, chaves novas validadas)
-    assert len(dataclasses.fields(pacote.Settings)) == 100
+    # o numero de chaves do Settings. Era um numero magico (100 -> 106 -> ...) que apodrecia
+    # a cada lote no schema: agora vem do **snapshot de contrato**, que a suite ja' obriga a
+    # regerar quando o schema muda (`tests/test_contract_surface.py`) e que carrega tipo e
+    # default de cada chave. Assim o arame farpado continua existindo (chave nova obriga a
+    # regerar o snapshot, que e' onde o doc e o deploy tambem se apoiam) sem um segundo
+    # numero para alguem lembrar de atualizar.
+    assert len(dataclasses.fields(pacote.Settings)) == len(_contrato("config-keys.json")["Settings"])
     # o `__init__` nao define regra propria: so reexporta
     with open(pacote.__file__, encoding="utf-8") as f:
         corpo = f.read()
@@ -90,12 +113,8 @@ def test_f5_rotas_e_endpoints_vem_do_pacote_http():
         assert getattr(App, nome) is getattr(rt.RoutesMixin if nome == "build" else ep.EndpointsMixin, nome)
     rotas = {(r.method, r.resource.canonical) for r in app.build().router.routes()}
     rotas -= {(m, p) for m, p in rotas if m == "HEAD"}      # aiohttp adiciona HEAD nas GET
-    assert rotas == {
-        ("POST", "/v1/chat/completions"), ("POST", "/v1/embeddings"), ("POST", "/v1/ocr"),
-        ("GET", "/v1/models"), ("GET", "/health"), ("GET", "/metrics"), ("GET", "/stats"),
-        ("POST", "/pool/drain"), ("POST", "/pool/resume"),
-        # t2160: troca de setup do parque (GET = estado, POST = agenda)
-        ("GET", "/pool/setup"), ("POST", "/pool/setup"),
-        # t2311: residencia por sessao (`vram|host|absent`), aditiva e so leitura
-        ("GET", "/slots"),
-    }
+    # F-412/t2519#2: a tabela escrita a mao apodreceu (faltavam as rotas do STT, t2428).
+    # O snapshot de contrato e' o mesmo que o painel/deploy leem: rota nova/removida/movida
+    # reprova no `test_contract_surface.py` e aqui — as duas guardas leem a MESMA fonte.
+    assert rotas == {(linha.split(" ", 1)[0], linha.split(" ", 1)[1])
+                     for linha in _contrato("routes.json")}

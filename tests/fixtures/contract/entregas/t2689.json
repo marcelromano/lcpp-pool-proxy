@@ -1,0 +1,31 @@
+{
+  "schema": "pool-entrega/2",
+  "entrega": "t2689",
+  "base": "deploy/config-t2275-gpu-window.yaml (referencia da t2275; diff do arquivo do deploy)",
+  "motivo": "t2689 — folhas que a combinada ACRESCENTA para o auxiliar de aprovacao (`local/quick`): um pseudo-produto (`any_loaded`) resolvido na admissao para a placa MAIS OCIOSA ja carregada do setup ativo. Nao tem placement: nao entra em modo nenhum.",
+  "rollback": "reverter as folhas desta entrega na config do deploy (o valor anterior e o da viva/referencia citada no motivo).",
+  "added": [
+    "models.7",
+    "settings.units.products.aux_loaded.any_loaded",
+    "settings.units.products.aux_loaded.ctx_min",
+    "settings.units.products.aux_loaded.models.0"
+  ],
+  "changed": [
+    {
+      "caminho": "settings.units.on_demand.profiles.inkling.hold",
+      "antes": false,
+      "depois": true,
+      "bases": [
+        "live-control-host"
+      ]
+    },
+    {
+      "caminho": "settings.units.on_demand.profiles.inkling.wait_s",
+      "antes": 900,
+      "depois": 360,
+      "bases": [
+        "live-control-host"
+      ]
+    }
+  ]
+}

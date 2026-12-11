@@ -100,11 +100,21 @@ async def test_timeout_interativo_da_config_manda_na_fila():
 
 
 def test_503_de_produto_fora_do_setup_nao_passa_pela_fila():
-    """Contrato do app (t2160): o 503 imediato vem ANTES do `scheduler.submit`."""
+    """Contrato do app (t2160): o 503 imediato vem ANTES de entrar na fila.
+
+    t2720: o `scheduler.submit` saiu de `_chat_scheduled` para `_dispatch_scheduled`
+    (admissao por assento: o despacho virou uma funcao que pode rodar mais de uma vez). O
+    contrato nao mudou — a recusa por produto fora do setup continua acontecendo em
+    `_chat_scheduled`, **antes** de qualquer chamada ao despacho. O que muda e' o marcador
+    da segunda metade da comparacao.
+    """
     src = inspect.getsource(App._chat_scheduled)
-    assert src.index("nao existe no setup ativo") < src.index("self.scheduler.submit(")
+    assert src.index("nao existe no setup ativo") < src.index("self._dispatch_scheduled(")
+    # o despacho e' quem chama `submit` (e o timeout dele), nunca a recusa acima
+    despacho = inspect.getsource(App._dispatch_scheduled)
+    assert "self.scheduler.submit(" in despacho
     # e nao consulta o timeout interativo (nem o de lote) nesse caminho
-    antes = src[:src.index("self.scheduler.submit(")]
+    antes = src[:src.index("self._dispatch_scheduled(")]
     assert "interactive_timeout_s" not in antes and "batch_timeout_s" not in antes
 
 

@@ -1,0 +1,13 @@
+{
+  "schema": "pool-entrega/2",
+  "entrega": "t2991",
+  "base": "deploy/config-t2318-combined.yaml (o arquivo do deploy; diff contra deploy/config-t2275-gpu-window.yaml, a referencia das t2317/t2314)",
+  "motivo": "t2991/F-870t - FASE 1 do scheduler modular por PLACA (F-870): a flag `units.scheduler.modular: shadow` entra na config viva (1 folha) junto com o bloco de DADOS `units.modular` (3 folhas): `exclude_named: [S-INK-3]` (preset de MEDICAO, nunca e' setup de producao) e o override `gguf` dos dois presets de 35B, que declara a identidade de migracao quente entre `rtx3090-35b` e `amd-block-35b` provada na t2172 (o par serve o MESMO IQ3_S 3.06 por drop-in `iq3s.conf`). Sem o override a sombra contaria toda troca 35B 3090<->par como sessao FRIA e mediria custo errado. Em `shadow` o planner roda a cada 5 s com o estado real, publica `/stats.scheduler.modular` e loga `modular: divergencia`, mas NAO troca setup, NAO instancia atuador e NAO interfere em `on_demand`/`load_switch`/`traffic` (dono unico continua o mesmo). Nenhuma folha EXISTENTE muda de valor e nenhuma e' removida.",
+  "rollback": "trocar a folha `settings.units.scheduler.modular: shadow` por `off` (ou remover a folha e o bloco `settings.units.modular`) e rodar `scripts/deploy/pool-proxy.sh deploy`: o planner deixa de ser instanciado (`_modular_attach` devolve None) e volta o arquivo de antes, sem tocar em engine, KV ou sessao.",
+  "added": [
+    "settings.units.scheduler.modular",
+    "settings.units.modular.exclude_named.0",
+    "settings.units.modular.presets.rtx3090-35b.gguf",
+    "settings.units.modular.presets.amd-block-35b.gguf"
+  ]
+}

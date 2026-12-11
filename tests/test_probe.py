@@ -7,6 +7,11 @@ from pool_proxy.routing.probe import usable_prefix
 
 BLK = 256
 
+# t2761: o **modo exato** do probe (afinidade por `prefix_hash`) e' uma flag do pool, desligada por
+# default. Esta suite cobre o modo exato, entao ela o liga explicitamente — o default e a negacao
+# ficam em `test_t2761_prefix_exact.py`.
+EXACT = {"probe_prefix_hash_exact": True}
+
 
 def fnv_blocks(ids, block=BLK):
     h, out = 0xcbf29ce484222325, []
@@ -104,7 +109,7 @@ def follow(msgs, q):
 async def test_routes_to_slot_owner_and_sends_id_slot(env):
     a, b = Exp24Fake("a"), Exp24Fake("b")
     # b e pior em decode, mas tem o prefixo no slot 1
-    p = await env([a, b], [{"decode_tps": 100, "prefill_tps": 50}, {"decode_tps": 30, "prefill_tps": 50}], probe_slots_ttl_s=0)
+    p = await env([a, b], [{"decode_tps": 100, "prefill_tps": 50}, {"decode_tps": 30, "prefill_tps": 50}], probe_slots_ttl_s=0, **EXACT)
     base = conv(2000, "q1")
     prime(b, 1, base)
     st, backend, reason, _ = await p.chat(follow(base, "q2"), body={"max_tokens": 16})
@@ -128,7 +133,7 @@ async def test_cold_prompt_uses_cost_and_no_id_slot(env):
 
 async def test_apply_template_fallback_and_lru_cache(env):
     a = Exp24Fake("a", input_tokens=False)
-    p = await env([a], [{}], probe_slots_ttl_s=0)
+    p = await env([a], [{}], probe_slots_ttl_s=0, **EXACT)
     msgs = conv(600)
     prime(a, 0, msgs)
     await p.chat(follow(msgs, "x"))
@@ -142,7 +147,7 @@ async def test_apply_template_fallback_and_lru_cache(env):
 
 async def test_slots_timeout_is_ignored_not_fatal(env):
     a, b = Exp24Fake("a", slots_delay=2.0), Exp24Fake("b")
-    p = await env([a, b], [{"decode_tps": 100, "prefill_tps": 50}, {"decode_tps": 30, "prefill_tps": 50}], probe_slots_timeout_s=0.2, probe_slots_ttl_s=0)
+    p = await env([a, b], [{"decode_tps": 100, "prefill_tps": 50}, {"decode_tps": 30, "prefill_tps": 50}], probe_slots_timeout_s=0.2, probe_slots_ttl_s=0, **EXACT)
     base = conv(1000)
     prime(b, 0, base)
     st, backend, reason, _ = await p.chat(follow(base, "z"), body={"max_tokens": 8})
@@ -154,7 +159,7 @@ async def test_slots_timeout_is_ignored_not_fatal(env):
 
 async def test_backend_without_exp24_falls_back_to_mirror(env):
     plain, x = Fake("plain"), Exp24Fake("x")
-    p = await env([plain, x], [{"decode_tps": 100}, {"decode_tps": 30}], probe_slots_ttl_s=0)
+    p = await env([plain, x], [{"decode_tps": 100}, {"decode_tps": 30}], probe_slots_ttl_s=0, **EXACT)
     first = conv(1500, "q1")
     _, b1, _, _ = await p.chat(first)
     assert b1 == "plain" and p.app.probe.caps["plain"] is False and p.app.probe.caps["x"] is True
@@ -174,7 +179,7 @@ async def test_all_plain_backends_keep_old_behaviour(env):
 
 async def test_client_id_slot_is_not_overridden(env):
     a = Exp24Fake("a")
-    p = await env([a], [{}], probe_slots_ttl_s=0)
+    p = await env([a], [{}], probe_slots_ttl_s=0, **EXACT)
     base = conv(800)
     prime(a, 1, base)
     await p.chat(follow(base, "n"), body={"id_slot": 0})

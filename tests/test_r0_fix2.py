@@ -222,8 +222,11 @@ def test_r1_configs_scheduler_enabled_collectors_and_mutual_exclusion(config_rel
     assert sc.rx_sysfs_root == "/sys/bus/pci/devices/0000:85:00.0"
     assert sc.gpu_log_paths, f"{config_rel}: gpu_log_paths deve estar preenchido"
 
-    # Valida que RxSysfsThermalCollector le o caminho PCI direto (/sys/bus/pci/devices/0000:85:00.0)
-    pci_dir = tmp_path / "0000:85:00.0"
+    # Valida que RxSysfsThermalCollector le o caminho PCI direto (/sys/bus/pci/devices/0000:85:00.0).
+    # t2527: o diretorio FALSO nao precisa do nome PCI (`0000:85:00.0` tem `:`, proibido no
+    # Windows — era a unica razao das 3 falhas desta linha na baseline do Windows). O caminho
+    # de verdade continua sendo o da config, conferido acima.
+    pci_dir = tmp_path / "pci-dev"
     (pci_dir / "hwmon" / "hwmon0").mkdir(parents=True)
     (pci_dir / "device").write_text("0x744c\n", encoding="ascii")
     (pci_dir / "unique_id").write_text("0x2d4056c3af2f7817\n", encoding="ascii")

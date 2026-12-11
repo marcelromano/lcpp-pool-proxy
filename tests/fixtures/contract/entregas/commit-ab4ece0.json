@@ -1,0 +1,15 @@
+{
+  "schema": "pool-entrega/2",
+  "entrega": "commit-ab4ece0",
+  "base": "deploy/config-t2318-combined.yaml (o arquivo do deploy; diff contra deploy/config-t2275-gpu-window.yaml, a referencia das t2317/t2314)",
+  "motivo": "fila-pool-switch (ab4ece01a) ativada na viva em 10/12: as alavancas de tempo de troca entram so' no perfil on_demand do qwen4 - piso de entrada 120 s (a volta segue com min_switch_interval_s 300), Retry-After estimado pela mediana medida (90 s) e prefetch do GGUF enquanto a demanda espera. Quatro folhas novas; nenhuma folha existente muda de valor e nenhuma e' removida. Medicao: .wt/results/nat-pool-switch.md.",
+  "rollback": "remover as quatro folhas do perfil qwen4 em units.on_demand.profiles e rodar `pool-proxy.sh deploy`: volta ao comportamento anterior, sem tocar em engine, KV ou sessao.",
+  "added": [
+    "settings.units.on_demand.profiles.qwen4.entry_min_switch_interval_s",
+    "settings.units.on_demand.profiles.qwen4.prefetch_on_hold",
+    "settings.units.on_demand.profiles.qwen4.retry_after_estimate",
+    "settings.units.on_demand.profiles.qwen4.switch_estimate_s"
+  ],
+  "removed": [],
+  "changed": []
+}

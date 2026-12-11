@@ -57,8 +57,12 @@ def test_layout_of_le_explicito_e_o_sufixo_do_kv_layout():
     (contract(""), contract(L_A), False, False, "state_layout_unknown"),
     (contract(""), contract(L_A), True, True, ""),
     (V4, contract(L_A), False, False, "state_layout_unknown"),
-    # engine antigo (sem id): nada a comparar, comportamento anterior a t2405
-    (contract(L_A), contract(""), False, True, ""),
+    # t2597: o sentido espelhado NAO e' "nada a comparar". Blob com tag contra engine que
+    # declara o envelope v4 sem discriminante e' cold miss (o endpoint lacrado limpa o slot
+    # antes de o leitor nativo recusar). `allow_legacy` so' abre o rollout do sentido
+    # "blob sem id x engine com id"; nunca este.
+    (contract(L_A), contract(""), False, False, "state_layout_mismatch"),
+    (contract(L_A), contract(""), True, False, "state_layout_mismatch"),
     (contract(""), contract(""), False, True, ""),
 ])
 def test_check_layout(blob, engine, allow_legacy, ok, reason):

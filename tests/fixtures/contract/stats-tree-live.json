@@ -15,6 +15,20 @@
       "queued": "value",
       "ttl_s": "value"
     },
+    "amd-block-q4": {
+      "fenced": "value",
+      "inflight": "value",
+      "paused": "value",
+      "queued": "value",
+      "ttl_s": "value"
+    },
+    "mi50-inkling": {
+      "fenced": "value",
+      "inflight": "value",
+      "paused": "value",
+      "queued": "value",
+      "ttl_s": "value"
+    },
     "rtx3090-27b": {
       "fenced": "value",
       "inflight": "value",
@@ -36,6 +50,20 @@
       "queued": "value",
       "ttl_s": "value"
     },
+    "rtx3090-inkling-long": {
+      "fenced": "value",
+      "inflight": "value",
+      "paused": "value",
+      "queued": "value",
+      "ttl_s": "value"
+    },
+    "rtx3090-q4": {
+      "fenced": "value",
+      "inflight": "value",
+      "paused": "value",
+      "queued": "value",
+      "ttl_s": "value"
+    },
     "rx-27b": {
       "fenced": "value",
       "inflight": "value",
@@ -49,6 +77,148 @@
       "paused": "value",
       "queued": "value",
       "ttl_s": "value"
+    },
+    "rx-inkling": {
+      "fenced": "value",
+      "inflight": "value",
+      "paused": "value",
+      "queued": "value",
+      "ttl_s": "value"
+    }
+  },
+  "embed": {
+    "counters": {},
+    "dimension": "value",
+    "fallback": {
+      "counters": {},
+      "dimension": "value",
+      "fallback": "value",
+      "gate": {
+        "enabled": "value",
+        "free_mib": "value",
+        "junction_c": "value",
+        "max_junction_c": "value",
+        "min_free_inflight_mib": "value",
+        "min_free_mib": "value",
+        "probe_error": "value",
+        "probe_url": "value",
+        "reason": "value"
+      },
+      "inflight": "value",
+      "last_load_s": "value",
+      "loading": "value",
+      "models": {
+        "[]": "value"
+      },
+      "need_stop": "value",
+      "on_demand": {
+        "adopt_warm": "value",
+        "companion": "value",
+        "device": "value",
+        "enabled": "value",
+        "host": "value",
+        "idle_max_s": "value",
+        "idle_policy": "value",
+        "idle_s": "value",
+        "inference_s": "value",
+        "max_input_tokens": "value",
+        "max_queue": "value",
+        "name": "value",
+        "ready_s": "value",
+        "retry_after_s": "value",
+        "service": "value",
+        "setups": {
+          "[]": "empty"
+        },
+        "unit": "value",
+        "url": "value",
+        "wait_busy_s": "value",
+        "wait_s": "value",
+        "wait_window_s": "value"
+      },
+      "queued": "value",
+      "refusal": "value",
+      "requests": "value",
+      "retry_after_s": "value",
+      "wait": {
+        "budget_s": "value",
+        "busy_s": "value",
+        "series": {
+          "[]": "empty"
+        },
+        "window_s": "value"
+      },
+      "warm": "value",
+      "warm_guard": {
+        "alert": "value",
+        "companion": "value",
+        "free_mib": "value",
+        "low_samples": "value",
+        "min_free_mib": "value"
+      }
+    },
+    "gate": {
+      "enabled": "value",
+      "free_mib": "value",
+      "junction_c": "value",
+      "max_junction_c": "value",
+      "min_free_inflight_mib": "value",
+      "min_free_mib": "value",
+      "probe_error": "value",
+      "probe_url": "value",
+      "reason": "value"
+    },
+    "inflight": "value",
+    "last_load_s": "value",
+    "loading": "value",
+    "models": {
+      "[]": "value"
+    },
+    "need_stop": "value",
+    "on_demand": {
+      "adopt_warm": "value",
+      "companion": "value",
+      "device": "value",
+      "enabled": "value",
+      "host": "value",
+      "idle_max_s": "value",
+      "idle_policy": "value",
+      "idle_s": "value",
+      "inference_s": "value",
+      "max_input_tokens": "value",
+      "max_queue": "value",
+      "name": "value",
+      "ready_s": "value",
+      "retry_after_s": "value",
+      "service": "value",
+      "setups": {
+        "[]": "value"
+      },
+      "unit": "value",
+      "url": "value",
+      "wait_busy_s": "value",
+      "wait_s": "value",
+      "wait_window_s": "value"
+    },
+    "queued": "value",
+    "refusal": "value",
+    "requests": "value",
+    "retry_after_s": "value",
+    "wait": {
+      "budget_s": "value",
+      "busy_s": "value",
+      "series": {
+        "[]": "empty"
+      },
+      "window_s": "value"
+    },
+    "warm": "value",
+    "warm_guard": {
+      "alert": "value",
+      "companion": "value",
+      "free_mib": "value",
+      "low_samples": "value",
+      "min_free_mib": "value"
     }
   },
   "flags": {
@@ -57,7 +227,8 @@
     "handoff_tier": "value",
     "prefetch": "value",
     "prefetch_mode": "value",
-    "prefetch_wait_s": "value"
+    "prefetch_wait_s": "value",
+    "prefix_hash_exact": "value"
   },
   "health": {
     "amd-block-27b": {
@@ -65,6 +236,7 @@
       "absent_hold_s": "value",
       "healthy": "value",
       "last_ok_s": "value",
+      "loading_s": "value",
       "state": "value",
       "streak": "value"
     },
@@ -73,6 +245,25 @@
       "absent_hold_s": "value",
       "healthy": "value",
       "last_ok_s": "value",
+      "loading_s": "value",
+      "state": "value",
+      "streak": "value"
+    },
+    "amd-block-q4": {
+      "absent_after": "value",
+      "absent_hold_s": "value",
+      "healthy": "value",
+      "last_ok_s": "value",
+      "loading_s": "value",
+      "state": "value",
+      "streak": "value"
+    },
+    "mi50-inkling": {
+      "absent_after": "value",
+      "absent_hold_s": "value",
+      "healthy": "value",
+      "last_ok_s": "value",
+      "loading_s": "value",
       "state": "value",
       "streak": "value"
     },
@@ -81,6 +272,7 @@
       "absent_hold_s": "value",
       "healthy": "value",
       "last_ok_s": "value",
+      "loading_s": "value",
       "state": "value",
       "streak": "value"
     },
@@ -89,6 +281,7 @@
       "absent_hold_s": "value",
       "healthy": "value",
       "last_ok_s": "value",
+      "loading_s": "value",
       "state": "value",
       "streak": "value"
     },
@@ -97,6 +290,25 @@
       "absent_hold_s": "value",
       "healthy": "value",
       "last_ok_s": "value",
+      "loading_s": "value",
+      "state": "value",
+      "streak": "value"
+    },
+    "rtx3090-inkling-long": {
+      "absent_after": "value",
+      "absent_hold_s": "value",
+      "healthy": "value",
+      "last_ok_s": "value",
+      "loading_s": "value",
+      "state": "value",
+      "streak": "value"
+    },
+    "rtx3090-q4": {
+      "absent_after": "value",
+      "absent_hold_s": "value",
+      "healthy": "value",
+      "last_ok_s": "value",
+      "loading_s": "value",
       "state": "value",
       "streak": "value"
     },
@@ -105,6 +317,7 @@
       "absent_hold_s": "value",
       "healthy": "value",
       "last_ok_s": "value",
+      "loading_s": "value",
       "state": "value",
       "streak": "value"
     },
@@ -113,6 +326,16 @@
       "absent_hold_s": "value",
       "healthy": "value",
       "last_ok_s": "value",
+      "loading_s": "value",
+      "state": "value",
+      "streak": "value"
+    },
+    "rx-inkling": {
+      "absent_after": "value",
+      "absent_hold_s": "value",
+      "healthy": "value",
+      "last_ok_s": "value",
+      "loading_s": "value",
       "state": "value",
       "streak": "value"
     }
@@ -197,6 +420,13 @@
         "vram_used_gib": "value"
       }
     },
+    "cold_paid": {
+      "pending": "value",
+      "seconds": {
+        "[]": "empty"
+      }
+    },
+    "ctx_unreachable_rejects": "value",
     "duplicate_requests_blocked": "value",
     "enabled": "value",
     "gpu_windows": {
@@ -230,7 +460,9 @@
         "u-rx": "value"
       }
     },
+    "last_refusal": "value",
     "last_switch": "value",
+    "load_switch": "value",
     "migrations": {
       "cold_fallback": "value",
       "parked_v4": "value",
@@ -238,89 +470,402 @@
       "total": "value",
       "warm_v4": "value"
     },
-    "on_demand": {
-      "enabled": "value",
-      "fails": "value",
-      "members": {
+    "modular": {
+      "agree": "value",
+      "applied": "value",
+      "diverge": "value",
+      "divergences": "value",
+      "failed": "value",
+      "held_unnamed": "value",
+      "last": "value",
+      "mode": "value",
+      "named": {
         "[]": "value"
       },
-      "profiles": {
-        "[]": {
-          "back_demand_age_s": "value",
-          "back_demand_persist_s": "value",
-          "back_min_idle_s": "value",
-          "back_setup": "value",
-          "defer_max_s": "value",
-          "demand_age_s": "value",
-          "enabled": "value",
-          "fails": "value",
-          "flap_cooldown_left_s": "value",
-          "flap_cooldown_s": "value",
-          "flap_max_switches": "value",
-          "flap_window_s": "value",
-          "flapping": "value",
-          "hold": "value",
-          "idle_s": "value",
-          "last_error": "value",
-          "last_use_age_s": "value",
-          "members": {
-            "[]": "value"
-          },
-          "min_dwell_s": "value",
-          "min_switch_interval_s": "value",
-          "product": "value",
-          "retry_after_s": "value",
-          "setup": "value",
-          "switches_in_window": "value",
-          "wait_s": "value",
-          "waiting": "value"
-        }
+      "presets": {
+        "[]": "value"
       },
-      "waiting": "value"
+      "slots": {
+        "3090": {
+          "[]": "value"
+        },
+        "mi50": {
+          "[]": "value"
+        },
+        "par": {
+          "[]": "value"
+        },
+        "rx": {
+          "[]": "value"
+        }
+      }
     },
+    "on_demand": "value",
     "queue_depth": "value",
     "sessions_tracked": "value",
     "setup": "value",
     "setup_declared": "value",
+    "setup_pending": "value",
+    "shadow_plan": {
+      "blob_mib": "value",
+      "enabled": "value",
+      "ficaria": "value",
+      "last": "value",
+      "migraria": "value",
+      "mode": "value",
+      "por_motivo": {},
+      "prefill_s_evitado": "value",
+      "tmpfs_apos_mib": "value",
+      "turnos": "value"
+    },
+    "shadows": {
+      "kv_value": {
+        "blocked_by": {},
+        "blocked_by_modal": "value",
+        "configured": "value",
+        "decisions_since_boot": "value",
+        "evaluations": "value",
+        "quiet_s": "value",
+        "ticks": "value",
+        "would_refuse": "value"
+      },
+      "load_switch": {
+        "blocked_by": {},
+        "blocked_by_modal": "value",
+        "configured": "value",
+        "decisions_since_boot": "value",
+        "evaluations": "value",
+        "quiet_s": "value",
+        "ticks": "value"
+      },
+      "placement": {
+        "blocked_by": {},
+        "blocked_by_modal": "value",
+        "configured": "value",
+        "decisions_since_boot": "value",
+        "evaluations": "value",
+        "quiet_s": "value",
+        "ticks": "value"
+      }
+    },
+    "switch_cost": {
+      "failed": "value",
+      "gguf_prefetch": {
+        "fail": "value",
+        "fired": "value",
+        "last_error": "value",
+        "last_s": "value",
+        "ok": "value",
+        "skipped": "value"
+      },
+      "last_s": "value",
+      "ok": "value",
+      "p50_s": "value",
+      "p95_s": "value",
+      "switches": "value"
+    },
     "switch_modes": {
       "[]": "value"
     },
     "switching": "value",
+    "traffic": {
+      "active": {
+        "[]": "empty"
+      },
+      "agreement": {
+        "agree": "value",
+        "agree_ratio": "value",
+        "by_origin": {},
+        "disagree": "value",
+        "evaluated": "value",
+        "last": "value",
+        "no_decision": "value"
+      },
+      "blocked_by": "value",
+      "blocked_by_counts": {},
+      "cooldown_effective_s": "value",
+      "cooldown_left_s": "value",
+      "decisions_since_boot": "value",
+      "degraded": "value",
+      "demand": {},
+      "fails": "value",
+      "fallback_on_demand": "value",
+      "flap_until_s": "value",
+      "in_setup_age_s": "value",
+      "last_decision": "value",
+      "last_error": "value",
+      "last_tick_age_s": "value",
+      "limits": {
+        "active_min_share": "value",
+        "cooldown_s": "value",
+        "flap_max_swaps": "value",
+        "flap_window_s": "value",
+        "idle_s": "value",
+        "live_grace_s": "value",
+        "max_hold_s": "value",
+        "min_dwell_s": "value",
+        "settle_s": "value",
+        "share_min": "value",
+        "solo_min_requests": "value"
+      },
+      "misses": "value",
+      "misses_total": "value",
+      "mode": "value",
+      "owner": "value",
+      "policy": "value",
+      "profiles": {
+        "[]": {
+          "priority": "value",
+          "products": {
+            "[]": "value"
+          },
+          "setup": "value"
+        }
+      },
+      "rest_setup": "value",
+      "sessions": "value",
+      "setup": "value",
+      "shadow": "value",
+      "shadow_decisions": "value",
+      "shadow_holds": "value",
+      "switches": "value",
+      "switches_in_window": "value",
+      "target": "value",
+      "target_age_s": "value",
+      "ticks": "value",
+      "unserved_waiting": {},
+      "window": {
+        "min_samples": "value",
+        "sample_s": "value",
+        "samples": "value",
+        "window_s": "value"
+      }
+    },
     "vault": {
       "budget": {
         "budget_bytes": "value",
+        "checkpoint_bytes": "value",
+        "checkpoint_limits": {
+          "inkling": {
+            "max_bytes": "value",
+            "min_interval_s": "value"
+          }
+        },
+        "checkpoint_ok": "value",
         "declared": "value",
         "fits": "value",
         "handoff_slack_bytes": "value",
+        "host_cap_ok": "value",
         "low_session_max_bytes": "value",
         "min_free_bytes": "value",
         "min_free_source": "value",
+        "pool": {
+          "check": {
+            "ceilings_bytes": "value",
+            "declared": "value",
+            "elastic_bytes": "value",
+            "fits": "value",
+            "floors_bytes": "value",
+            "hard_floors_bytes": "value",
+            "ok": "value",
+            "tmpfs_bytes": "value",
+            "violations": {
+              "[]": "empty"
+            }
+          },
+          "classes": {
+            "checkpoints": {
+              "allowance_bytes": "value",
+              "ceiling_bytes": "value",
+              "declared_ceiling_bytes": "value",
+              "floor_bytes": "value",
+              "of": "value",
+              "usage_bytes": "value"
+            },
+            "low_session": {
+              "allowance_bytes": "value",
+              "ceiling_bytes": "value",
+              "declared_ceiling_bytes": "value",
+              "floor_bytes": "value",
+              "of": "value",
+              "usage_bytes": "value"
+            },
+            "parks": {
+              "allowance_bytes": "value",
+              "ceiling_bytes": "value",
+              "declared_ceiling_bytes": "value",
+              "floor_bytes": "value",
+              "of": "value",
+              "usage_bytes": "value"
+            },
+            "vault": {
+              "allowance_bytes": "value",
+              "ceiling_bytes": "value",
+              "declared_ceiling_bytes": "value",
+              "floor_bytes": "value",
+              "of": "value",
+              "usage_bytes": "value"
+            }
+          },
+          "elastic_bytes": "value",
+          "enabled": "value",
+          "handoff_slack_bytes": "value",
+          "hard_floors_bytes": "value",
+          "min_free_bytes": "value",
+          "pressure": "value",
+          "tmpfs_bytes": "value"
+        },
         "tmpfs_bytes": "value",
-        "vault_max_bytes": "value"
+        "vault_max_bytes": "value",
+        "virtual_host_cap_bytes": "value",
+        "virtual_host_cap_declared": "value"
       },
       "bytes": "value",
       "cold": {
         "bytes": "value",
+        "bytes_by_level": {},
+        "bytes_by_tier": {
+          "cold": "value",
+          "dup": "value",
+          "hot": "value",
+          "unique": "value"
+        },
         "cap_bytes": "value",
+        "codec": "value",
+        "codec_backend": {
+          "backend": "value",
+          "detail": "value",
+          "enforced": "value",
+          "env": "value",
+          "keys": {
+            "[]": "empty"
+          },
+          "missing": {
+            "[]": "empty"
+          },
+          "native": "value",
+          "native_error": "value",
+          "native_path": "value",
+          "numpy": "value",
+          "numpy_version": "value",
+          "ok": "value",
+          "requirement": "value",
+          "state": "value"
+        },
+        "codec_bytes_in": "value",
+        "codec_bytes_out": "value",
+        "codec_checkpoint_bytes_dropped": "value",
+        "codec_checkpoints": "value",
+        "codec_checkpoints_dropped": "value",
+        "codec_fallbacks": "value",
+        "codec_laps_max": "value",
+        "codec_laps_over_2": "value",
+        "codec_no_backend": "value",
+        "codec_promotes": "value",
+        "codec_recurrent": "value",
+        "codec_recurrent_bytes_in": "value",
+        "codec_recurrent_bytes_out": "value",
+        "codec_refusals": "value",
+        "codec_verbatim_blocks": {
+          "[]": "empty"
+        },
+        "codec_writes": "value",
+        "costs": {
+          "demote_mbps": {},
+          "promote_mbps": {}
+        },
         "demotions": "value",
+        "descent_bytes": "value",
+        "descent_enabled": "value",
+        "descent_failures": "value",
+        "descent_time_s": "value",
+        "descents": "value",
         "dir": "value",
+        "dup_reclaimed_bytes": "value",
         "enabled": "value",
         "expired": "value",
         "failed": "value",
         "failures": "value",
+        "floor_refusals": "value",
+        "floor_refused_bytes": "value",
         "generations": "value",
+        "inflight": "value",
+        "inflight_peak": "value",
+        "inflight_refusals": "value",
+        "io_threads": "value",
+        "io_threads_alive": "value",
+        "keep_after_promote": "value",
         "last_error": "value",
+        "levels": {
+          "[]": {
+            "bytes": "value",
+            "cap_bytes": "value",
+            "demote_mbps": "value",
+            "descended_in_bytes": "value",
+            "descended_out_bytes": "value",
+            "dir": "value",
+            "floor_ok": "value",
+            "free_bytes": "value",
+            "generations": "value",
+            "level": "value",
+            "min_free_bytes": "value",
+            "pending_bytes": "value",
+            "promote_mbps": "value",
+            "promotes": "value",
+            "writes": "value"
+          }
+        },
+        "max_generation_bytes": "value",
+        "max_inflight": "value",
+        "offload_min_priority": "value",
         "pending_bytes": "value",
+        "pending_peak_bytes": "value",
+        "prefetch": {
+          "hits": "value",
+          "misses": "value",
+          "requests": "value"
+        },
+        "prefetch_by_trigger": {},
+        "prefetch_on_wait": "value",
+        "prefetch_wait_s": "value",
+        "priority_refusals": "value",
+        "promote_copy": {
+          "max_s": "value",
+          "n": "value",
+          "p50_s": "value",
+          "p95_s": "value",
+          "p99_s": "value"
+        },
+        "promote_timeouts": "value",
+        "promote_wait": {
+          "max_s": "value",
+          "n": "value",
+          "p50_s": "value",
+          "p95_s": "value",
+          "p99_s": "value"
+        },
         "promotions": "value",
+        "protected_copy_fraction": "value",
         "quarantined": "value",
+        "queued": {},
         "recovered": "value",
-        "ttl_s": "value"
+        "reread_mismatches": "value",
+        "superseded": "value",
+        "trim_refusals": "value",
+        "trim_writes": "value",
+        "ttl_s": "value",
+        "verify_digest": "value",
+        "verify_reread": "value",
+        "write_refusals": "value",
+        "write_through": "value"
       },
       "deferred": {
         "lru_admission": "value",
         "lru_bytes": "value",
         "min_park_tokens": "value",
         "orphan": "value",
+        "purge": "value",
+        "purge_contract": "value",
         "ttl": "value",
         "unlink_failed": "value"
       },
@@ -342,6 +887,14 @@
           "bytes": "value",
           "n": "value"
         },
+        "purge": {
+          "bytes": "value",
+          "n": "value"
+        },
+        "purge_contract": {
+          "bytes": "value",
+          "n": "value"
+        },
         "ttl": {
           "bytes": "value",
           "n": "value"
@@ -354,6 +907,15 @@
       "floor": {
         "bytes": "value",
         "source": "value"
+      },
+      "guard": {
+        "dirs": {
+          "[]": "empty"
+        },
+        "disabled": "value",
+        "line": "value",
+        "reason": "value",
+        "state": "value"
       },
       "index": {
         "enabled": "value",
@@ -368,6 +930,28 @@
       },
       "index_restored": "value",
       "max_bytes": "value",
+      "purge": {
+        "auto": {
+          "bytes": "value",
+          "contracts": {
+            "[]": "empty"
+          },
+          "enabled": "value",
+          "last": "value",
+          "reason": "value",
+          "requests": "value",
+          "sessions": "value",
+          "stale_bytes": "value",
+          "stale_sessions": "value"
+        },
+        "bytes": "value",
+        "filters": {
+          "[]": "value"
+        },
+        "last": "value",
+        "requests": "value",
+        "sessions": "value"
+      },
       "saves": {
         "ok": "value",
         "refused": {
@@ -382,7 +966,32 @@
       "sessions": "value",
       "snapshots": "value",
       "sweep_s": "value",
-      "ttl_s": "value"
+      "ttl_s": "value",
+      "value": {
+        "band_w_slow": {},
+        "configured": "value",
+        "enabled": "value",
+        "min_score": "value",
+        "prefill_tps": {},
+        "rhythm_persisted": "value",
+        "tracked": "value",
+        "write_mbps": "value"
+      },
+      "value_shadow": {
+        "blocked_by": {},
+        "blocked_by_modal": "value",
+        "calls": "value",
+        "configured": "value",
+        "decisions": "value",
+        "enabled": "value",
+        "evaluations": "value",
+        "kinds": {},
+        "mode": "value",
+        "probe_bytes": "value",
+        "quiet_s": "value",
+        "selection": {},
+        "would_refuse_total": "value"
+      }
     },
     "virtual_slots": {
       "enabled": "value",
@@ -407,6 +1016,8 @@
       "sessions_state": {},
       "slots_view_timeouts": {},
       "stats": {
+        "adopted": "value",
+        "discarded_empty": "value",
         "discarded_small": "value",
         "evictions": "value",
         "park_failures": "value",
@@ -418,6 +1029,137 @@
         "restores": "value"
       }
     }
+  },
+  "seats": {
+    "backends": {
+      "amd-block-27b": {
+        "free": "value",
+        "last_ceiling_s": "value",
+        "refusals_lost": "value",
+        "seats": "value",
+        "source": "value",
+        "used": "value",
+        "waits_ok": "value",
+        "waits_timeout": "value"
+      },
+      "amd-block-35b": {
+        "free": "value",
+        "last_ceiling_s": "value",
+        "refusals_lost": "value",
+        "seats": "value",
+        "source": "value",
+        "used": "value",
+        "waits_ok": "value",
+        "waits_timeout": "value"
+      },
+      "amd-block-q4": {
+        "free": "value",
+        "last_ceiling_s": "value",
+        "refusals_lost": "value",
+        "seats": "value",
+        "source": "value",
+        "used": "value",
+        "waits_ok": "value",
+        "waits_timeout": "value"
+      },
+      "mi50-inkling": {
+        "free": "value",
+        "last_ceiling_s": "value",
+        "refusals_lost": "value",
+        "seats": "value",
+        "source": "value",
+        "used": "value",
+        "waits_ok": "value",
+        "waits_timeout": "value"
+      },
+      "rtx3090-27b": {
+        "free": "value",
+        "last_ceiling_s": "value",
+        "refusals_lost": "value",
+        "seats": "value",
+        "source": "value",
+        "used": "value",
+        "waits_ok": "value",
+        "waits_timeout": "value"
+      },
+      "rtx3090-35b": {
+        "free": "value",
+        "last_ceiling_s": "value",
+        "refusals_lost": "value",
+        "seats": "value",
+        "source": "value",
+        "used": "value",
+        "waits_ok": "value",
+        "waits_timeout": "value"
+      },
+      "rtx3090-inkling": {
+        "free": "value",
+        "last_ceiling_s": "value",
+        "refusals_lost": "value",
+        "seats": "value",
+        "source": "value",
+        "used": "value",
+        "waits_ok": "value",
+        "waits_timeout": "value"
+      },
+      "rtx3090-inkling-long": {
+        "free": "value",
+        "last_ceiling_s": "value",
+        "refusals_lost": "value",
+        "seats": "value",
+        "source": "value",
+        "used": "value",
+        "waits_ok": "value",
+        "waits_timeout": "value"
+      },
+      "rtx3090-q4": {
+        "free": "value",
+        "last_ceiling_s": "value",
+        "refusals_lost": "value",
+        "seats": "value",
+        "source": "value",
+        "used": "value",
+        "waits_ok": "value",
+        "waits_timeout": "value"
+      },
+      "rx-27b": {
+        "free": "value",
+        "last_ceiling_s": "value",
+        "refusals_lost": "value",
+        "seats": "value",
+        "source": "value",
+        "used": "value",
+        "waits_ok": "value",
+        "waits_timeout": "value"
+      },
+      "rx-flashnext": {
+        "free": "value",
+        "last_ceiling_s": "value",
+        "refusals_lost": "value",
+        "seats": "value",
+        "source": "value",
+        "used": "value",
+        "waits_ok": "value",
+        "waits_timeout": "value"
+      },
+      "rx-inkling": {
+        "free": "value",
+        "last_ceiling_s": "value",
+        "refusals_lost": "value",
+        "seats": "value",
+        "source": "value",
+        "used": "value",
+        "waits_ok": "value",
+        "waits_timeout": "value"
+      }
+    },
+    "enabled": "value",
+    "lost_total": "value",
+    "max_s": "value",
+    "min_s": "value",
+    "refused_total": "value",
+    "retries": "value",
+    "switch_s": "value"
   },
   "startup": {},
   "stt": {

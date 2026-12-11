@@ -1,0 +1,12 @@
+{
+  "schema": "pool-entrega/2",
+  "entrega": "t2471",
+  "base": "deploy/config-t2275-gpu-window.yaml (referencia da t2275; diff do arquivo do deploy)",
+  "motivo": "t2471/F-184 — orçamento de espera do STT por motivo (D-01) e política do sidecar quente (D-02). Três folhas novas no bloco `settings.stt.on_demand`; nada mais na config muda.",
+  "rollback": "reverter as folhas desta entrega na config do deploy (o valor anterior e o da viva/referencia citada no motivo).",
+  "added": [
+    "settings.stt.on_demand.idle_policy",
+    "settings.stt.on_demand.wait_busy_s",
+    "settings.stt.on_demand.wait_s"
+  ]
+}

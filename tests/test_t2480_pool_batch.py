@@ -427,7 +427,8 @@ async def test_a_deterministic_hang_still_fails_closed_after_the_second_attempt(
         # o que NAO concluiu (`sessions`, que estava em voo, e tudo depois) fica pendente
         # t2503/F-298: `vault` (indice duravel do cofre) entrou ENTRE `session` e `tiers` e
         # conclui: e' o unico passo novo antes do que estava em voo.
-        concluidas = ('counters', 'session', 'vault', 'tiers')
+        # F-424/t2523: `guard` e' a PRIMEIRA etapa (linha de boot do cofre) e tambem conclui.
+        concluidas = ('guard', 'counters', 'session', 'vault', 'tiers')
         assert app.startup['stages_pending'] == [
             n for n, _ in app._start_steps() if n not in concluidas]
         assert app.startup['stages_done'] == list(concluidas)
@@ -462,7 +463,9 @@ def test_start_steps_declare_the_retryable_units():
     """A lista e' o contrato do retry: nomes estaveis, cada um com a sua funcao."""
     app = object.__new__(appmod.App)
     nomes = [n for n, _ in app._start_steps()]
-    assert nomes[0] == 'counters' and nomes[-1] == 'ready'
+    # F-424/t2523: `guard` e' a PRIMEIRA etapa (linha de boot do cofre no journal/
+    # `/stats.startup`), e `ready` continua sendo a ultima.
+    assert nomes[0] == 'guard' and nomes[1] == 'counters' and nomes[-1] == 'ready'
     for obrigatoria in ('sessions', 'scheduler.reconcile', 'testjobs.start'):
         assert obrigatoria in nomes
     # `modes.start`/`background.start`/`scheduler.start`/`swap35.start` sao SINCRONAS: e'

@@ -1,6 +1,8 @@
 import asyncio
+import json
 import os
 from pathlib import Path
+import sys
 import tempfile
 
 import aiohttp
@@ -9,6 +11,21 @@ from aiohttp import web
 
 from pool_proxy import config as cfgmod
 from pool_proxy.app import App
+
+# F-449/t2529: a fixture autouse `threads_e_audit_do_plugin` (registrada aqui por import)
+# fecha as threads `kvtier-audit` que cada teste do plugin deixava no ar, e — com
+# `POOL_TEST_THREADS=1` — mede `threading.active_count()` por teste e imprime o mapa no fim.
+# O defeito e a medicao estao documentados em `tests/threads_probe.py`.
+from threads_probe import threads_e_audit_do_plugin  # noqa: F401  (fixture autouse)
+
+#: t2527/F-400: `parkpipe` (o dono do preset do parque, `preset_contract`) mora em
+#: `scripts/build-registry/`, FORA do pacote do pool. Dois testes de contrato do parque
+#: (t2143-u-hip-35b, t2179-hip27b) o importam; sem esta linha o import dependia de quem roda
+#: ter a raiz no `PYTHONPATH` — foi o que reprovou no venv limpo do CT (t2520 §3, grupo 3).
+#: Na arvore publica a pasta nao existe e o `importorskip` daqueles testes pulam com motivo.
+_BUILD_REGISTRY = Path(__file__).resolve().parents[3] / "scripts" / "build-registry"
+if _BUILD_REGISTRY.is_dir() and str(_BUILD_REGISTRY) not in sys.path:
+    sys.path.insert(0, str(_BUILD_REGISTRY))
 
 # Logs de request vao para arquivo temporario; sem isso a suite escreve no caminho de producao.
 os.environ["POOL_REQUEST_LOG"] = str(Path(tempfile.mkdtemp(prefix="pool-proxy-test-reqlog-")) / "request-log.jsonl")
@@ -22,37 +39,71 @@ if "POOL_PROXY_STATE_DIR" not in os.environ:
 #: passos de refatoracao existe a suite rapida: `pytest -q -m fast`, que exclui o que
 #: depende de parede e mantem o que verifica as camadas em movimento.
 #:
-#: Um **dono**: a lista abaixo. Marcador por arquivo espalhado em 20 arquivos envelhece
-#: sem ninguem ver; aqui o motivo esta escrito ao lado, e `tests/test_suite_layout.py`
-#: reprova quando um arquivo da lista deixa de existir.
+#: F-401 (t2518): o **dono** da lista deixou de ser este arquivo e passou a ser o dado
+#: `tests/cortados.json` — arquivo, motivo, segundos medidos, plataforma da medicao e data
+#: de revisao. Duas consequencias que o dict nao dava:
 #:
-#: Medido em 2026-11-30 (`--junit-xml`, por arquivo, Windows): total 333 s.
-SLOW_FILES: dict[str, str] = {
-    # --- subprocesso/sysfs com espera de parede: nada a ver com a refatoracao do pool ---
-    "tests/test_t2143_u_hip_35b.py": "67 s — wrapper HIP: subprocesso + espera de VRAM/contrato",
-    "tests/test_t2179_hip27b.py": "54 s — idem (27B), mesmos timeouts do wrapper",
-    "tests/test_t2119_u_rx.py": "41 s — gate termico da RX: amostras de sysfs/placa",
-    "tests/test_t2165_hip35b_slotops.py": "24 s — slot-ops contra engine falsa com ledger",
-    # --- handoff/dreno/retry: esperam o relogio de verdade de proposito ---
-    "tests/test_t2405_state_layout.py": "17 s — layout de estado: criacao/sweep de arquivos",
-    "tests/test_pool.py": "13 s — ponta a ponta com backend falso (health/retry de parede)",
-    "tests/test_modes.py": "12 s — troca de modelo no router falso (espera de status)",
-    "tests/test_t2447_stt_hedge.py": "12 s — hedge do STT: corrida de relogio real",
-    "tests/test_t2460_pool_batch.py": "7 s — batch vs interativo: espera de admissao",
-    "tests/test_t2441_stt_wait.py": "6 s — janela de espera do STT",
-    "tests/test_handoff.py": "6 s — handoff: estagios com timeout",
-    "tests/test_t2480_pool_batch.py": "5 s — batch: espera de watchdog",
-    "tests/test_handoff_router.py": "5 s — transporte do handoff contra router falso",
-    "tests/test_t2471_pool_policy.py": "5 s — politica de admissao com relogio real",
-    "tests/test_t2474_stt_failover.py": "4 s — failover do STT (timeout de leg)",
-    "tests/test_low_priority.py": "4 s — faixa low: idle/espera de parede",
-    "tests/test_contention.py": "4 s — contencao: espera de liberacao",
-    "tests/test_drain.py": "4 s — dreno: TTL/lease de parede",
-    "tests/test_t2151_http_health.py": "3 s — coletor de saude HTTP com intervalo real",
-    "tests/test_postsave.py": "3 s — escritor pos-resposta esperando o job",
-    "tests/test_t1856_repro.py": "2 s — fence de KV sujo com poll de parede",
-    "tests/test_state_contract.py": "2 s — contrato de estado com timeouts",
+#: * a lista tem **validade** (`revisao` + `validade_dias`): `tests/test_cortados.py` reprova
+#:   quando vence, entao "cortado para sempre" custa uma revisao, nao um esquecimento;
+#: * a medida e' **medida** (`tools/revisar_lentos.py`), nao um numero escrito a mao no
+#:   comentario — drift entre declarado e medido vira aviso do runner.
+#:
+#: Nada muda para o pytest: `SLOW_FILES` continua sendo `{arquivo: motivo}` e e' derivado do
+#: JSON (uma fonte so'; o guarda reprova se o JSON e o conftest divergirem).
+CORTADOS = json.loads((Path(__file__).resolve().parent / "cortados.json")
+                      .read_text(encoding="utf-8"))
+SLOW_FILES: dict[str, str] = {arquivo: str(entrada.get("motivo") or "")
+                              for arquivo, entrada in CORTADOS["arquivos"].items()}
+
+#: F-274 (t2518): arquivos que **exercem o plugin** de KV em tiers diretamente (importam
+#: `kvtiers`/`kvtier_ledger`/`kvtier_worker`/`vaultcold`/`vaultindex`, ou montam o `App` com
+#: o D2 ligado). O plugin e' opcional e POSIX (`kvtiers` importa `fcntl`): a marcacao `plugin`
+#: e' a classificacao e a lista; onde `fcntl` nao existe o conftest **pula** esses itens com
+#: o motivo escrito (o plugin so' roda no CT — e' la' que a medicao oficial acontece).
+PLUGIN_FILES: dict[str, str] = {
+    "tests/test_t1690_privacy_kvtier.py": "privacidade do KV no TierStore (importa kvtiers)",
+    "tests/test_t1754_tier_isolation.py": "isolamento do D2 com o App ligado (kvtiers)",
+    "tests/test_t1780_tier_phases.py": "fases do tier (kvtiers/ledger/worker)",
+    "tests/test_t1782_stat_verify_demote_lock.py": "verify/lock do demote (kvtiers/ledger)",
+    "tests/test_t1784_handoff_tier_prefetch.py": "pre-busca do tier (kvtiers/ledger)",
+    "tests/test_t2529_audit_threads.py": "thread do audit do TierStore: sobe e morre no stop (kvtiers)",
+    "tests/test_t2503_vault_cold.py": "cofre frio: ColdVault + VaultIndex (plugin)",
+    "tests/test_t2720_cold_hash.py": "digest do frio na propria copia (ColdVault + ledger)",
+    "tests/test_t2509_vault_saves.py": "historico de despejos do indice duravel (plugin)",
 }
+
+
+def _has_fcntl() -> bool:
+    try:
+        import fcntl  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+#: Subconjunto de `PLUGIN_FILES` que **precisa de POSIX**: esses importam (direto ou via
+#: boot do `App` com o D2 ligado) o `kvtiers`, que usa `fcntl`. Sem `fcntl` os itens ficam
+#: `skipped` com o motivo escrito — nao "falham por ambiente".
+#:
+#: A outra metade do plugin (`vaultcold`/`vaultindex`) e' portavel e continua rodando no
+#: Windows: um plugin nao-POSIX nao tem por que perder cobertura.
+PLUGIN_POSIX_ONLY: tuple[str, ...] = (
+    "tests/test_t1690_privacy_kvtier.py",
+    "tests/test_t1754_tier_isolation.py",
+    "tests/test_t1780_tier_phases.py",
+    "tests/test_t1782_stat_verify_demote_lock.py",
+    "tests/test_t1784_handoff_tier_prefetch.py",
+    "tests/test_t2529_audit_threads.py",
+)
+
+#: F-412/t2519#2: `tests/test_estrutura_f1.py` SAIU de `PLUGIN_FILES`/POSIX-only. O arquivo
+#: inteiro era pulado no Windows porque UM caso importa o `kvtiers`; os outros tres (snapshot
+#: de contrato do `Settings`, config viva, tabela de rotas) rodam em qualquer plataforma. Com
+#: o pulo por arquivo o `Settings` apodreceu de 106 para 115 campos e a tabela de rotas ficou
+#: sem as rotas do STT sem ninguem ver: agora o `importorskip("fcntl")` e' do CASO do plugin.
+
+PLUGIN_SKIP_REASON = ("plugin de KV em tiers: este arquivo importa o `kvtiers` (fcntl) e "
+                      "roda no control-host/Linux, nao no Windows")
 
 #: S26 (RESTRUCTURE §4, onda 5): **intencao** de cada arquivo de teste.
 #:
@@ -74,6 +125,7 @@ SLOW_FILES: dict[str, str] = {
 INTEGRATION_FILES: dict[str, str] = {
     # -- sobe o pool inteiro (App + servidor HTTP ou so' o build) --
     "tests/test_pool.py": "ponta a ponta com backend falso",
+    "tests/test_f106_media.py": "midia F-106 contra estudio/ComfyUI falsos (TestServer)",
     "tests/test_metrics_integration.py": "middleware + endpoints do App",
     "tests/test_metrics_gates.py": "gates do App com engine falsa",
     "tests/test_handoff.py": "handoff com transporte real (estagios/timeout)",
@@ -90,6 +142,9 @@ INTEGRATION_FILES: dict[str, str] = {
     "tests/test_json_object.py": "resposta JSON do App",
     "tests/test_estrutura_f1.py": "monta o App para checar composicao",
     "tests/test_contract_surface.py": "superficie do App montado com a config viva",
+    # F-300/t2497#2: contrato proprio da migracao e do setup (sobe o App minimo do
+    # `/pool/setup` com `TestServer`, como o `test_t2160_setups` de onde vem os duplos)
+    "tests/test_contract_migration_setup.py": "contrato HTTP do /pool/setup (servidor falso)",
     "tests/test_t1690_privacy_kvtier.py": "privacidade do KV com App+ledger (POSIX)",
     "tests/test_t1754_tier_isolation.py": "isolamento de tier com App",
     "tests/test_t1780_tier_phases.py": "fases do tier com App (POSIX)",
@@ -125,7 +180,30 @@ INTEGRATION_FILES: dict[str, str] = {
     "tests/test_t2480_pool_batch.py": "batch com watchdog",
     "tests/test_t2511_stats_values.py": "valores do /stats montado com a config viva",
     "tests/test_t2511_stop_session.py": "ciclo de vida do App (stop)",
+    "tests/test_t2513_engine_client.py": "cliente unico de engine contra engine falsa",
+    "tests/test_t2654_embed.py": "embedder sob demanda (App + engine de embedding falsa)",
+    "tests/test_t2514_http_return_reason.py": "motivo da volta do setup por HTTP (App + engines falsas)",
+    "tests/test_t2520_pool_contention.py": "contencao em 2 slots (App + engines falsas, socket/HTTP)",
+    "tests/test_t2520_logredact.py": "redacao de cabecalho no journal ponta a ponta (socket cru)",
+    "tests/test_t2589_admissao_vitima.py": "admissao da vitima ociosa com App + engines falsas",
+    "tests/test_t2597_state_layout_symmetry.py": "layout simetrico do blob x engine (App + engine falsa, sessoes virtuais)",
+    # t2653/F-523: politica do descarte do cofre no scheduler + a rota HTTP num App real
+    "tests/test_t2653_vault_purge.py": "descarte do cofre (scheduler + /pool/vault/purge no App)",
+    "tests/test_t2605_posse_board_cofre.py": "invariante de posse board x cofre (App + engines falsas, despacho/migracao/reconcile)",
+    "tests/test_t2720_seats.py": "admissao por assento (App + engines falsas: recusa/retentativa de assento)",
     "tests/test_testjobs_executor.py": "executor HTTP de jobs (servidor falso)",
+    # F-719/t2862: recusa nomeada do /pool/setup (TestServer) + restore/reconciliacao no
+    # scheduler com a janela gpu-run falsa
+    "tests/test_t2862_restore_declarado.py":
+        "recusa nomeada da troca e volta ao setup declarado (App + janela falsa)",
+    # t2876/L3: `GET /pool/plan` no App (TestServer: auth do /stats) + scheduler com a
+    # janela gpu-run falsa e o despacho real como prova de equivalencia
+    "tests/test_t2876_pool_plan.py":
+        "previsao read-only da decisao (App + janela falsa + submit real)",
+    # t2877/L1: espera in-band (200 + SSE de posicao) com backend falso, engine falso e o
+    # caminho do `GlobalScheduler` reduzido a um scheduler minimo
+    "tests/test_t2877_wait_stream.py":
+        "espera in-band: chunk, emenda, recusa tardia e flag desligada (App + backend falso)",
 }
 
 
@@ -138,13 +216,22 @@ def pytest_collection_modifyitems(config, items):
 
     S26 acrescenta a **intencao** (`unit`/`integration`/`bench`) pela mesma regra: um dono
     so' (`INTEGRATION_FILES`) e o resto derivado pelo caminho.
+
+    F-274 acrescenta a marcacao `plugin` (a lista `PLUGIN_FILES`): o plugin de KV em tiers
+    tem marcador proprio e **so' roda onde existe `fcntl`** — no Windows os itens ficam
+    `skipped` com o motivo escrito, em vez de falharem por ambiente.
     """
     root = Path(__file__).resolve().parent.parent
+    plugin_ok = _has_fcntl()
     for item in items:
         try:
             relative = item.path.resolve().relative_to(root).as_posix()
         except ValueError:          # teste fora da arvore (nao deveria existir)
             relative = ""
+        if relative in PLUGIN_FILES:
+            item.add_marker(pytest.mark.plugin)
+            if not plugin_ok and relative in PLUGIN_POSIX_ONLY:
+                item.add_marker(pytest.mark.skip(reason=PLUGIN_SKIP_REASON))
         if relative in SLOW_FILES or "slow" in item.keywords:
             item.add_marker(pytest.mark.slow)
         else:

@@ -1,4 +1,5 @@
 [
+  "pool_admission_by_seat",
   "pool_affinity_result_total",
   "pool_affinity_route_total",
   "pool_backend_up",
@@ -30,6 +31,14 @@
   "pool_requests_total",
   "pool_route_decisions_total",
   "pool_schema_normalizations_total",
+  "pool_seat_lost_total",
+  "pool_seat_wait_seconds",
+  "pool_seat_wait_seconds_count",
+  "pool_seat_wait_seconds_sum",
+  "pool_seat_waits_total",
+  "pool_seats_free",
+  "pool_seats_total",
+  "pool_seats_used",
   "pool_service_seconds_avg",
   "pool_ttft_p95_seconds"
 ]

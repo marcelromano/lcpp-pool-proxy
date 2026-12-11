@@ -1,0 +1,24 @@
+# Fixture PROPRIA da t2729 — forma de uma config **antiga** (anterior a t2503): o cofre declara
+# so' `max_bytes`/`ttl_s`/`sweep_s`, SEM `tmpfs_bytes`. Existe para o teste
+# `test_t2503_vault_cold.py::test_orcamento_sem_tamanho_declarado_nao_quebra_config_antiga`
+# continuar cobrindo a regra de rollback ("`tmpfs_bytes: 0` = mount nao declarado, orcamento
+# inerte") sem depender da config VIVA: a viva passou a DECLARAR o mount em 05/12 (t2724), e um
+# teste que lê a viva deixaria de exercitar o caminho antigo no dia seguinte.
+#
+# Os numeros sao os da conta antiga de rollback (t2155/t2503): cofre de 20 GiB e a faixa
+# `low_session` no teto de 20 GiB — os dois juntos NAO caberiam em 32 GiB, e e' exatamente por
+# isso que a validacao so' roda quando o mount e' declarado.
+models: ["local/pool"]
+backends:
+  - name: rtx3090-27b
+    url: http://127.0.0.1:8001
+    np: 1
+    ctx_max: 131072
+settings:
+  low_session_max_bytes: 21474836480
+  units:
+    scheduler:
+      vault:
+        max_bytes: 21474836480
+        ttl_s: 21600
+        sweep_s: 30

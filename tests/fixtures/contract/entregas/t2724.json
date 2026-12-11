@@ -1,0 +1,33 @@
+{
+  "schema": "pool-entrega/2",
+  "entrega": "t2724",
+  "base": "deploy/config-t2275-gpu-window.yaml (referencia da t2275; diff do arquivo do deploy)",
+  "motivo": "t2724 (dono, 05/12) — orçamento ÚNICO do tmpfs por classes (`pool_proxy/config/vaultpool.py`): os pisos duros (folga do handoff legado + folga viva do save) saem dos 32 GiB declarados e o resto vira área elástica com piso/teto por classe; `parks` (sessões virtuais) e `checkpoints` são FATIAS do cofre e nunca somam por fora — é isso que torna impossível o teto de 20 GiB de parks no cofre de 8 GiB (t2716 #2) e desliga o canário G4b. `vault.value.enabled: false` é a retenção por valor: o replay da t2724 mede 34 % pior sob escassez extrema, então nasce OFF. ROLLBACK: `pool.enabled: false` (volta a conta da t2720, sem restart de engine/placa) e `virtual_slots.enabled: true` com teto de parks que caiba no cofre.",
+  "rollback": "`pool.enabled: false` (volta a conta da t2720, sem restart de engine/placa) e `virtual_slots.enabled: true` com teto de parks que caiba no cofre.",
+  "added": [
+    "settings.units.scheduler.vault.handoff_slack_bytes",
+    "settings.units.scheduler.vault.min_free_bytes",
+    "settings.units.scheduler.vault.pool.classes.checkpoints.ceiling_bytes",
+    "settings.units.scheduler.vault.pool.classes.checkpoints.of",
+    "settings.units.scheduler.vault.pool.classes.low_session.floor_bytes",
+    "settings.units.scheduler.vault.pool.classes.parks.of",
+    "settings.units.scheduler.vault.pool.classes.vault.floor_bytes",
+    "settings.units.scheduler.vault.pool.enabled",
+    "settings.units.scheduler.vault.pool.handoff_slack_bytes",
+    "settings.units.scheduler.vault.pool.min_free_bytes",
+    "settings.units.scheduler.vault.pool.tmpfs_bytes",
+    "settings.units.scheduler.vault.tmpfs_bytes",
+    "settings.units.scheduler.vault.value.enabled"
+  ],
+  "changed": [
+    {
+      "caminho": "settings.units.scheduler.virtual_slots.enabled",
+      "antes": true,
+      "depois": false,
+      "bases": [
+        "live-control-host",
+        "canario-g4b"
+      ]
+    }
+  ]
+}

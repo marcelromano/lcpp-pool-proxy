@@ -1,0 +1,38 @@
+{
+  "schema": "pool-entrega/2",
+  "entrega": "t2487",
+  "base": "deploy/config-t2275-gpu-window.yaml (referencia da t2275; diff do arquivo do deploy)",
+  "motivo": "t2487 — as 19 folhas do setup `S-INK-35` (Inkling na 3090 + 35B do S-MIX INTACTO no par AMD; o 27B fica indisponivel) e da histerese da volta do `on_demand` que fecha o flapping de 29/11 (4 trocas em 9 min). A folha `profiles.inkling.setup` MUDA de valor (`S-INK` -> `S-INK-35`) — ver `changed`.",
+  "rollback": "reverter as folhas desta entrega na config do deploy (o valor anterior e o da viva/referencia citada no motivo).",
+  "added": [
+    "settings.units.modes.S-INK-35.block",
+    "settings.units.modes.S-INK-35.description",
+    "settings.units.modes.S-INK-35.placements.35b.backend",
+    "settings.units.modes.S-INK-35.placements.35b.ctx",
+    "settings.units.modes.S-INK-35.placements.35b.model",
+    "settings.units.modes.S-INK-35.placements.35b.product",
+    "settings.units.modes.S-INK-35.placements.35b.units.0",
+    "settings.units.modes.S-INK-35.placements.35b.units.1",
+    "settings.units.modes.S-INK-35.placements.inkling.backend",
+    "settings.units.modes.S-INK-35.placements.inkling.ctx",
+    "settings.units.modes.S-INK-35.placements.inkling.model",
+    "settings.units.modes.S-INK-35.placements.inkling.product",
+    "settings.units.modes.S-INK-35.placements.inkling.units.0",
+    "settings.units.on_demand.profiles.inkling.back_demand_persist_s",
+    "settings.units.on_demand.profiles.inkling.back_min_idle_s",
+    "settings.units.on_demand.profiles.inkling.flap_cooldown_s",
+    "settings.units.on_demand.profiles.inkling.flap_max_switches",
+    "settings.units.on_demand.profiles.inkling.flap_window_s",
+    "settings.units.on_demand.profiles.inkling.min_switch_interval_s"
+  ],
+  "changed": [
+    {
+      "caminho": "settings.units.on_demand.profiles.inkling.setup",
+      "antes": "S-INK",
+      "depois": "S-INK-35",
+      "bases": [
+        "live-control-host"
+      ]
+    }
+  ]
+}

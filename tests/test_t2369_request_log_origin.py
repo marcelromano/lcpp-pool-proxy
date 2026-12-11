@@ -176,7 +176,10 @@ async def test_caminho_real_grava_prefixo_backend_escolhido_e_origem(tmp_path, m
     monkeypatch.setenv("POOL_REQUEST_LOG", str(log))
     monkeypatch.setenv("POOL_PROXY_STATE_DIR", str(tmp_path / "state"))
     rig = await make_rig(tmp_path, [{"name": "a", "exp24": True}, {"name": "b", "exp24": True}],
-                         settings={"probe_enabled": True, "probe_slots_ttl_s": 0.0})
+                         settings={"probe_enabled": True, "probe_slots_ttl_s": 0.0,
+                                  # t2761: o modo exato (afinidade por `prefix_hash`) é
+                                  # flag desligada por default; este caso o exercita de propósito
+                                  "probe_prefix_hash_exact": True})
     try:
         msgs = [{"role": "user", "content": "primeiro turno " + "x" * 3000}]
         await rig.chat(msgs, max_tokens=4)

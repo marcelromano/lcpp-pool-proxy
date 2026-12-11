@@ -33,19 +33,21 @@ GGUF_35B_IQ3 = "/models/qwen3.6-35b-a3b-iq3s/Qwen3.6-35B-A3B-IQ3_S-3.06bpw.gguf"
 
 #: t2494/S3: `FakeClock`/`FakeProbe` vem da bancada (um dono por duplo); este modulo
 #: continua reexportando os dois nomes porque seis arquivos de teste os importam daqui.
-from bench.fakes import FakeClock, FakeProbe  # noqa: E402
+from bench.fakes import FakeClock, FakePark, FakeProbe  # noqa: E402
 
-class Park:
-    """Duplo de ParkOps + StateTransport; `controls_engines` = o atuador esta ligado."""
+class Park(FakePark):
+    """FakePark compartilhado + transporte v4 determinístico deste cenário t2160."""
 
     def __init__(self, clock: FakeClock, *, controls_engines: bool = True) -> None:
+        super().__init__(running=("rtx3090-27b", "rx-27b"),
+                         backends=("rtx3090-27b", "rx-27b", "rtx3090-35b",
+                                   "amd-block-27b", "amd-block-35b"))
         self.clock = clock
         self.controls_engines = controls_engines
-        self.present = {"u-3090": True, "u-rx": True, "u-mi50": True}
-        self.ready = {"rtx3090-27b": True, "rx-27b": True, "rtx3090-35b": False,
-                      "amd-block-27b": False, "amd-block-35b": False}
-        self.events: list[tuple] = []
-        self.facts = {
+        # O fake antigo não publicava a dica opcional de produto ativo; preserve o contrato.
+        self.active_product = None
+        self.free.update({b: 2 for b in self.ready})
+        facts = {
             "rtx3090-27b": EndpointFacts(model_path=GGUF_27B, gguf_sha256="a" * 64,
                                          state_contract=dict(V4), ctx_slot=131072, np=2),
             "rx-27b": EndpointFacts(model_path=GGUF_27B, gguf_sha256="a" * 64,
@@ -57,46 +59,17 @@ class Park:
                                            state_contract=dict(V4), ctx_slot=262144, np=2,
                                            cache_type_k="q8_0", cache_type_v="q8_0"),
         }
+        self.facts.update({(backend, ""): value for backend, value in facts.items()})
         self.blobs: dict[tuple[str, str], dict] = {}
 
-    # -- ParkOps -----------------------------------------------------------
-    def unit_available(self, unit: str) -> bool:
-        return self.present.get(unit, True)
+    async def endpoint_facts(self, backend, model=""):
+        return self.facts.get((backend, model or "")) or self.facts.get((backend, ""))
 
-    def backend_ready(self, backend: str) -> bool:
-        return self.ready.get(backend, False)
-
-    def running_backends(self):
-        return {b for b, ok in self.ready.items() if ok}
-
-    async def drain(self, backend: str, timeout: float) -> bool:
-        self.events.append(("drain", backend))
-        return True
-
-    async def activate(self, backend: str, model: str = "") -> None:
+    async def activate(self, backend, model=""):
+        # Preserve the legacy adapter's event contract and absence of a loaded-model hint.
         self.events.append(("activate", backend))
         self.ready[backend] = True
 
-    async def deactivate(self, backend: str) -> None:
-        self.events.append(("deactivate", backend))
-        self.ready[backend] = False
-
-    async def save_state(self, backend: str, model: str = ""):
-        return None
-
-    async def restore_state(self, backend: str, state, model: str = "") -> bool:
-        return False
-
-    async def endpoint_facts(self, backend: str, model: str = ""):
-        return self.facts.get(backend)
-
-    def free_slots(self, backend: str, model: str = "") -> int | None:
-        return 2
-
-    async def transfer_state(self, source, target, tokens, model="", timeout=180.0):
-        return True
-
-    # -- StateTransport ----------------------------------------------------
     async def save_v4(self, backend, slot, session_id, model=""):
         self.events.append(("save_v4", backend, slot, session_id))
         await self.clock.sleep(0.1)

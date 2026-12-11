@@ -1,0 +1,7 @@
+# Falhas de AMBIENTE no POSIX/CT na suite rapida (`-m fast`) — F-398 (t2518).
+#
+# Vazio de proposito: no control-host (Linux, `flock` real) a suite rapida nao tem falha de
+# ambiente. Toda falha la' e' regressao e o portao de pre-deploy tem de reprovar.
+#
+# Formato: um nodeid (ou prefixo) por linha; `#` comenta ate' o fim. Quem le^:
+# `tools/predeploy_gate.py` (escolhe `tests/baseline-<plataforma>.txt`).

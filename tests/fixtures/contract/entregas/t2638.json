@@ -1,0 +1,23 @@
+{
+  "schema": "pool-entrega/2",
+  "entrega": "t2638",
+  "base": "deploy/config-t2275-gpu-window.yaml (referencia da t2275; diff do arquivo do deploy)",
+  "motivo": "t2638/F-516b (dono, 04/12) — o shadow de KV volta a produzir dado: teto SINTÉTICO (`kv_value_probe_bytes`, 4 GiB na t2638 e 7,5 GiB desde a revisão da t2823) e a taxa de prefill POR PRODUTO medida em produção (`kv_value_prefill_tps`: 27b 654, 35b 2 106 tok/s). Os três caminhos de despejo que o shadow não via (`vault_make_room`, `vault_ttl`) e a observabilidade (\"vivo e cego\") são código, não folha de config. Nada aqui muda a decisão viva do cofre.",
+  "rollback": "reverter as folhas desta entrega na config do deploy (o valor anterior e o da viva/referencia citada no motivo).",
+  "added": [
+    "settings.kv_value_prefill_tps.27b",
+    "settings.kv_value_prefill_tps.35b",
+    "settings.kv_value_probe_bytes"
+  ],
+  "changed": [
+    {
+      "caminho": "settings.units.scheduler.vault.max_bytes",
+      "antes": 21474836480,
+      "depois": 8589934592,
+      "bases": [
+        "live-t2275",
+        "live-control-host"
+      ]
+    }
+  ]
+}

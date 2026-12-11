@@ -1,0 +1,51 @@
+{
+  "schema": "pool-entrega/2",
+  "entrega": "t2616",
+  "base": "deploy/config-t2275-gpu-window.yaml (referencia da t2275; diff do arquivo do deploy)",
+  "motivo": "t2616 — dimensionamento do Inkling **por produto/placa** (P0/P1 de `work/t2608/desenho.md`): contrato v4 proprio do produto (q8_0/q8_0, sem herdar o q4_0 global), ctx do preset como assercao, forma do blob e teto do park por produto, teto/intervalo do checkpoint pos-turno, prova de identidade do handoff no ENGINE, `low_session_save_from` e os numeros medidos da placa (t2613) no backend. Nenhuma destas folhas liga preset novo nem mexe no cofre.",
+  "rollback": "reverter as folhas desta entrega na config do deploy (o valor anterior e o da viva/referencia citada no motivo).",
+  "added": [
+    "settings.low_session_save_from.5",
+    "settings.units.handoff.per_product.inkling.allow_cold_fallback",
+    "settings.units.handoff.per_product.inkling.cache_type_k",
+    "settings.units.handoff.per_product.inkling.cache_type_v",
+    "settings.units.handoff.per_product.inkling.family",
+    "settings.units.handoff.per_product.inkling.kv_layout",
+    "settings.units.handoff.per_product.inkling.state_version",
+    "settings.units.handoff.per_product.inkling.state_versions_aceitos.0",
+    "settings.units.handoff.per_product.inkling.state_versions_aceitos.1",
+    "settings.units.products.inkling.ctx_presets.0",
+    "settings.units.scheduler.checkpoint_limits.inkling.max_bytes",
+    "settings.units.scheduler.checkpoint_limits.inkling.min_interval_s",
+    "settings.units.scheduler.virtual_slots.kv_bytes_products.inkling.base_bytes",
+    "settings.units.scheduler.virtual_slots.kv_bytes_products.inkling.bytes_per_token",
+    "settings.units.scheduler.virtual_slots.kv_bytes_products.inkling.draft_bytes",
+    "settings.units.scheduler.virtual_slots.max_park_bytes_products.inkling"
+  ],
+  "changed": [
+    {
+      "caminho": "backends.rtx3090-inkling.decode_tps",
+      "antes": 100,
+      "depois": 90,
+      "bases": [
+        "live-control-host"
+      ]
+    },
+    {
+      "caminho": "backends.rtx3090-inkling.prefill_tps",
+      "antes": 1140,
+      "depois": 1282,
+      "bases": [
+        "live-control-host"
+      ]
+    }
+  ],
+  "removed": [
+    {
+      "caminho": "settings.units.products.inkling.prefer.0",
+      "bases": [
+        "live-control-host"
+      ]
+    }
+  ]
+}

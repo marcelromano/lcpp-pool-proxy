@@ -1,0 +1,11 @@
+{
+  "schema": "pool-entrega/2",
+  "entrega": "t2318",
+  "base": "deploy/config-t2275-gpu-window.yaml (referencia da t2275; diff do arquivo do deploy)",
+  "motivo": "t2318: as duas chaves do scheduler do failover sob demanda — `gpu_window_demand_hold_s` (espera maxima com a placa segurada) e `gpu_window_idle_return_s` (volta por ociosidade).",
+  "rollback": "voltar as duas chaves aos defaults do schema (90 s / 300 s).",
+  "added": [
+    "settings.units.scheduler.gpu_window_demand_hold_s",
+    "settings.units.scheduler.gpu_window_idle_return_s"
+  ]
+}

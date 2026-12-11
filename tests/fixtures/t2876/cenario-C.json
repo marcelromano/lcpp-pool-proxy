@@ -1,0 +1,103 @@
+{
+  "dry_run": true,
+  "product": "35b",
+  "setup": "S-MIX",
+  "setup_evaluated": "S-MIX",
+  "declared": "S-MIX",
+  "requested": {
+    "setup": null,
+    "backend": null,
+    "tokens": 8000,
+    "max_tokens": 512,
+    "reason": "manual"
+  },
+  "candidates": [
+    {
+      "backend": "amd-block-35b",
+      "product": "35b",
+      "model": "qwen3.6-35b-mhip",
+      "units": [
+        "u-rx",
+        "u-mi50"
+      ],
+      "live": true,
+      "starts": false,
+      "eligible": false,
+      "why": "engine_down",
+      "accepts": false,
+      "ticket": "none",
+      "rank": [
+        0,
+        0,
+        11.039953,
+        -2,
+        "amd-block-35b"
+      ],
+      "slots_free": 2,
+      "ctx_max": 262144,
+      "board": {
+        "status": "absent",
+        "reason": "health_down",
+        "slots_total": 2,
+        "inflight": 0
+      },
+      "victims": [],
+      "victim": null,
+      "cost": {
+        "tokens": 8000,
+        "max_tokens": 512,
+        "service_s": 11.04,
+        "park_s_est": 0.0
+      }
+    }
+  ],
+  "refusals": {
+    "rtx3090-27b": {
+      "product": "27b",
+      "eligible": true,
+      "refusal": null,
+      "ticket": "none"
+    },
+    "amd-block-35b": {
+      "product": "35b",
+      "eligible": false,
+      "refusal": "engine_down",
+      "ticket": "none"
+    }
+  },
+  "admission": {
+    "outcome": "queue",
+    "backend": null,
+    "slot": null,
+    "reason": "nenhuma placa compativel agora",
+    "detail": "amd-block-35b:health_down",
+    "retry_after_s": null
+  },
+  "plan": {
+    "action": "none",
+    "to": null,
+    "reason": "engine_down",
+    "why": [
+      "engine_down",
+      "health_down"
+    ]
+  },
+  "switching": null,
+  "on_demand": {
+    "holds": true,
+    "hold_s": 90.0,
+    "demand_s": {},
+    "idle_s": {}
+  },
+  "gpu_window": {
+    "enabled": true,
+    "active": false,
+    "fine_active": false,
+    "retry_after_s": 1,
+    "return_setup": null,
+    "clear_since_s": 100.0,
+    "next_switch_at_s": 0.0,
+    "displaced": {}
+  },
+  "computed_at": "2026-12-08T00:00:00Z"
+}

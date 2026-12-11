@@ -1,0 +1,12 @@
+{
+  "schema": "pool-entrega/2",
+  "entrega": "t2880",
+  "base": "deploy/config-t2275-gpu-window.yaml (referencia da t2275; diff do arquivo do deploy)",
+  "motivo": "t2880/L1 (F-743) — ESPERA IN-BAND LIGADA no deploy: as tres chaves do writer de espera do t2877 (`pool_proxy/http/wait_stream.py`) saem do default `0` (desligado) e passam a publicar `fila #N`/`setup A->B`/`on_demand <produto>` em `delta.reasoning_content` a cada `wait_stream_every_s` enquanto o pedido nao e' admitido. Medido com a config REAL do LiteLLM (`work/t2880`: dois processos de LiteLLM 1.98, os cinco callbacks do parque e 6 cenarios): troca de 60 s e de 300 s servidas, 0 stream morto; sem a flag um cliente de 15 s (OpenAI SDK `max_retries=2`) faz 3 pedidos ao pool para 1 turno. Aditivas: nenhuma folha existente muda de valor. Rollback de UMA linha: `wait_stream_s: 0` (o pool volta ao caminho byte a byte de hoje — nenhum cabecalho, chunk ou metrica `pool_wait_stream*`).",
+  "rollback": "reverter as folhas desta entrega na config do deploy (o valor anterior e o da viva/referencia citada no motivo).",
+  "added": [
+    "settings.wait_stream_after_s",
+    "settings.wait_stream_every_s",
+    "settings.wait_stream_s"
+  ]
+}

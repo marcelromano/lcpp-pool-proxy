@@ -1,0 +1,17 @@
+# Falhas de AMBIENTE no control-host (Linux, `flock` real, mesmo venv do pool) na suite rapida
+# (`-m fast`) — t2885/F-714, o portao REMOTO (`tools/predeploy_gate.py --remoto control-host`).
+# Mesmo formato e mesma origem do F-398 (t2518): baseline de ambiente e' DADO versionado,
+# com data e motivo, nao tuple embutido no codigo.
+#
+# Separada de `baseline-posix.txt` de proposito: o control-host e' o ambiente OFICIAL do deploy (a
+# suite roda com loadavg ~3,5 dividindo o CT com a producao) e o portao do CT cobra tambem as
+# suites dos pacotes do parque (`containers/amd/*/tests`). Uma lista unica faria a baseline do
+# Windows/POSIX esconder regressao no CT e vice-versa.
+#
+# Regra: aqui so' entra falha de AMBIENTE comprovada (medida no CT, com data no comentario).
+# Toda falha que nao estiver nesta lista REPROVA o gate (`rc 10`). O arquivo vazio e' o estado
+# saudavel: nas medicoes de 08/12 a suite rapida do pool e as quatro suites de pacote passaram
+# no control-host.
+#
+# Formato: um nodeid (ou prefixo, ex. `tests/test_x.py::test_y`) por linha; `#` comenta ate' o
+# fim. Quem le^: `tools/predeploy_gate.py` (via `platform_baseline(root, "control-host")`).

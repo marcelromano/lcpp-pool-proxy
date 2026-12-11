@@ -136,12 +136,14 @@ def test_restore_counters_soma_e_ignora_lixo():
     payload = metrics.counters_payload()
 
     novo = Metrics()
-    assert novo.restore_counters(payload) == 5
+    assert novo.restore_counters(payload) == 6
     assert novo.unit_states[(BACKEND, "save", "ok")] == 1
     assert novo.unit_save["derived_kv_capacity"] == 1
     assert novo.scheduler_virtual_evictions[(BACKEND, "eviction", "ok")] == 1
     assert novo.scheduler_virtual_restores[(BACKEND, "ok")] == 1
     assert novo.scheduler_virtual_refused == {"host_cap": 1}
+    # F-415/t2519#8: o KV perdido por motivo (vindo do delta das recusas) tambem volta
+    assert novo.kv_lost == {"host_cap": 1}
     # soma (monotonico), nao substitui
     novo.restore_counters(payload)
     assert novo.unit_states[(BACKEND, "save", "ok")] == 2

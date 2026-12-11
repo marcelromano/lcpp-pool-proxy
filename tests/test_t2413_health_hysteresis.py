@@ -105,7 +105,7 @@ def collector(respostas, clock: Clock, **kwargs) -> HttpHealthCollector:
         return item
 
     return HttpHealthCollector(
-        "http://192.0.2.1:8010/health",
+        "http://192.0.2.167:8010/health",
         engines=kwargs.pop("engines", BRIDGE_ENGINES),
         fetcher=fetch,
         clock=clock,
@@ -343,7 +343,7 @@ def test_validacao_recusa_histerese_invalida(campo, valor):
 
     dados = _units_dict()
     dados["settings"]["units"]["scheduler"]["health_bridges"] = [{
-        "url": "http://192.0.2.1:8010/health",
+        "url": "http://192.0.2.167:8010/health",
         "engines": {"rx-27b": "u-rx-27b"},
         campo: valor,
     }]
@@ -355,7 +355,7 @@ def test_validacao_recusa_histerese_invalida_na_forma_antiga():
     from pool_proxy.config import from_dict
 
     dados = _units_dict()
-    dados["settings"]["units"]["scheduler"]["health_bridge_url"] = "http://192.0.2.1:8010/health"
+    dados["settings"]["units"]["scheduler"]["health_bridge_url"] = "http://192.0.2.167:8010/health"
     dados["settings"]["units"]["scheduler"]["health_bridge_engines"] = {"rx-27b": "u-rx-27b"}
     dados["settings"]["units"]["scheduler"]["health_bridge_absent_after"] = 0
     with pytest.raises(ValueError):
@@ -367,7 +367,7 @@ def test_config_valida_aceita_a_histerese_explicita():
 
     dados = _units_dict()
     dados["settings"]["units"]["scheduler"]["health_bridges"] = [{
-        "url": "http://192.0.2.1:8010/health",
+        "url": "http://192.0.2.167:8010/health",
         "engines": {"rx-27b": "u-rx-27b"},
         "absent_after": 3, "absent_hold_s": 30.0,
     }]

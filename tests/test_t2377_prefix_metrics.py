@@ -156,7 +156,10 @@ async def test_metrics_do_caminho_real_publica_a_campanha(tmp_path, monkeypatch)
     monkeypatch.setenv("POOL_REQUEST_LOG", str(tmp_path / "request-log.jsonl"))
     monkeypatch.setenv("POOL_PROXY_STATE_DIR", str(tmp_path / "state"))
     rig = await make_rig(tmp_path, [{"name": "a", "exp24": True}, {"name": "b", "exp24": True}],
-                         settings={"probe_enabled": True, "probe_slots_ttl_s": 0.0})
+                         settings={"probe_enabled": True, "probe_slots_ttl_s": 0.0,
+                                  # t2761: o modo exato (afinidade por `prefix_hash`) é
+                                  # flag desligada por default; este caso o exercita de propósito
+                                  "probe_prefix_hash_exact": True})
     try:
         msgs = [{"role": "user", "content": "primeiro turno " + "x" * 3000}]
         await rig.chat(msgs, max_tokens=4)

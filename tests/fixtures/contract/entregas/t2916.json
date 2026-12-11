@@ -1,0 +1,20 @@
+{
+  "schema": "pool-entrega/2",
+  "entrega": "t2916",
+  "base": "deploy/config-t2275-gpu-window.yaml (referencia da t2275; diff folha a folha do arquivo do deploy)",
+  "motivo": "t2916 — pacote de promocao do Qwen4 curto na 3090 (decisao do dono 08/12). No arquivo do deploy: (a) `modes.S-Q4` passa a servir o MESMO produto nas duas pontas — a ponta CURTA (`qwen4`/`rtx3090-q4`, 131 072/slot) substitui o 27B na 3090 e a ponta LONGA segue no par (`qwen4`/`amd-block-q4`, 262 144/slot), entao uma sessao que nasce curta migra quente para o par quando cresce; (b) o produto `qwen4` ganha `ctx_presets: [262144, 131072]` e o piso `ctx_min` desce para 131 072 (o piso unico de 262 144 recusaria o placement da 3090); (c) as duas pontas declaram `spec-type: draft-mtp` no `handoff_preset` e `handoff_require_descriptor: true` — o gate passa a comparar o `state_layout_descriptor` antes do POST (e' nele que `rs_seq`/`rs_replay` e o par de KV por camada aparecem: sem `draft-mtp` as duas pontas publicam LEGACY, medido na t2900); (d) `rtx3090-q4` entra no atuador (`nvidia-ik-q4`), na ponte de saude do rtx3090-host, no `gpu_log_paths` e no `low_session_save_from`. O 27B NAO sai do arquivo: o backend `rtx3090-27b`, a unit `nvidia-ik` e o setup `S-MIX` continuam intactos — sao o ROLLBACK declarado (`ai_docs/runbooks/qwen4-3090-promocao-rollback.md`). Nada aqui sobe engine, toca GPU ou deploya: quem aplica e' o coordenador.",
+  "rollback": "reverter as folhas desta entrega: (1) devolver `modes.S-Q4.placements[0]` para `{product: \"27b\", backend: rtx3090-27b, units: [u-3090], model: mi50-27b, ctx: 131072}`; (2) apagar `products.qwen4.ctx_presets`, `prefer[2]`, `actuator.engines.rtx3090-q4`, `gpu_log_paths.rtx3090-q4`, `health_bridges[rtx3090].engines.rtx3090-q4`, `low_session_save_from[rtx3090-q4]` e as duas folhas `handoff_require_descriptor`; (3) `handoff_preset.spec-type` fora dos dois backends (o preset volta a K/V + kv-unified). Com isso o pool volta ao comportamento da t2896 (declaracao sem roteamento) e a 3090 continua servindo o 27B pelo `S-MIX`.",
+  "added": [
+    "backends.amd-block-q4.handoff_preset.spec-type",
+    "backends.amd-block-q4.handoff_require_descriptor",
+    "backends.rtx3090-q4.handoff_preset.spec-type",
+    "backends.rtx3090-q4.handoff_require_descriptor",
+    "settings.low_session_save_from.9",
+    "settings.units.actuator.engines.rtx3090-q4.host",
+    "settings.units.actuator.engines.rtx3090-q4.unit",
+    "settings.units.products.qwen4.ctx_presets.0",
+    "settings.units.products.qwen4.prefer.2",
+    "settings.units.scheduler.gpu_log_paths.rtx3090-q4",
+    "settings.units.scheduler.health_bridges.http://192.0.2.66:8011/health.engines.rtx3090-q4"
+  ]
+}
