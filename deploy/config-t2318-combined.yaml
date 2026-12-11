@@ -8,7 +8,8 @@
 #   * `units.products.inkling` (ctx_min 131072 = ctx POR SLOT real da engine);
 #   * `units.modes.S-INK` (Inkling na 3090 + 27B na RX solo, como o S-35N);
 #   * `units.on_demand` passa da forma escalar (1 perfil: flashnext) para `profiles:`
-#     (2 perfis: `flashnext` hold=true como hoje, `inkling` hold=false -> 503+Retry-After);
+#     (2 perfis: `flashnext` hold=true como hoje, `inkling` hold=true desde a t2689;
+#     nasceu `hold=false -> 503+Retry-After` na t2317);
 #   * `units.scheduler.gpu_window_products.inkling: {enabled: false}` — FORA do failover
 #     gpu_window de RX (durante a janela da RX a 3090 e' do 27B/35B de failover);
 #   * `units.scheduler.health_bridges[rtx3090].engines` + `gpu_log_paths` + `units.actuator`
@@ -52,8 +53,48 @@ models:
 # Nao e' outra engine nem outro preset: o pool injeta `speculative.n_max: 1` no corpo
 # (`settings.model_body_defaults`) e o F-080 aplica o teto por sequencia no DSpark.
 - inkling-2-mini-doc
+# t2523/F-421: canal de chamadas curtas (aprovação smart do Hermes) -> produto 35b.
+# No FIM da lista de propósito: os testes da combinada comparam por índice.
+- local/aux
+# t2689 (decisão do dono, 04/12): auxiliar de aprovação que cai em QUALQUER modelo JÁ
+# CARREGADO do setup ativo (o menos ocupado) e nunca dispara troca de setup.
+- local/quick
+# t2811 (decisão do dono, 07/12): fachada do PERFIL LONGO do Inkling (2×262 144/slot com
+# `--kvq`, célula medida na t2809). Nome PRÓPRIO porque o pool atribui o produto pelo nome
+# pedido (`UnitRouter.product_of`): `inkling-2-mini`/`-doc` continuam no produto `inkling`
+# (2×131 072/slot denso) e este cai no produto `inkling-long`.
+- inkling-2-mini-long
+# t2851: modelo do produto `qwen4` (setup `S-Q4` sob demanda, engine `amd-block-q4` :8006 no
+# par RX+MI50 do rx-host). Nome PROPRIO de proposito: o pool atribui produto pelo nome pedido e
+# e' `qwen4-35b` que acorda a troca S-MIX -> S-Q4.
+- qwen4-35b
 settings:
   client_key_env: POOL_CLIENT_KEY
+  # t2591 (dono 03/12): retenção por valor esperado em SHADOW; revisar em 2–3 dias.
+  kv_value_shadow: true
+  # t2635 (F-522, P2 do desenho t2608/C14): planner de PLACEMENT/MIGRACAO em SHADOW — decide e
+  # REGISTRA (`/stats.scheduler.shadow_plan` + 1 linha JSON por janela) sem mudar nenhum
+  # despacho. É o primeiro estágio exigido pelo brief antes de ligar migração nova entre placas
+  # (3090 <-> AMD). Rollback literal: `placement_shadow: false` (o objeto nem é construído).
+  placement_shadow: true
+  # t2638/F-516b (dono, 04/12): a revisão da t2637 mediu ZERO decisões em 48 h porque o
+  # shadow só era chamado no caminho do teto (40 de 40 despejos passaram por
+  # `lru_admission` ou TTL). O código passou a cobrir os quatro caminhos; estas duas folhas
+  # fazem o dado existir diariamente, sem tocar no cofre real:
+  #   * `kv_value_probe_bytes` = teto SINTÉTICO: a cada varredura o shadow avalia contra esse
+  #     orçamento e registra o que despejaria (o cofre real segue em 8 GiB e a decisão do LRU
+  #     vivo não muda). t2823/F-516 (revisão 07/12): 4 GiB criavam um cenário 2× mais duro
+  #     que a viva — 55 % das varreduras com pressão e `need` p50 de 3,66 GiB (5+ vítimas),
+  #     enquanto o despejo REAL do cofre libera ~0,5 GiB por evento. 7,5 GiB mantém pressão
+  #     em 34 % das varreduras com `need` p50 de 0,20 GiB — a forma da decisão que a ativação
+  #     encontraria, e onde a política pode ser julgada pelo que ela faria de fato;
+  #   * `kv_value_prefill_tps` por produto, medido no request-log de produção (t2637 §2):
+  #     27B na 3090 = 654 tok/s, 35B no bloco AMD = 2 106 tok/s. Com o escalar 1 500 o score
+  #     do 27B subestimava o custo frio ~2,3× e o do 35B superestimava ~1,4×.
+  kv_value_probe_bytes: 8053063680
+  kv_value_prefill_tps:
+    "27b": 654
+    "35b": 2106
   # F-104: STT lateral, não é placement LLM. Começa somente com o small.
   #
   # t2474 (aplicado na VIVA do control-host em 29/11 com `deploy-stt.py --apply`): a rota do dono é
@@ -62,7 +103,7 @@ settings:
   # t2447). Este bloco é a cópia fiel da viva: se divergir, é drift (`pool-proxy.sh apply`
   # recusa sobrescrever a viva por causa disso — ver `docs/operations.md`).
   stt:
-    cpu_url: http://192.0.2.1:8098
+    cpu_url: http://192.0.2.201:8098
     ffmpeg_path: /usr/bin/ffmpeg
     # t2474: UMA engine whisper por vez. A perna que vai subir derruba (`stop`) as outras
     # antes; se a outra estiver com pedido em voo ela RECUSA (`exclusive`) em vez de matar a
@@ -73,7 +114,7 @@ settings:
       enabled: true  # 29/11 coordenador: nota de voz esporádica (RTF 0,01); custo no 27B <1 s/nota; fallback CPU
       # t2474: nome do backend no header `X-Pool-STT-Backend` (contrato da t2437).
       name: whisper-turbo
-      url: http://192.0.2.1:8097
+      url: http://192.0.2.66:8097
       host: root@rtx3090-host
       # t2474: unit/serviço que o pool sobe/derruba pelo atuador (`engine-ctl unit start|stop`).
       unit: u-3090
@@ -113,7 +154,7 @@ settings:
     backup:
     - name: whisper-turbo-mi50
       enabled: true
-      url: http://192.0.2.1:8097
+      url: http://192.0.2.65:8097
       host: root@mi50-host
       unit: u-mi50
       service: whisper-turbo-mi50  # unit própria no mi50-host (sem [Install]: só o pool sobe)
@@ -125,10 +166,224 @@ settings:
       inference_s: 90              # RTF 0,032 (t2467); headroom para áudio longo
       wait_s: 0                    # não espera pela MI50: se ela recusa, o CPU é o piso
       hedge: false                 # o hedge já correu na 1ª perna (3090)
-      probe_url: http://192.0.2.1:8010/snapshot  # ponte read-only do rx-host (bloco `mi50`)
+      probe_url: http://192.0.2.167:8010/snapshot  # ponte read-only do rx-host (bloco `mi50`)
       min_free_mib: 2600           # t2474: piso de SUBIDA (livre ANTES de carregar; o exec repete)
       min_free_inflight_mib: 600   # t2474: piso EM VOO = reserva que tem de sobrar para o 35B
       max_junction_c: 92           # t2474: veto térmico (o vigia alerta em 95 °C, para em 100 °C)
+  # t2654 (decisão do dono, 04/12): EMBEDDER BGE-M3 SOB DEMANDA na 3090, servido pelo pool em
+  # `POST /v1/embeddings` (~0,9 GiB ao lado do 27B, sobe no 1º pedido e cai por ociosidade).
+  # O bloco é o MESMO conteúdo de `deploy/embed-on-demand.snippet.yaml` (comparado folha a
+  # folha em `tests/test_t2654_embed.py`).
+  #
+  # `enabled: false` DE PROPÓSITO nesta entrega: ligar o produto exige, na MESMA janela,
+  # (a) o `scripts/engine-ctl.sh` com `bge-m3-embed-nvidia` na allowlist do rtx3090-host, (b) a
+  # chave virtual `openviking` (`gen-client-keys.py --apply`) e (c) a ponte de telemetria do
+  # rtx3090-host se os pisos de VRAM forem ligados. Deployar `enabled: true` antes disso deixa o
+  # produto em `start_failed`/`gate_unknown` e enche o canal de alerta com `pool_embed_up=0`.
+  # A ativação é UM byte (`enabled: true`) + `pool-proxy.sh deploy`.
+  # t2654 (decisao do dono, 04/12): EMBEDDER BGE-M3 SOB DEMANDA na 3090, servido pelo pool em
+  # `POST /v1/embeddings` — sobe no 1º pedido e cai por ociosidade.
+  # t2831 (07/12): o produto ganhou uma PERNA DE CPU (`bge-m3-embed-cpu`, sem VRAM) porque o
+  # embedder de GPU nao cabe quando o 35B ocupa a 3090 (`S-35N`, ~0,7 GiB livres): o pool
+  # roteia por TAMANHO (`max_input_tokens` = `-ub` da unit) e por RECUSA (janela/`busy`/
+  # portao/setup/start) para a CPU. Sem as duas units no rtx3090-host (allowlist do `engine-ctl` do
+  # 221) o produto fica em `start_failed` e enche o canal de alerta.
+  # O bloco e' o MESMO conteudo de `deploy/embed-on-demand.snippet.yaml` (comparado folha a
+  # folha em `tests/test_t2654_embed.py`).
+  embed:
+    models:
+    - bge-m3
+    dimension: 1024
+    timeout_s: 180
+    max_requests: 4
+    on_demand:
+      enabled: true
+      name: bge-m3
+      url: http://192.0.2.66:8199
+      host: root@rtx3090-host
+      unit: u-3090
+      service: bge-m3-embed-nvidia
+      device: gpu
+      companion: rtx3090-27b
+      setups:
+      - S-MIX
+      ready_s: 20
+      inference_s: 15
+      wait_s: 20
+      wait_window_s: 20
+      wait_busy_s: 20
+      max_queue: 8
+      retry_after_s: 10
+      idle_s: 300
+      idle_policy: idle
+      idle_max_s: 1800
+      probe_url: http://192.0.2.66:8011/health
+      min_free_mib: 1600
+      min_free_inflight_mib: 600
+      max_junction_c: 0
+      warm_min_free_mib: 1280
+      max_input_tokens: 512
+      fallback:
+        enabled: true
+        name: bge-m3-cpu
+        url: http://192.0.2.66:8198
+        host: root@rtx3090-host
+        unit: cpu-221
+        service: bge-m3-embed-cpu
+        device: cpu
+        companion: ''
+        setups: []
+        ready_s: 30
+        inference_s: 120
+        wait_s: 20
+        wait_window_s: 0
+        wait_busy_s: 0
+        max_queue: 8
+        retry_after_s: 10
+        idle_s: 120
+        idle_policy: idle
+        idle_max_s: 1800
+        adopt_warm: false
+        probe_url: ''
+        min_free_mib: 0
+        min_free_inflight_mib: 0
+        max_junction_c: 0
+        warm_min_free_mib: 0
+        max_input_tokens: 0
+
+  # ---------------------------------------------------------------- midia (F-106)
+  # t2992 (F-106t): VOZ sob demanda pelo pool — E1 do desenho `midia-pool-impl-20261210`.
+  # ComfyUI (E2/E3) fica FORA de proposito: sem `products.imagem`, sem `comfyui-pool@*`
+  # ligado, nenhum workflow e' aceito. O pool e' o dono do lease de UM backend de voz
+  # (`estudio-voz-lease@<backend>` no estudio (226), oneshot NUNCA enabled) e o estudio-voz so'
+  # carrega o backend com o lease (ou com a janela manual `voz`, caminho antigo da E5).
+  #
+  # `cards.u-3090: 4600` = teto do que a midia pode prometer na 3090 DIVIDIDA com o LLM
+  # de producao (24 576 MiB totais, ~19,5 GiB do Qwen4 no S-Q4 em 10/12). E' um teto de
+  # CONTRATO, nao uma medida: kokoro (1024) cabe sozinho; whisper_fw (3993) cabe sozinho;
+  # kokoro+whisper (5017) NAO — o broker recusa o segundo por `vram`, como deve. O estudio
+  # ainda confere `memory.free` real antes de carregar (app/vram.py), entao um teto folgado
+  # aqui nao vira OOM: vira 503 `vram_insuficiente` do backend.
+  media:
+    enabled: true
+    action_timeout_s: 90
+    # Mesmo argv do `units.actuator` (chave propria, `/root/.ssh/config` nao existe para o
+    # usuario do pool). `media.command` tem default sem `-i`; copiar aqui e' obrigatorio.
+    command: ["ssh", "-i", "/etc/pool-proxy/actuator_key", "-o", "IdentitiesOnly=yes",
+              "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
+              "-o", "UserKnownHostsFile=/etc/pool-proxy/known_hosts",
+              "-o", "StrictHostKeyChecking=yes", "{host}", "unit", "{action}", "{unit}"]
+    cards:
+      u-3090: 4600
+    backends:
+      # Voz leve (639 MiB medidos na 3090 em 10/12 apos a carga por lease).
+      tts-kokoro:
+        kind: tts
+        host: root@estudio-host
+        unit: estudio-voz-lease@kokoro
+        url: http://192.0.2.226:8095
+        health_path: /health/backend/kokoro
+        card: u-3090
+        vram_mib: 1024
+        ready_s: 120
+        # Co-reside com o LLM que ocupa a 3090 (S-Q4 hoje; S-MIX e' o outro caso).
+        coexist: [rtx3090-q4, rtx3090-27b]
+      # Voz clonada: 3072 MiB declarados; so' entra se couber AO LADO do LLM.
+      tts-chatterbox:
+        kind: tts
+        host: root@estudio-host
+        unit: estudio-voz-lease@chatterbox
+        url: http://192.0.2.226:8095
+        health_path: /health/backend/chatterbox
+        card: u-3090
+        vram_mib: 3072
+        ready_s: 180
+        model: tts/chatterbox-clone
+        coexist: [rtx3090-q4, rtx3090-27b]
+      # Piper: CPU, sempre no ar, nunca lease nem placa. E' o degrau de baixo do ladder.
+      tts-piper:
+        kind: tts
+        always_on: true
+        url: http://192.0.2.226:8095
+        health_path: /health/backend/piper
+        # o degrau de baixo do ladder repassa o MESMO corpo: sem `model`, o estudio receberia
+        # `tts/kokoro-ptbr` e recusaria (nao existe voz kokoro sem janela) em vez de falar
+        # pelo Piper. Medido em 11/12 na primeira passada do ensaio.
+        model: tts/piper-ptbr
+        card: cpu
+      # STT com palavras: o mesmo proceso whisper-fw que a janela manual carrega.
+      stt-fw:
+        kind: stt
+        host: root@estudio-host
+        unit: estudio-voz-lease@whisper_fw
+        url: http://192.0.2.226:8095
+        health_path: /health/backend/whisper_fw
+        card: u-3090
+        vram_mib: 3993
+        ready_s: 240
+        words: true
+        model: stt/whisper-estudio
+        coexist: [rtx3090-q4, rtx3090-27b]
+      # Candidato F-106 E2: só iniciado em janela fria via pool; backend parado fora dela.
+      comfyui-3090:
+        kind: comfy
+        host: root@estudio-host
+        unit: comfyui-pool@3090
+        url: http://192.0.2.226:8188
+        health_path: /system_stats
+        card: u-3090
+        vram_mib: 24000
+        ready_s: 120
+    products:
+      imagem:
+        kind: comfy
+        instances: [comfyui-3090]
+        setups: [S-COMFY-3090]
+        hold: true
+        wait_s: 120
+        wait_window_s: 0
+        idle_s: 300
+        retry_after_s: 10
+        max_jobs: 16
+        jobs_db: /var/lib/pool-proxy/comfy-jobs.db
+        kill_switch_dir: /etc/pool-proxy/media-kill
+        workflows:
+          flux2-klein-4b-t2i: {vram_mib: 19354, stages: [text_encoder, diffusion, vae], cards: [u-3090], max_s: 400}
+          flux2-klein-9b-t2i: {vram_mib: 22118, stages: [text_encoder, diffusion, vae], cards: [u-3090], max_s: 600}
+          qwen-image-t2i: {vram_mib: 24269, stages: [text_encoder, diffusion, vae], cards: [u-3090], max_s: 600}
+          wan22-ti2v-5b: {vram_mib: 24000, stages: [text_encoder, diffusion, vae], cards: [u-3090], max_s: 1800, video: true}
+      # TTS: o pedido que dispara a carga ESPERA (`hold`) ate' o backend ficar quente;
+      # `wait_s: 120` cobre a carga fria medida (kokoro por lease: ~44 s incluindo o
+      # `import` do torch no estudio). Depois de `idle_s` o backend e' descarregado e o
+      # lease liberado (a descida por ociosidade e' o que devolve a placa ao LLM).
+      tts:
+        kind: tts
+        hold: true
+        wait_s: 120
+        wait_busy_s: 20
+        wait_window_s: 0
+        idle_s: 300
+        retry_after_s: 10
+        request_timeout_s: 300
+        aliases:
+          # S1 explicito: cadeia > 1 so' cai de degrau com `fallback: true`.
+          tts/kokoro-ptbr: {chain: [tts-kokoro, tts-piper], fallback: true}
+          # S2: voz clonada NUNCA cai para outra voz.
+          tts/chatterbox-clone: {chain: [tts-chatterbox], clone: true}
+          tts/piper-ptbr: {chain: [tts-piper]}
+      # STT de midia em ROTA PROPRIA (`/pool/media/v1/audio/transcriptions`): a cadeia
+      # `settings.stt` continua dona de `/v1/audio/transcriptions` (dois aliases, §7.1).
+      stt-palavras:
+        kind: stt
+        hold: true
+        wait_s: 240
+        wait_busy_s: 20
+        wait_window_s: 0
+        idle_s: 300
+        retry_after_s: 10
+        request_timeout_s: 600
+        aliases:
+          stt/whisper-palavras: {chain: [stt-fw], words: true}
   # t2423/F-095: defaults de CORPO por modelo da fachada, injetados no `chat()` com
   # `setdefault` (o cliente vence). `inkling-2-mini-doc` = o MESMO engine do
   # `inkling-2-mini` (sem segunda engine, preset do `inkling-2-mini` intacto) com
@@ -140,18 +395,53 @@ settings:
       speculative.n_max: 1
   health_interval_s: 10
   probe_enabled: true
+  probe_prefix_hash_exact: true   # t2781: prefixo P3 promovido no par (--prefix-share)
   queue_timeout_s: 120
+  # t2880 (L1 do estudo t2866/F-727, dono 08/12): ESPERA IN-BAND LIGADA. Com `stream: true` em
+  # `/v1/chat/completions`, se a admissao nao sair em `wait_stream_after_s` o pool abre
+  # `200 text/event-stream` e publica a posicao na fila / o passo da troca em
+  # `delta.reasoning_content` a cada `wait_stream_every_s`; ao admitir, o MESMO stream recebe a
+  # resposta do engine (nada de segundo 200). O que resolve: durante uma troca de setup
+  # (118 s na ida do Inkling; 300 s de pior caso na t2191 §4) o cliente nao recebe um byte e
+  # morre no proprio timeout — o Hermes/OpenAI SDK repete o turno e CADA repeticao entra de
+  # novo no pool (medido na t2880 com a config real do LiteLLM: 3 pedidos ao pool para 1 turno
+  # com SDK `max_retries=2` e timeout de 15 s; 1 pedido com a espera ligada).
+  #
+  # `wait_stream_s` e' o TETO do aviso e nao e' um timeout: passado o teto o pool fica em
+  # SILENCIO (nunca em erro) e o timeout do cliente volta a valer. Por isso ele tem de cobrir a
+  # MAIOR espera declarada com `hold: true` (hoje 900 s, perfil `flashnext`) e ficar abaixo do
+  # `request_timeout: 1200` do LiteLLM — o contrato esta em
+  # `tests/test_t2318_combined_config.py::test_espera_in_band_cobre_a_maior_espera_declarada`.
+  # Nada de prompt/sessao/cofre/chave entra no chunk (o texto e' so' `fila #N` / `setup A->B` /
+  # `on_demand <produto>` / `aguardando`); `stream: false` continua byte a byte como era.
+  # ROLLBACK DE UMA LINHA: `wait_stream_s: 0` (nenhum cabecalho, chunk ou metrica da familia).
+  wait_stream_s: 900
+  wait_stream_after_s: 2
+  wait_stream_every_s: 1.5
   contention_handoff: true
   affinity_max_wait_s: 30
   low_max_inflight: 2
   low_session: true
   low_session_min_tokens: 8192
+  # t2616 (C6): `rtx3090-inkling` entra na lista — sem ela uma sessao low do Inkling drenada na
+  # volta ao S-MIX nao era salva antes da troca de produto e voltava a frio.
   low_session_save_from:
   - rtx3090-27b
   - rx-27b
   - amd-block-27b
   - amd-block-35b
   - rtx3090-35b
+  - rtx3090-inkling
+  # t2635: as duas pontas AMD do Inkling (setup S-INK-AMD/S-INK-3). Sem elas, sessão low do
+  # Inkling drenada na troca de setup da RX/MI50 não era salva e voltava a frio.
+  - rx-inkling
+  - mi50-inkling
+  # t2851: o Qwen4 do par (setup S-Q4). Mesmo motivo da t2635: sessao low drenada na volta ao
+  # S-MIX tem de ser SALVA (volta fria depois, porque nenhum outro backend serve este GGUF).
+  - amd-block-q4
+  # t2916: as DUAS pontas do Qwen4. Sem a 3090 nesta lista, uma sessao low que nasceu curta e
+  # foi drenada na troca de setup nao era salva e voltava a frio no par.
+  - rtx3090-q4
   handoff_enabled: false
   handoff_min_tokens: 8192
   handoff_timeout_s: 240
@@ -197,7 +487,9 @@ settings:
         # entao o piso compartilhado do produto sobe para 262144 (era 190208 pela 3090).
         ctx_min: 262144
         prefer: [u-rx, u-3090, u-mi50]
-        models: [qwen3.6-35b]
+        # F-421: local/aux é só um nome a mais para o mesmo produto. SEM fallback_products:
+        # ele é por produto e faria todo pedido qwen3.6-35b cair no 27B fora do S-MIX.
+        models: [qwen3.6-35b, local/aux]
       # t2191/FN7: produto do setup S-FN. A RX e a UNICA placa que serve o Flash-Next
       # (33 shards + MTP no NVMe, ~36 GiB de arena anonima nao cabem em 24 GiB de VRAM);
       # ctx_min 32768 e o piso medido do Avalon (t2181/t2191) — nunca abaixo disso.
@@ -210,12 +502,77 @@ settings:
       # Nao reduzir: e' o contrato por request que a engine entrega. A variante 512k x 1 e'
       # outra configuracao de unit, FORA do pool (`scripts/nvidia-ik-inkling-512k.*`).
       inkling:
-        ctx_min: 131072
-        prefer: [u-3090]
+        # t2635 (F-522): `ctx_min` = piso do preset MAIS ESTREITO do produto. Com os presets
+        # multi-placa ligados (S-INK-AMD/S-INK-3), o piso unico de 131 072 faria o `validate`
+        # RECUSAR o preset (`placement.ctx < ctx_min`).
+        # O que garante "nao prometer ctx que a engine nao entrega" passa a ser o `ctx_presets`
+        # abaixo (asserção por placement, t2616/C13), nao este piso.
+        # t2693 (04/12): os presets das AMD sairam de 16 384 (que NAO cabia o turno do Hermes,
+        # 17 317 tokens) para 65 536 (RX, 4 slots) e 32 768 (MI50, 3 slots) — medidos na VRAM
+        # real. O piso acompanha o MENOR preset: 32 768.
+        ctx_min: 32768
+        # t2616 (C2/C13): `prefer: []` (o `pref_rank` nao deve vencer o `est_service_s`).
+        ctx_presets: [131072, 65536, 32768]
+        prefer: []
         # t2423/F-095: os DOIS nomes do Inkling sao o mesmo produto (mesma placa, mesmo
         # setup sob demanda, mesmo ctx). Sem esta lista o `inkling-2-mini-doc` cairia no
         # produto default (27b) e o pedido nunca acordaria o S-INK.
         models: [inkling-2-mini, inkling-2-mini-doc]
+        # t2839: DEGRAU DE CONTEXTO do MESMO alias. Um pedido de `inkling-2-mini` que passa
+        # de 131 072 tokens (o preset PADRAO da 3090, `ctx_presets[0]`) e' servido pelo preset
+        # LONGO (`inkling-long`, 262 144/slot) resolvido na admissao: o cliente continua
+        # pedindo UM nome e o pool escolhe o perfil pelo tamanho. Sem este bloco, o pedido
+        # grande leva `503 ctx_insufficient` na hora (t2689) — que e' o comportamento de hoje.
+        # Um passo so' (`inkling-long` nao tem degrau proprio) e o alvo tem de ter perfil
+        # `on_demand` (e' ele quem troca o setup e devolve o parque pela ociosidade).
+        preset_overflow: {above_tokens: 131072, product: inkling-long}
+      # t2811 (decisao do dono, 07/12) — PERFIL LONGO do Inkling: a celula `--kvq` de
+      # 2×262 144/slot da t2809 (rep 2 slots com DSpark 20/20, KL 64k 0,00673/0,01393 nos
+      # dois documentos, 20q 16/20 por slot, VRAM 21,6 GiB de 24). E' um produto SEPARADO
+      # do `inkling` de proposito:
+      #   * o pool atribui produto pelo NOME pedido (`units.py::product_of`), entao o alias
+      #     padrao nao muda de comportamento — quem pede `inkling-2-mini` pede 131 072/slot;
+      #   * `ctx_presets: [262144]` e' a asserção do contrato por request: o placement da
+      #     3090 tem de declarar exatamente o ctx que a engine entrega (t2616/C13);
+      #   * `prefer: [u-3090]` — a celula so' existe na 3090 (21,6 GiB de 24; nao cabe em
+      #     MI50 de 15,4 GiB nem coexiste com o 27B).
+      # Custo declarado: 84 % do decode bruto / 82 % do regime da producao densa e TTFT de
+      # ~250 s para 133k tokens (533 t/s de prefill, t2789 §1/§2).
+      inkling-long:
+        ctx_min: 262144
+        ctx_presets: [262144]
+        prefer: [u-3090]
+        models: [inkling-2-mini-long]
+      # t2689 (decisao do dono, 04/12) — PSEUDO-PRODUTO do auxiliar de aprovacao:
+      # `local/quick` nao tem placa. Na admissao o pool o resolve para o produto da placa
+      # MAIS OCIOSA ja carregada no setup ativo (`GlobalScheduler.least_busy_loaded`), pelo
+      # mesmo `board_accepts` da admissao. Consequencias (sao o motivo de existir):
+      #   * NUNCA espera troca de setup nem registra demanda de `on_demand` — um pedido de
+      #     auxiliar nao pode ser o gatilho de `on-demand-back` (04/12: um pedido de 35B na
+      #     sessao de Inkling em `S-INK-AMD` devolveu o parque ao S-MIX e matou a sessao);
+      #   * com o parque em `S-INK-AMD` (35B fora), o auxiliar cai no 27B da 3090 ou no
+      #     proprio Inkling, o que estiver mais ocioso;
+      #   * sem placa carregada que aceite o pedido: `503 + Retry-After` com
+      #     `X-Pool-Reason: no_loaded_board` (nunca fila).
+      # `ctx_min` baixo de proposito: o auxiliar manda system prompt curto + o comando; quem
+      # decide o que cabe e' o `ctx_max` real da placa, nao um piso declarado.
+      aux_loaded:
+        ctx_min: 1024
+        prefer: []
+        any_loaded: true
+        models: [local/quick]
+      # t2851: produto do setup `S-Q4` (Qwen4 35B-A3B GSQ-RCO IQ3_XXS + cabeca MTP de 07/12,
+      # `--spec-draft-n-max 3`; pacote `containers/amd/hip-q4/`). `ctx_min` e' o ctx POR SLOT
+      # real da engine (`-c 524288 -np 2 --no-kv-unified` = 262 144/slot). NAO reduzir: e' o
+      # contrato por request que o `q4.env` entrega.
+      qwen4:
+        # F-792: mesmo contexto por slot nas duas pontas, com np 1 na 3090 e np 2 no par.
+        ctx_min: 262144
+        ctx_presets: [262144]
+        # O par primeiro (o `pref_rank` desempata o curto: o `endpoint_facts`/`ctx_slot` decide
+        # quem cabe). A 3090 entra como terceira preferencia de propósito: ela e' a ponta CURTA.
+        prefer: [u-rx, u-mi50, u-3090]
+        models: [qwen4-35b]
     # t2160: atuador de engines da troca de setup. O `engine-ctl` de cada LXC de GPU
     # e alcancado por SSH forced-command (o mesmo transporte de `scripts/lib/coord-exec.sh`),
     # com allowlist de unit por LXC. So `start`/`stop`; nenhum shell no caminho.
@@ -240,8 +597,25 @@ settings:
         # t2317: engine sob demanda do produto `inkling` (Inkling-2-Mini + DSpark, S-INK).
         # A allowlist do `engine-ctl` do rtx3090-host tem de casar (`scripts/engine-ctl.sh`).
         rtx3090-inkling: {host: root@rtx3090-host, unit: nvidia-ik-inkling}
+        # t2811: engine do PERFIL LONGO (2×262 144/slot, `--kvq`). Unit propria
+        # (`nvidia-ik-inkling-long`), env proprio (`/etc/servico.env e
+        # `Conflicts=` com as outras tres da :8001 — o atuador ordena stop -> start.
+        rtx3090-inkling-long: {host: root@rtx3090-host, unit: nvidia-ik-inkling-long}
+        # t2916: a ponta CURTA do Qwen4 (setup `S-Q4`). A allowlist do `engine-ctl` do rtx3090-host
+        # (`scripts/engine-ctl.sh`, linha `nvidia-cuda`) tem de casar — sem esta folha o
+        # `POST /pool/setup S-Q4` morre em `start_failed: unit fora da allowlist`.
+        rtx3090-q4: {host: root@rtx3090-host, unit: nvidia-ik-q4}
+        # t2635 (F-522): engines HIP do Inkling no rx-host (RX :8006, MI50 :8007). A allowlist do
+        # `engine-ctl` do rx-host tem de casar (`scripts/engine-ctl.sh`, linha `amd-rdna3`).
+        rx-inkling: {host: root@rx-host, unit: u-rx-inkling}
+        mi50-inkling: {host: root@rx-host, unit: u-mi50-inkling}
         rx-27b: {host: root@rx-host, unit: u-rx-27b}
         amd-block-35b: {host: root@rx-host, unit: u-hip-35b}
+        # t2851: engine do produto `qwen4` (setup `S-Q4`). A allowlist do `engine-ctl` do rx-host
+        # (`scripts/engine-ctl.sh`, linha `amd-rdna3`) tem `u-hip-q4`; o ATUADOR so' faz
+        # `unit start|stop`, nunca shell. Sem esta folha o `POST /pool/setup S-Q4` morre em
+        # `start_failed: unit fora da allowlist`.
+        amd-block-q4: {host: root@rx-host, unit: u-hip-q4}
         # t2191/FN7: engine do S-FN (a allowlist do engine-ctl do rx-host tem de casar).
         rx-flashnext: {host: root@rx-host, unit: u-rx-flashnext}
     # t2198/P1: troca automatica de setup por demanda — opt-in, sem deploy por este arquivo.
@@ -253,7 +627,8 @@ settings:
     # `defer_max_s` e o teto da espera por turno em voo no 35B antes de trocar de qualquer
     # forma; `min_dwell_s` impede flap; `pin` manual (`POST /pool/setup`) continua mandando.
     on_demand:
-      enabled: true
+      # F-870 active e' o unico dono de trocas de setup; modular executa apenas alvos nomeados.
+      enabled: false
       # t2317: o bloco virou LISTA de perfis (um por produto sob demanda). O 1o perfil e' o
       # do `flashnext`, IDENTICO ao escalar que a viva declara hoje (mesmos tempos e o
       # `hold: true` default) — a forma escalar antiga continua valida e vira 1 perfil.
@@ -266,41 +641,76 @@ settings:
         defer_max_s: 120     # nao corta prefill de 35B em voo por mais que isto
         min_dwell_s: 60      # tempo minimo no S-FN antes de voltar
         idle_s: 600          # volta ao S-MIX apos 10 min sem uso do Flash-Next
-      # Produto `inkling`: S-MIX <-> S-INK, sob demanda, DESLOCANDO a producao da 3090 (o
-      # 27B migra quente para a RX solo, como no S-35N). Duas escolhas conscientes:
-      #   * `hold: false`: o pedido NAO espera na fila. Ele leva `503 + Retry-After: 300`
-      #     (dreno + migracao do 27B + carga da engine) e a troca corre em segundo plano; o
-      #     cliente repete e encontra o setup pronto. Reter um cliente 5-10 min com a
-      #     conexao aberta enquanto o parque tira a producao da 3090 nao paga.
-      #   * `idle_s: 900`: montar o S-INK e' caro (migracao do 27B + 21,4 GB de VRAM) e
-      #     mante-lo ocioso e' barato; 15 min sem uso do Inkling antes de devolver a 3090 ao
-      #     S-MIX (o 35B do S-MIX volta do cofre v4 no restore da troca).
-      # t2487: o perfil aponta para o `S-INK-35` (Inkling na 3090 + 35B intacto no par AMD) e
-      # cobra o CUSTO DA TROCA de quem pede a volta. O incidente de 29/11 foi exatamente
-      # isto: um pedido de 35B na fila (o `hold` o segura por `wait_s`) virava "demanda
-      # atual" e derrubava o Inkling 60 s depois de montado (`on-demand-back` em
-      # `min_dwell_s`), o 35B era servido, o cliente do Inkling repetia e pagava a volta —
-      # 4 trocas em 9 min. `idle_s: 900` nunca chegava a valer.
+      # Produto `inkling`: S-MIX <-> S-INK-35, sob demanda. Duas escolhas conscientes:
+      #   * `hold: true` (t2689, era `false`): o pedido que DISPARA a troca espera na fila
+      #     por `wait_s` e e' servido quando a engine sobe. O `hold: false` da t2317 supunha
+      #     um cliente que respeita `Retry-After: 300`; o cliente real (Hermes via LiteLLM)
+      #     repetiu 9 vezes em 77 s em 04/12 21:24Z — cada repeticao levava outro 503 durante
+      #     os 118 s da troca, e o dono nao recebeu resposta. Reter o turno por ~2 min e'
+      #     mais barato do que a tempestade de 503 que nao serve ninguem. `wait_s: 360` cobre
+      #     a ida medida (108,9 s em 29/11; 117,7 s no S-INK-AMD em 04/12) MAIS a volta por
+      #     demanda (persistencia de 120 s + ~118 s de troca de volta) e fica bem abaixo do
+      #     `request_timeout: 1200` do LiteLLM.
+      #   * `idle_s: 900`: montar o Inkling e' caro (parar o 27B da 3090, carregar ~21 GB de
+      #     VRAM). 15 min sem uso do Inkling antes de desmontar e devolver a 3090 ao S-MIX.
+      # t2487: o perfil cobra o CUSTO DA TROCA de quem pede a volta. O incidente de 29/11 foi
+      # exatamente isto: um pedido do produto de volta na fila (o `hold` o segura por `wait_s`)
+      # virava "demanda atual" e derrubava o Inkling 60 s depois de montado (`on-demand-back` em
+      # `min_dwell_s`), o outro produto era servido, o cliente do Inkling repetia e pagava a
+      # volta — 4 trocas em 9 min. `idle_s: 900` nunca chegava a valer.
+      # t2689 (04/12, incidente do Hermes): o mesmo defeito voltou em escala menor — a volta
+      # saiu 131 s depois do ultimo uso do Inkling (21:30:53 -> 21:33:04Z) porque o `idle_s`
+      # NUNCA governa a volta por demanda: quem manda ali e' `back_min_idle_s`. Para chat (o
+      # dono entre turnos por 1-3 min) 120 s de ociosidade e' "sessao viva": subiu para 600 s.
+      #
+      # POR QUE `S-INK-35` E NAO `S-INK-AMD` (a ativacao da t2675, revertida aqui):
+      # o slot do S-INK-AMD tem 16 384 tokens (`-c 131072 -np 8`) e o cliente real manda mais.
+      # Medido em 04/12: um turno do Hermes tem 58 819 caracteres de system prompt + 23 tools,
+      # 16 805 tokens estimados pelo proprio pool (`chars_per_token: 3,5`) + `max_tokens`:
+      # nao cabe em NENHUMA das duas placas AMD, e os tres pedidos do dono (21:26:42, 21:30:42,
+      # 21:31:04Z) ficaram 240 s na fila para sair como `timeout na fila global` sem motivo.
+      # O `S-INK-35` (3090, 131 072 tokens/slot) serve o mesmo turno e NAO encosta no 35B (o
+      # par AMD e' `kept_backends`: nao drena, nao para, nao restaura). O custo declarado e' o
+      # do §S-INK-35: enquanto o Inkling esta' montado o 27B da 3090 responde 503.
+      # O `S-INK-AMD` continua DECLARADO e sobe por `POST /pool/setup {"mode": "S-INK-AMD"}`
+      # (janela de medicao). t2693 (04/12): o ctx/slot das AMD subiu (RX 65 536 x4, MI50
+      # 32 768 x3 — medido), entao o turno de 17 317 tokens do Hermes AGORA CABE nas duas e a
+      # condicao que segurava o perfil no `S-INK-35` acabou. A escolha entre `S-INK-AMD`
+      # (7 slots >=32k, 35B para) e `S-INK-35` (2x131k na 3090, 27B indisponivel) e' do
+      # coordenador — o perfil NAO foi trocado aqui (brief t2693, item 4).
       - product: inkling
         setup: S-INK-35
+        # t2840 (F-522): DESTINO ALTERNATIVO de ENTRADA (`on_demand.fallback_setup`).
+        # Medido em 07/12 (t2840 §3): com a 3090 cercada por uma janela `gpu-run`, o
+        # `switch_setup` recusa o start do `S-INK-35` (`blocked_starts`) e o pedido do
+        # Inkling levava **503** mesmo com a MI50 do par livre. O `S-INK-MI50-AUX` serve o
+        # MESMO produto na MI50 (3 slots de 32 768 — o turno real de 17 317 tokens cabe) e
+        # mantem o 27B na 3090; custa ctx/slot menor (32 768 contra 131 072) e decode
+        # ~3x menor (30,3 tok/s contra ~90 da 3090, t2840 §3), por isso e' FALLBACK e nao o
+        # `setup`: o caminho normal continua sendo a 3090.
+        # O `S-INK-AMD` (RX+MI50, 4x65 536 + 3x32 768, 45,2 tok/s na RX, pp 1 129 tok/s)
+        # continua DECLARADO para `POST /pool/setup` (lote/muitos slots) — nao e' fallback
+        # porque ocupa as DUAS placas do par (tira voz/imagem/Flash-Next da RX) e custa 2
+        # engines para subir.
+        fallback_setup: S-INK-MI50-AUX
         back_setup: S-MIX
-        hold: false
+        hold: true
         retry_after_s: 300
-        demand_ttl_s: 900    # a demanda que acorda a troca sobrevive a troca + retry do cliente
-        wait_s: 900          # so' usado se um dia `hold: true`; documenta o orcamento da troca
+        demand_ttl_s: 900    # a demanda sobrevive a troca; com `hold: true` e' so' o piso
+        wait_s: 360          # ida (~118 s) + volta por demanda (~240 s) com folga; < 1200 do LiteLLM
         dwell_s: 0
         defer_max_s: 120     # nao corta prefill de 35B em voo por mais que isto
         min_dwell_s: 60
         idle_s: 900
-        # t2487: a volta por demanda do produto do `back_setup` (27B no S-INK-35) so' quando
-        # ela esta' na fila ha' 120 s (persistencia) E o Inkling esta' 120 s sem uso (nao
-        # derruba sessao viva do dono por um turno isolado de outro produto).
+        # t2487/t2689: a volta por demanda do produto do `back_setup` (o 27B, que o `S-INK-35`
+        # nao tem) so' quando ela esta' na fila ha' 120 s (persistencia) E o Inkling esta' 600 s
+        # sem uso (10 min: chat do dono entre turnos nao conta como ociosidade).
         back_demand_persist_s: 120
-        back_min_idle_s: 120
-        # t2487: piso entre duas trocas (nas duas direcoes) = 300 s, o mesmo `Retry-After`
-        # que o cliente sob demanda ja' recebe: nesse tempo o Inkling fica no ar de verdade
-        # em vez de morrer no primeiro minuto.
-        min_switch_interval_s: 300
+        back_min_idle_s: 600
+        # t2487/t2689: piso entre duas trocas (nas duas direcoes) = 600 s, o mesmo
+        # `back_min_idle_s`: uma sessao de Inkling no ar vale ao menos 10 min em vez de morrer
+        # no primeiro minuto (o defeito de 29/11) ou em 131 s (o de 04/12).
+        min_switch_interval_s: 600
         # t2487: >2 trocas em 15 min = flapping (a definicao do alerta
         # `pool_setup_switches_15m`). Ao disparar, a ENTRADA no S-INK-35 fica bloqueada
         # 600 s: a producao (S-MIX) manda e o cliente do Inkling leva 503 + Retry-After
@@ -308,6 +718,137 @@ settings:
         flap_window_s: 900
         flap_max_switches: 2
         flap_cooldown_s: 600
+      # t2811 — PERFIL LONGO do Inkling (produto `inkling-long`, setup `S-INK-LONG`).
+      # Par de setups `S-MIX <-> S-INK-LONG`, igual em estrutura ao do `inkling`: o 35B do
+      # par AMD fica INTACTO (`kept_backends`) e o 27B da 3090 sai (503 + Retry-After) —
+      # 21,6 GiB de 24 nao deixam o 27B em pe'.
+      #
+      # `hold: true` (e nao o `false` que a t2317 estreou): o incidente de 04/12 (t2689)
+      # mediu o cliente real (Hermes via LiteLLM) repetindo 9 vezes em 77 s contra o
+      # `Retry-After: 300` — cada repeticao levava outro 503 e o dono ficava sem resposta.
+      # Reter o turno custa ~2 min (troca medida 108-118 s) e cabe em `wait_s`; o
+      # `retry_after_s: 300` continua declarado porque ele e' o piso entre trocas
+      # (`min_switch_interval_s`) e o `Retry-After` do cooldown de flapping. Rollback de 1
+      # linha: `hold: false` (volta ao 503 imediato da t2317).
+      #
+      # Custo da troca cobrado de quem pede a volta (t2487/t2689): 120 s de persistencia da
+      # demanda + 600 s sem uso do produto longo + piso de 600 s entre trocas; >2 trocas em
+      # 15 min bloqueiam a ENTRADA por 600 s (a producao manda).
+      - product: inkling-long
+        setup: S-INK-LONG
+        back_setup: S-MIX
+        hold: true
+        retry_after_s: 300
+        demand_ttl_s: 900
+        # ida medida: parar o 27B (dreno + handoff do KV) + subir a engine longa (~40-60 s
+        # de carga de 11,4 GB + drafter). 600 s cobre a ida com folga e fica bem abaixo do
+        # `request_timeout: 1200` do LiteLLM. O PREFILL de um prompt de 133k (250 s a
+        # 533 t/s) corre DEPOIS da admissao — o cliente precisa de prazo proprio >~900 s.
+        wait_s: 600
+        dwell_s: 0
+        defer_max_s: 120
+        min_dwell_s: 60
+        idle_s: 900
+        back_demand_persist_s: 120
+        back_min_idle_s: 600
+        min_switch_interval_s: 600
+        flap_window_s: 900
+        flap_max_switches: 2
+        flap_cooldown_s: 600
+        # t2839: DEGRAU DE CONTEXTO do MESMO alias (cadeia de presets do produto `inkling`).
+        # Com o parque no `S-INK-35` (preset padrao, 131 072/slot) um pedido que nao cabe la
+        # monta o `S-INK-LONG` direto em vez de levar 503: sem `extra_setups` o `_decide` so'
+        # age a partir do `back_setup` (S-MIX). `back_prev` faz a VOLTA devolver o parque ao
+        # `S-INK-35` (o preset padrao de onde veio) em vez do `S-MIX`: sem isso cada turno
+        # pequeno depois de um longo pagaria DUAS trocas.
+        extra_setups: [S-INK-35]
+        back_prev: true
+      # t2851 — o Qwen4 (produto `qwen4`, setup `S-Q4`) como PRODUTO SEPARADO sob demanda,
+      # decisao do dono de 07/12. Forma do perfil do Inkling (`hold: false` + histerese da
+      # t2487), nao a do flashnext: montar o S-Q4 TIRA o 35B do par (a `u-hip-q4` e' a
+      # `u-hip-35b` na mesma GPU/VRAM) e carrega 27 GB de `/models`; reter 5-10 min um cliente
+      # com a conexao aberta nao paga, e o cliente do Qwen4 ja' sabe repetir (`503 +
+      # Retry-After`). O pedido de 35B que chega durante o S-Q4 espera na fila e a volta
+      # acontece pela histerese abaixo (nunca derruba sessao viva por um turno isolado).
+      #
+      # POR QUE ELE E' "PRODUTO SEPARADO" E NAO UM PRESET DO 35B: o Qwen4 e' ~16-18 % mais
+      # lento no decode c1 e ~33 % em P01/chat que o 35B de producao (t2848 §3), entao ele nao
+      # substitui o residente do S-MIX — ele existe para quem PRECISA do Qwen4 (vocacao,
+      # formato de prompt do agente novo) e paga a troca so' quando pede.
+      - product: qwen4
+        setup: S-Q4
+        back_setup: S-MIX
+        hold: false
+        retry_after_s: 300
+        demand_ttl_s: 900
+        wait_s: 900          # so' usado se um dia `hold: true`; documenta o orcamento da troca
+        dwell_s: 0
+        defer_max_s: 120     # nao corta prefill de 35B em voo por mais que isto
+        min_dwell_s: 60
+        # 10 min sem uso do Qwen4 devolvem o S-MIX (o 35B volta do cofre v4 no `restore`).
+        # E' MENOR que os 900 s do Inkling de proposito: o Qwen4 ocupa a placa de PRODUCAO e
+        # e' 5x mais lento em prefill (o 35B e' quem paga a conta do parque).
+        idle_s: 600
+        back_demand_persist_s: 120
+        back_min_idle_s: 120
+        min_switch_interval_s: 300
+        entry_min_switch_interval_s: 120   # fila-pool-switch (10/12): piso so na entrada
+        retry_after_estimate: true
+        switch_estimate_s: 90
+        prefetch_on_hold: true
+        flap_window_s: 900
+        flap_max_switches: 2
+        flap_cooldown_s: 600
+    # ---------------------------------------------------------------- F-416/t2578 ---
+    # Troca de setup dirigida por CARGA (S-MIX <-> S-AG) — o vizinho de cima (`on_demand`)
+    # cuida do produto AUSENTE com demanda; este cuida do produto PRESENTE sem capacidade
+    # (fila, slots cheios e despejos LRU do KV do 27B na janela) com o 35B ocioso. Nao ha
+    # sobreposicao: o parser RECUSA `on_demand` e `load_switch` no mesmo setup ("dois donos").
+    # `mode: shadow` DECIDE e REGISTRA (journal + `pool_load_switch_*`) sem trocar nada: e' o
+    # primeiro estagio do deploy. Ativar (`mode: active`) exige os criterios do runbook
+    # `ai_docs/runbooks/t2578-load-switch-shadow.md` (dias de shadow sem falso positivo).
+    # ROLLBACK = remover este bloco (o pool volta a ser identico ao de antes da t2578; nenhuma
+    # outra folha do arquivo depende dele). O bloco de referencia, com os mesmos valores, e'
+    # `deploy/load-switch-shadow.yaml` — `tests/test_t2578_load_switch.py` prova que os dois
+    # sao IGUAIS e que a combinada carrega no parser real.
+    load_switch:
+      # F-870 active e' o unico dono de trocas de setup; manter apenas como config inerte.
+      enabled: false
+      mode: shadow
+      product: "27b"
+      setup: S-AG
+      back_setup: S-MIX
+      # ---- a janela de medicao (o sinal) ---------------------------------
+      window_s: 300          # janela deslizante do sinal
+      sample_s: 5            # uma amostra a cada 5 s (o ciclo do scheduler e' 0,25 s)
+      min_samples: 20        # janela recem-aberta nao decide (~100 s de dados)
+      busy_ratio: 0.85       # ocupacao media dos slots do 27B na janela
+      queue_wait_s: 20       # pedido do 27B esperando ha' 20 s (com `queue_depth` abaixo)
+      queue_depth: 1
+      # t2823/F-516 (revisão 07/12): 1 despejo na janela nunca disparava porque o contador
+      # `BoardState.evicted_lru` só via o despejo unificado (0 eventos em 98,7 h de S-MIX).
+      # Com o despejo REAL (reuso de slot) ligado, 1 despejo em 300 s daria 11 decisões por
+      # semana — acima do critério 3 do runbook (<4/semana). 5 despejos/300 s = 3,2/semana
+      # na janela de 03-07/12 (t2823 §4.4).
+      evictions: 5
+      # ---- histerese e cooldown ------------------------------------------
+      confirm_s: 180         # a condicao tem de valer 3 min SEM interrupcao
+      lost_idle_s: 120       # o 35B tem de estar sem uso/em voo/fila ha' 2 min
+      cooldown_s: 900        # piso entre duas trocas deste bloco (nas duas direcoes)
+      min_dwell_s: 300       # tempo minimo no S-AG antes de voltar
+      return_calm_s: 300     # 27B sem sobrecarga por 5 min = "acalmou"
+      return_queue_idle_s: 30
+      return_demand_s: 30    # 35B recusado (503) ha' 30 s...
+      return_demand_hits: 2  # ...e pelo menos 2 recusas na janela pedem a volta
+      max_hold_s: 1800       # teto: o 35B volta em <= 30 min mesmo com o 27B cheio
+      # ---- piso do 35B (decisao do dono em 01/12) ------------------------
+      # `floor_ctx`/`floor_np` recusam um setup que deixe o 35B abaixo do piso autorizado.
+      # HOJE os dois ficam 0: o 35B do S-MIX declara 262 144 tokens/slot (np 2), e o piso
+      # np 2/ctx 380k so' foi autorizado para o 35B em fallback na MI50 (F-417), que ainda
+      # nao foi medido. Escrever 380000 aqui faria o detector recusar TODA troca
+      # (`floor_ctx:35b:amd-block-35b:262144`) — e' a trava funcionando, nao um defeito.
+      floor_ctx: 0
+      floor_np: 0
     modes:
       # M-sep: fora do escopo do scheduler (mantido apenas para declarar exclusao mutua de u-rx com :8002).
       M-sep:
@@ -377,6 +918,70 @@ settings:
         placements:
         - {product: inkling, backend: rtx3090-inkling, units: [u-3090], model: inkling-2-mini, ctx: 131072}
         - {product: "35b", backend: amd-block-35b, units: [u-rx, u-mi50], model: qwen3.6-35b-mhip, ctx: 262144}
+      S-INK-LONG:
+        # t2811 (decisao do dono, 07/12): o PERFIL LONGO do Inkling — mesma estrutura do
+        # `S-INK-35` (3090 so' do Inkling, par AMD com o 35B do S-MIX INTACTO: backend,
+        # units, modelo e ctx IDENTICOS ao S-MIX, entao o `switch_setup` nao drena, nao para
+        # e nao restaura cofre do 35B) com a celula `--kvq` de 2×262 144/slot.
+        # `-c 524288 -np 2 --no-kv-unified --kvq --kvq-tbuf 0 --kvq-prefetch-n 512` =
+        # 262 144 tokens/slot; VRAM de pico 21 609 MiB de 24 576 (folga 2,9 GiB) com o
+        # DSpark n-max 4. O 27B nao entra (nao cabe ao lado de 21,6 GiB): indisponivel
+        # (503 + Retry-After / fila) enquanto o perfil longo estiver montado.
+        description: "Inkling-2-Mini PERFIL LONGO (2x262144/slot, --kvq) na 3090 (sob demanda) + 35B M-HIP intacto na RX+MI50; 27B indisponivel"
+        block: true
+        placements:
+        - {product: inkling-long, backend: rtx3090-inkling-long, units: [u-3090], model: inkling-2-mini-long, ctx: 262144}
+        - {product: "35b", backend: amd-block-35b, units: [u-rx, u-mi50], model: qwen3.6-35b-mhip, ctx: 262144}
+      # ------------------------------------------------------------------ t2635 ---
+      # F-522: os setups MULTI-PLACA do Inkling nas AMD (desenho `work/t2608/desenho.md` §3.1/§3.4),
+      # DECLARADOS e ATIVOS pelo pool desde a t2675: quem sobe o `S-INK-AMD` e' o perfil de
+      # `on_demand` do produto `inkling` (demanda real do modelo). Nenhum deles e' o
+      # `default_mode` — o `POST /pool/setup` continua sendo a via manual/pinada (janela de
+      # medicao). `S-INK-MI50-AUX` e `S-INK-3` seguem SEM perfil: so' sobem por `POST /pool/setup`.
+      # Custo de troca declarado: o S-MIX -> S-INK-AMD tira o 35B do par (ele e' o par da MI50) e
+      # sobe 2 engines HIP (~40 s de ciclo; o gate termico da RX e' o pior caso, 5m50s medido);
+      # o 27B da 3090 fica onde esta' (o S-INK-AMD o mantem na 3090).
+      # Rollback de 1 passo: o modo nunca sobe sem perfil/POST. Devolver o perfil ao `S-INK-35`
+      # (ou remover o perfil) + `pool-proxy.sh deploy` desliga a entrada automatica; se estiver
+      # montado, `POST /pool/setup {"mode": "S-MIX"}` desmonta (dreno + parada + restore).
+      S-INK-AMD:
+        # O cenário 1 do dono: MUITOS slots E migração de KV entre placas. RX (:8006) e MI50
+        # (:8007) com o MESMO produto e a mesma identidade de layout (`check_v4_compatibility`).
+        # t2693 (04/12): a geometria saiu de 8x16 384 nas duas para o que a VRAM real comporta:
+        # RX `-c 262144 -np 4` = 65 536/slot e MI50 `-c 98304 -np 3` = 32 768/slot. A simetria
+        # de ctx NÃO é possível (a MI50 tem 16 GB): a migração vale para sessões até 32 768 e
+        # acima disso só a RX aceita — o pool recusa com `ctx_insufficient`, nunca em silêncio.
+        # O 27B fica na 3090 (produtividade por sessão preservada); o 35B SAI (a MI50 é o par
+        # dele — trava do parque) e as sessões dele vão para o cofre v4.
+        description: "Inkling-2-Mini nas duas AMD (RX :8006 4x65 536 + MI50 :8007 3x32 768) + 27B Swift na 3090"
+        block: true
+        placements:
+        - {product: inkling, backend: rx-inkling, units: [u-rx], model: inkling-2-mini, ctx: 65536}
+        - {product: inkling, backend: mi50-inkling, units: [u-mi50], model: inkling-2-mini, ctx: 32768}
+        - {product: "27b", backend: rtx3090-27b, units: [u-3090], model: mi50-27b, ctx: 131072}
+      S-INK-MI50-AUX:
+        # Auxiliar barato: o Inkling só na MI50 e o 27B na 3090; a RX fica LIVRE (voz/imagem/
+        # Flash-Next). Sem par de migração (uma placa só) — a "migração" aqui é cofre/despejo.
+        # O 35B também sai, pelo mesmo motivo da MI50 (trava do par).
+        description: "Inkling-2-Mini na MI50 (3x32 768, :8007) + 27B Swift na 3090; RX livre"
+        block: true
+        placements:
+        - {product: inkling, backend: mi50-inkling, units: [u-mi50], model: inkling-2-mini, ctx: 32768}
+        - {product: "27b", backend: rtx3090-27b, units: [u-3090], model: mi50-27b, ctx: 131072}
+      S-INK-3:
+        # Preset de MEDIÇÃO (t2635 §2 do brief): o Inkling nas TRÊS placas é o único arranjo em
+        # que a migração 3090 <-> AMD existe de verdade (as duas pontas com o MESMO commit
+        # `unif/g2 3532802d8`, uma CUDA e duas HIP). O ctx por slot é assimétrico de propósito
+        # (3090 131 072, RX 65 536, MI50 32 768, t2693): o teto de migração entre placas é o
+        # slot menor e o `check_v4_compatibility` recusa o destino pequeno — o desenho diz isso
+        # em §4.5.
+        # NÃO é setup de produção: fica no ar só durante a janela, com o 35B fora.
+        description: "Inkling nas TRÊS placas (3090 :8001 2x131k + RX :8006 4x65k + MI50 :8007 3x32k) — preset de medição"
+        block: true
+        placements:
+        - {product: inkling, backend: rtx3090-inkling, units: [u-3090], model: inkling-2-mini, ctx: 131072}
+        - {product: inkling, backend: rx-inkling, units: [u-rx], model: inkling-2-mini, ctx: 65536}
+        - {product: inkling, backend: mi50-inkling, units: [u-mi50], model: inkling-2-mini, ctx: 32768}
       S-35N:
         # t2160: 35B IQ3_S 3.06 sem offload na 3090 (gate t2158 confirmado na t2159) e o
         # 27B Swift na RX solo (:8002). Uma placa, um produto: o 27B da 3090 migra quente
@@ -391,6 +996,49 @@ settings:
         placements:
         - {product: "35b", backend: rtx3090-35b, units: [u-3090], model: qwen3.6-35b-iq3s, ctx: 262144}
         - {product: "27b", backend: rx-27b, units: [u-rx], model: qwen3.8-27b-rx7900xt, ctx: 131072}
+      # ------------------------------------------------------------------ t2851 ---
+      # F-106 E2 shadow: capacidade ComfyUI na 3090; nenhum placement LLM a ocupa.
+      # O 35B permanece intacto no par AMD. A troca real segue desativada neste candidato.
+      S-COMFY-3090:
+        description: "ComfyUI exclusivo na 3090; 35B M-HIP intacto na RX+MI50; sem LLM na 3090"
+        block: true
+        placements:
+        - {product: "35b", backend: amd-block-35b, units: [u-rx, u-mi50], model: qwen3.6-35b-mhip, ctx: 262144}
+      S-Q4:
+        # t2851: o setup do produto `qwen4` (Qwen4 35B-A3B GSQ-RCO IQ3_XXS + cabeca MTP de
+        # 07/12, `--spec-draft-n-max 3`), sob demanda pelo perfil `on_demand.profiles[
+        # product=qwen4]`.
+        #
+        # t2916 (decisao do dono, 08/12 — "3090 serve o curto, par AMD o longo"): a ponta CURTA
+        # do Qwen4 **substitui o 27B na 3090**. Ate aqui o S-Q4 montava 27B na 3090 + Qwen4 no par,
+        # e o pedido de `qwen4-35b` acima de 262 144 tokens simplesmente nao tinha para onde ir.
+        # Agora as duas pontas servem o MESMO GGUF com o MESMO contrato de estado
+        # (`mainline-v4-denso-rot-q8_0-q4_0-ckp32`, preset especulativo `draft-mtp` n-max 3 nas
+        # duas), entao uma sessao que comeca curta na 3090 **migra quente** para o par quando
+        # cresce — e' o caminho F-750/F-757 que a t2896 fase-0 deixou armado.
+        #
+        # ROLLBACK DECLARADO (o 27B NAO sai do repo nem do CT):
+        #   1. no pool: devolver a folha deste modo para
+        #      `- {product: "27b", backend: rtx3090-27b, units: [u-3090], model: mi50-27b, ctx: 131072}`
+        #      (o backend `rtx3090-27b`, a unit `nvidia-ik` e o env `/etc/servico.env continuam
+        #      intactos: nada nesta tarefa os toca);
+        #   2. na 3090: `systemctl stop nvidia-ik-q4` (o atuador do proximo setup sobe o que o modo
+        #      declarar) e, se o `S-MIX` for o setup desejado, `POST /pool/setup S-MIX` sobe a
+        #      `nvidia-ik` de volta pelo mesmo atuador.
+        #   Detalhe e ordem exata: `ai_docs/runbooks/qwen4-3090-promocao-rollback.md`.
+        #
+        # O 35B do S-MIX SAI — a `u-hip-q4.service` declara `Conflicts=u-hip-35b.service`
+        # (uma GPU, uma engine: o par RX 7900 XT + MI50 e' o MESMO hardware). As sessoes do
+        # 35B vao para o cofre v4 no dreno e voltam no `restore` da volta ao S-MIX; enquanto o
+        # S-Q4 estiver montado o 35B responde `503 + Retry-After` (custo declarado no README).
+        # NAO e' nem pode ser `default_mode`: sobe por demanda ou por `POST /pool/setup`.
+        description: "Qwen4 35B-A3B GSQ-RCO MTP n_max 3 nas DUAS pontas: curto na 3090 (:8001, np 1 x 131072) + longo no par RX+MI50 (:8006, 262144/slot); 27B e 35B indisponiveis"
+        block: true
+        placements:
+        # t2916: curto na 3090. `ctx` POR SLOT = 131 072 (np 1) — o numero medido na janela do
+        # F-792: 262 144 por slot nas duas pontas; teto de handoff separado abaixo.
+        - {product: qwen4, backend: rtx3090-q4, units: [u-3090], model: qwen4-35b, ctx: 262144}
+        - {product: qwen4, backend: amd-block-q4, units: [u-rx, u-mi50], model: qwen4-35b, ctx: 262144}
     policy:
       demand_window_s: 300
       switch_min_dwell_s: 10
@@ -425,6 +1073,11 @@ settings:
       # `contract_for("35b")` nao depender do default implicito do codigo: a migracao
       # save/restore do par AMD (drain -> cofre -> volta) passa por este contrato.
       per_product:
+        qwen4:
+          state_versions_aceitos: [4, 5]
+          # F-792: reserva 12 144 tokens no slot de destino para continuar o turno.
+          # Acima disto aceita prefill frio se couber; nao limita a janela da engine.
+          handoff_max_tokens: 250000
         "35b":
           family: mainline-v1.0.0+fork
           kv_layout: upstream-v1.0.0-rotation
@@ -432,8 +1085,72 @@ settings:
           cache_type_k: q8_0
           cache_type_v: q8_0
           allow_cold_fallback: true
+        # t2616 (C4): contrato v4 PROPRIO do Inkling. Sem ele o produto herda o
+        # `cache_type_v: q4_0` do bloco global (`schema.py:330`) e a ponta Inkling (q8_0/q8_0,
+        # `--no-kv-unified`) e' recusada com `target_cache_type_mismatch` — o KV do cofre virava
+        # prefill frio em silencio. `state_versions_aceitos: [4, 5]` e' a lista de transicao do
+        # t2415 (o runtime do S-INK e' o `unif/g2 3532802d8`, blobs v4 nas medidas da t2604, e a
+        # outra ponta do parque ja' anunciou v5); a versao do BLOB continua tendo de bater com a
+        # do engine e a identidade de layout (t2597) continua sendo o gate real.
+        inkling:
+          family: mainline-v1.0.0+fork
+          kv_layout: upstream-v1.0.0-rotation
+          state_version: 4
+          state_versions_aceitos: [4, 5]
+          cache_type_k: q8_0
+          cache_type_v: q8_0
+          allow_cold_fallback: true
+        # t2852/F-693 — o perfil LONGO do Inkling (kvq) e' uma familia de estado PROPRIA: container
+        # v5 com hash de layout que cobre o formato empacotado (`kvq{magic;v;D;G;row;chunk;nwk;nwv;
+        # sink;tab}`). `state_versions_aceitos: [5]` e' de proposito: o blob do padrao denso (v4,
+        # sem identidade) e o de qualquer outro formato kvq NAO entram — recusa explicita antes do
+        # POST, e nao `state_layout_unknown`/restore cega. Medido na janela `t2852b-w1`:
+        # `state_layout ss-bc26334631420f69`, save/restore de 32k com ACK e proximo token identico.
+        inkling-long:
+          family: mainline-v1.0.0+fork
+          kv_layout: upstream-v1.0.0-rotation
+          state_version: 5
+          state_versions_aceitos: [5]
+          cache_type_k: q8_0
+          cache_type_v: q8_0
+          allow_cold_fallback: true
+    # ------------------------------------------------------------------ t2991 ---
+    # F-870t: DADOS do planner por placas modulares (`pool_proxy/modular.py`), em SOMBRA.
+    # O bloco inteiro e' opcional: sem ele o planner deriva slots/presets/combinacoes de
+    # `units.modes` + `units.actuator.engines` (desenho `pool-placas-modulares-20261210.md` §1/§5).
+    # Aqui so' entra o que a derivacao NAO consegue saber sozinha: a chave de migracao quente
+    # (`gguf`) dos dois presets de 35B. Sem o override, `rtx3090-35b` (modelo
+    # `qwen3.6-35b-iq3s`) e `amd-block-35b` (modelo `qwen3.6-35b-mhip`) teriam chaves
+    # diferentes e a sombra contaria toda troca 35B 3090<->par como sessao FRIA; a t2172
+    # provou que o par serve o MESMO IQ3_S 3.06 (drop-in `iq3s.conf`), entao a migracao v4
+    # entre os dois e' quente de verdade. Medir a sombra com o custo errado produziria
+    # divergencias falsas ("vale trocar" onde nao vale).
+    # `M-sep` ja' e' excluido por default (`config/modular.py: DEFAULT_EXCLUDE_NAMED`).
+    # `S-INK-3` entra na lista explicita: e' preset de MEDICAO (Inkling nas tres placas) e
+    # nunca e' setup de producao — deixa-lo elegivel so' produziria divergencia de ruido.
+    modular:
+      # t3003/F-106 E2: modular esta' ACTIVE em producao e a 3090 esta' com o LLM. O modo de
+      # ComfyUI (`S-COMFY-3090`) e o preset de midia NAO podem ser escolhidos pelo planner
+      # sozinho: `declared_only` tira o preset dos candidatos e a exclusao tira o modo das
+      # combinacoes nomeadas. Troca de 3090 para ComfyUI so' por pedido explicito (gpu-window
+      # da midia), nunca pelo planner.
+      exclude_named: [S-INK-3, S-COMFY-3090]
+      presets:
+        rtx3090-35b: {gguf: qwen3.6-35b-iq3s}
+        amd-block-35b: {gguf: qwen3.6-35b-iq3s}
+        # Preset de mídia: declarado apenas (t3003); nunca candidato do planner.
+        comfyui-3090: {slot: "3090", product: imagem, kind: media, backend: comfyui-3090, host: root@estudio-host, systemd_unit: comfyui-pool@3090, vram_gib: 23.44, switch_in_s: 120, stages: [text_encoder, diffusion, vae], declared_only: true}
     scheduler:
       enabled: true
+      # t3000/F-870: fase active compat — troca somente alvos que coincidam com setup nomeado.
+      # on_demand/load_switch ficam desativados para manter modular como dono unico; traffic
+      # permanece shadow. Alvo sem nome fica held. Rollback: modular: shadow e reativar os donos.
+      modular: active
+      # t2942: DONO da troca automatica. `mode` (default) = `units.on_demand` +
+      # `units.load_switch`, como desde a t2198/t2578. `traffic` = `units.traffic`
+      # escolhe o perfil pela mistura de demanda; em `units.traffic.mode: shadow` ele
+      # apenas OBSERVA (os outros dois continuam donos e trocando).
+      policy: traffic
       # ---------------------------------------------------------------- t2275 ---
       # Fila nativa do gpu-run por UNIDADE fisica -> placa executora de
       # `settings.testjobs.boards` (o executor le /v1/queue do /run/gpu-queue do CT).
@@ -500,6 +1217,11 @@ settings:
         # pool volta ao que era quando a janela fecha. O caminho do `on_demand` tambem
         # recusa trocar para um setup com placa cercada (`OnDemandSetup._window_blocks`).
         inkling: {enabled: false}
+        # t2811: o PERFIL LONGO fica fora do failover de janela pelo mesmo motivo (a 3090
+        # durante uma janela da RX e' do 27B/35B de failover). `enabled: false` = pedido do
+        # produto com janela ativa leva 503 + `Retry-After` (ETA da fila do gpu-run) e o
+        # `OnDemandSetup._window_blocks` tambem recusa trocar para o S-INK-LONG.
+        inkling-long: {enabled: false}
       # t2169: 240 s = acima do MAIOR TTFT que terminou com 200 no bench da t2168 no setup
       # padrao (S-MIX, N=8: p95 166,9 s / max 205,8 s). Com 120 s dois turnos legitimos do
       # S-MIX morriam em `timeout na fila`. Nao mexe no 503 imediato de produto fora do
@@ -533,25 +1255,30 @@ settings:
       # (A forma antiga `health_bridge_url`+`health_bridge_engines` continua valendo para
       # uma unica ponte, mas as duas formas juntas sao recusadas na validacao.)
       health_bridges:
-      - url: http://192.0.2.1:8010/health
+      - url: http://192.0.2.167:8010/health
         engines: {rx-27b: u-rx-27b, amd-block-27b: u-hip-35b, amd-block-35b: u-hip-35b,
-                  rx-flashnext: u-rx-flashnext}
+                  rx-flashnext: u-rx-flashnext, rx-inkling: u-rx-inkling,
+                  mi50-inkling: u-mi50-inkling, amd-block-q4: u-hip-q4}
         timeout_s: 2.0
         max_age_s: 10.0
         expected_uuid: GPU-2d4056c3af2f7817
-      - url: http://192.0.2.1:8011/health
+      - url: http://192.0.2.66:8011/health
         # t2317: a ponte do rtx3090-host passou a publicar tambem a `nvidia-ik-inkling`
         # (`DEFAULT_ENGINES`/`--engine` do pacote health-bridge); sem isso o board
         # `rtx3090-inkling` nasceria ABSENT com `require_engine_on_gpu: true`.
         engines: {rtx3090-27b: nvidia-ik, rtx3090-35b: nvidia-ik-35b,
-                  rtx3090-inkling: nvidia-ik-inkling}
+                  rtx3090-q4: nvidia-ik-q4,
+                  rtx3090-inkling: nvidia-ik-inkling,
+                  rtx3090-inkling-long: nvidia-ik-inkling-long}
         timeout_s: 2.0
         max_age_s: 10.0
         expected_uuid: GPU-63063a5a-39b7-6276-8837-53730aefc19d
       gpu_log_paths:
         rtx3090-27b: /var/log/llama/rtx3090-27b.log
         rtx3090-35b: /var/log/llama/rtx3090-35b.log
+        rtx3090-q4: /var/log/llama/rtx3090-q4.log
         rtx3090-inkling: /var/log/llama/rtx3090-inkling.log
+        rtx3090-inkling-long: /var/log/llama/rtx3090-inkling-long.log
         rx-27b: /var/log/llama/u-rx-27b.log
         rx-flashnext: /var/log/llama/u-rx-flashnext.log
         amd-block-27b: /var/log/llama/u-hip-27b.log
@@ -561,10 +1288,73 @@ settings:
       # Teto 20 GiB (folga de 2 GiB exigida pelo handoff em `/kvslots`, ver pool-proxy-fluxos),
       # TTL de 6 h desde o ultimo acesso (turno, checkpoint ou restore) e despejo LRU sob
       # pressao; sessao em migracao ativa nunca e despejada. Kill switch: ttl_s/max_bytes = 0.
+      # t2638 (dono, 04/12): teto 20 -> **8 GiB**. A t2637 §5 mediu o cofre em 7,02 GiB e o
+      # replay (§3.3) mostrou que a LRU viva ja' esta' no piso de custo frio a partir de 4 GiB
+      # (8 GiB na ancora pessimista 2x): os ~12 GiB acima disso nao compram um segundo de
+      # prefill e voltam para `low_session`/handoff no tmpfs. O teto de PARK de sessao
+      # virtual NAO acompanha (ver `virtual_slots.host_cap_bytes` logo abaixo).
       vault:
-        max_bytes: 21474836480   # 20 GiB
+        max_bytes: 8589934592    # 8 GiB (era 20 GiB; ver t2638 acima) = teto mole da classe vault
         ttl_s: 21600             # 6 h
         sweep_s: 30
+        # t2724 (dono, 05/12): orcamento UNICO do tmpfs por classes. Pisos duros (handoff +
+        # min_free) saem dos 32 GiB; o resto e' area elastica com piso/teto por classe.
+        # Parks de sessao virtual e checkpoints sao fatias do cofre (nunca somam por fora).
+        # Score por valor fica OFF (perde 34% com tmpfs apertado; liga com cascata + kvq).
+        # ROLLBACK: pool.enabled: false (volta a conta da t2720).
+        tmpfs_bytes: 34359738368
+        handoff_slack_bytes: 2147483648
+        min_free_bytes: 2147483648
+        pool:
+          enabled: true
+          tmpfs_bytes: 34359738368
+          handoff_slack_bytes: 2147483648
+          min_free_bytes: 2147483648
+          classes:
+            vault: {floor_bytes: 4294967296}
+            low_session: {floor_bytes: 2147483648}
+            parks: {of: vault}
+            checkpoints: {of: vault, ceiling_bytes: 2147483648}
+        value:
+          enabled: false
+        # ------------------------------------------------------------- t2741 ---
+        # COFRE FRIO LIGADO (F-298/F-305 fechado: `tank` saudavel). A ordem e os gates estao
+        # em `work/t2720/proposta-ligar-cofre-frio.md` (G1-G6) e em `work/t2741/RELATORIO.md`
+        # (replay de 7 dias do log da t2501 dirigindo ESTE plugin). A cascata SSD->tank da
+        # t2728 ja' esta no codigo; `dir`/`cap_bytes` do bloco ficam DERIVADOS de `tiers[0]`
+        # (declarar os dois = conflito na validacao).
+        #
+        # `codec: none` + `codec_checkpoints: last`: e' o corte do apendice `SCKP` na copia
+        # crua (t2738 §2.2/t2741) — 485,6 -> 340,0 MB no 35B sem recomprimir linha nenhuma,
+        # logo sem `codec_laps` e sem o erro que compoe a partir da 4a volta (t2738 §3.2).
+        #
+        # ROLLBACK: `enabled: false` (volta ao `unlink()` de hoje; as geracoes frias ficam no
+        # disco e o diretorio nao e' tocado). Nenhum rollback recria/reinicia nada.
+        cold:
+          enabled: true
+          ttl_s: 172800.0            # 48 h: cobre 100% dos retornos observados (t2501 §1.5)
+          io_threads: 3              # t2716/t2732: prioridade promote>demote>verify
+          verify_async: true         # sha256 durante a copia (t2720 #2)
+          verify_reread: false       # a releitura independente custa ~12 s (rollback)
+          write_through: false       # PASSO 3 da proposta: a copia nasce da eviccao
+          write_through_idle_s: 900.0
+          keep_after_promote: true   # com o corte sem codec a duplicata e' o proprio blob
+          protected_copy_fraction: 0.6
+          offload_min_priority: 30.0 # corta o one-shot/lote frio (t2716; replay da t2741)
+          promote_timeout_s: 300.0
+          descent_enabled: true      # t2728: sob pressao do nivel 0 desce por copia crua
+          codec: none                # nenhum codec lossy nas linhas (t2738 §5)
+          codec_checkpoints: last    # corte de bytes do `SCKP` (t2741: nao exige codec)
+          tiers:
+            # nivel 0 = SSD (`ssd2`, quota de 20 GiB; piso de 2 GiB de folga do dataset —
+            # o piso de 24 GiB do POOL e' aritmetico: 44,4 livres - 20 de quota = 24,4).
+            - dir: /kvslots-cold-ssd/vault
+              cap_bytes: 19327352832       # 18 GiB
+              min_free_bytes: 2147483648   # 2 GiB
+            # nivel 1 = tank (raidz1, F-305 recuperado): 96 GiB = pior semana medida 49,41
+            - dir: /kvslots-cold/vault
+              cap_bytes: 103079215104
+              min_free_bytes: 0
 
       # CANARIO do G4b (sessoes virtuais acima de `np`) — **diff minimo da config VIVA**.
       # Este bloco e' a UNICA diferenca semantica para `config-t2275-gpu-window.yaml` (a
@@ -587,14 +1377,100 @@ settings:
       # (`systemctl daemon-reload` + restart do pool) ou, sem trocar arquivo, `enabled: false`
       # aqui. Nenhuma engine e' reiniciada em nenhum dos dois casos.
       virtual_slots:
-        enabled: true
-        host_cap_bytes: 0            # 0 = `scheduler.vault.max_bytes` (20 GiB = 5 sessoes no teto)
+        # t2724 (dono, 05/12): canario G4b DESLIGADO — o teto de 20 GiB nao cabe no cofre de
+        # 8 GiB (recusava por host_cap). Rollback: enabled: true + host_cap_bytes de volta.
+        enabled: false
+        # 0 = `scheduler.vault.max_bytes`. t2638: com o cofre em 8 GiB o teto de parks de
+        # sessao virtual passaria a ser 8 GiB e os contadores mostram que esse caminho JA'
+        # recusa (`virtual_refused.host_cap = 159` na janela da t2637) — reduzir sem fixar
+        # pioraria justamente o caminho que produz os 503. Fica FIXADO nos 20 GiB antigos
+        # (5 sessoes no teto de 3,5 GiB) e deixa de herdar o teto do cofre.
+        host_cap_bytes: 0            # t2724: 0 = fatia `parks` dentro do cofre (era 20 GiB)
         max_park_bytes: 3758096384   # 3,5 GiB: cobre o pior caso medido (3,35 GiB no teto)
         restore_mbps: 950.0          # medido no par AMD (J1/t2311)
         save_mbps: 1030.0            # medido no par AMD (J1/t2311)
         profile: "amd_pair"          # modelo medido do par; 3090|mi50|cross = caso do 27B
         backends: [amd-block-35b]    # escopo: so esta placa
         products: ["35b"]            # escopo: so este produto
+        # ------------------------------------------------------------- t2616/C7 ---
+        # Forma do snapshot v4 e teto do park POR PRODUTO. O escopo acima (`35b` na
+        # `amd-block-35b`) continua valendo: nada disto muda o comportamento do canario; sao os
+        # numeros que valem no dia em que o escopo incluir o Inkling (o desenho mede antes,
+        # `C15`). Fontes medidas: blob 328 535 884 B (313,32 MiB) por slot de 1 845 tokens com
+        # draft (t2604 §C), 311 079 412 B sem draft (t2601 §B); KV nao-SWA q8_0 17 KiB/celula
+        # (t2592 §A.4/t2603 §D.5) => 17 408 B/token; fixos ~265 MiB (SWA 127,5 + recorrente 3,7
+        # + metadados) e +16,65 MiB do draft (t2604 §F).
+        # `bytes_per_token = 34 816` e' o limite SUPERIOR do desenho (checkpoint duplicando o KV
+        # nao-SWA): estimar por baixo e' o que libera espaco que o arquivo real nao cabe (ENOSPC
+        # do `/kvslots`). 131 072 tokens => 265 + 4 352 = 4 617 MiB (+16,65) = 4,63 GiB.
+        kv_bytes_products:
+          inkling:
+            base_bytes: 277872640      # 265 MiB: SWA 127,5 + recorrente 3,7 + metadados
+            draft_bytes: 17458790      # 16,65 MiB: estado do DSpark que viaja no blob
+            bytes_per_token: 34816     # limite superior (o inferior medido e' 17 408)
+        max_park_bytes_products:
+          # O teto global (3,5 GiB) e' a forma do 35B e recusava este park com `too_large`.
+          inkling: 5368709120        # 5 GiB cobre 4,63 GiB com folga
+      # --------------------------------------------------------------- t2616/C8 ---
+      # `checkpoint_on_turn: true` grava um save COMPLETO por turno; no slot de 131k do Inkling
+      # sao 4,63 GiB por turno num tmpfs de 32 GiB compartilhados (o ENOSPC de 30/11 de novo).
+      # Intervalo minimo de 15 min: acima disso quem preserva o KV e' o park do despejo/troca de
+      # setup, nao o checkpoint.
+      # t2693 (05/12): o teto ficou em 1 GiB (~22k tokens) e MATAVA a migracao quente acima
+      # disso — medido na janela: com uma sessao de 31 249 tokens o journal registrou
+      # `checkpoint ... pulado (too_large do produto inkling)` e o turno 2 (depois do dreno da RX)
+      # voltou 503 em 6 ms: sem checkpoint nao ha blob para restaurar na outra placa. Agora o slot
+      # menor do par tem 32 768 (MI50) e o model do blob e' conservador
+      # (`kv_bytes_products.inkling`: 265 MiB + 34 816 B/token = 1,39 GiB em 32 768); 2 GiB cobre
+      # o limite superior do modelo com folga, o blob REAL medido e' menor (23,3 KiB/token de KV +
+      # estado do DSpark ~= 0,75-0,85 GiB) e o cofre tem 8 GiB com `min_interval_s: 900`.
+      checkpoint_limits:
+        inkling:
+          max_bytes: 2147483648
+          min_interval_s: 900
+    # ---------------------------------------------------------------- t2942 ---
+    # Politica por TRAFEGO em SOMBRA, ao lado do dono atual (F-803): decide, publica
+    # (`/stats.scheduler.traffic`, `pool_traffic_*`) e NAO troca. Rationale, rollback e
+    # criterios de etapa em `deploy/t2942-traffic-shadow.yaml` e `docs/politica-trafego.md`
+    # §8. `on_demand`/`load_switch` continuam donos das trocas.
+    traffic:
+      # `shadow` = decide, publica e NAO troca (etapa 1 do §8: 7 dias ou 200 decisoes).
+      mode: shadow
+      # Repouso (trafego zero): vazio na etapa 1 — sem trafego o parque fica onde esta'. O
+      # `rest_setup` e' a etapa 3, depois de medir o custo da troca por ociosidade.
+      rest_setup: ""
+      # ---- o sinal (janela de demanda por produto) ---------------------------------
+      window_s: 300          # janela deslizante (mesmo numero do `load_switch`)
+      sample_s: 5            # uma amostra a cada 5 s (o ciclo do scheduler e' 0,25 s)
+      min_samples: 12        # janela recem-aberta nao decide (~60 s de dados)
+      active_min_share: 0.1  # 1 pedido em 10 ja' e' trafego de verdade
+      share_min: 0.9         # acima disto UM produto domina e o resto e' ruido
+      solo_min_requests: 1
+      unserved_min: 1        # 503 `setup_unavailable` conta como demanda
+      # ---- histerese e custo (numeros medidos, §4 do desenho) ----------------------
+      settle_s: 120          # a mistura alvo tem de se manter 2 min
+      idle_s: 900            # ociosidade que pediria repouso (etapa 3; inerte com rest vazio)
+      cooldown_s: 900        # 3x o pior ciclo medido (92,5 s, t2932 §7)
+      min_dwell_s: 300       # cobre o prefill de 250k na ponta curta (t2934 §1)
+      max_hold_s: 1800       # passado isto no setup, nao exige `settle_s` completo
+      live_grace_s: 600      # sessao viva de produto que o alvo perde BLOQUEIA a troca
+      flap_max_swaps: 4      # a guarda do incidente de 29/11
+      flap_window_s: 3600
+      flap_cooldown_s: 1800
+      # ---- a matriz demanda -> perfil (so' setups que EXISTEM na viva) -------------
+      profiles:
+        # solo-maximo por produto (§2.1 do desenho)
+        - {setup: S-Q4,       products: [qwen4]}                  # 3090 curto + par longo
+        - {setup: S-AG,       products: ["27b"]}                  # duas replicas do 27B
+        - {setup: S-MIX,      products: ["35b"]}                  # o par serve o 35B (S-35X nao existe)
+        - {setup: S-INK-AMD,  products: [inkling]}                # RX 4x65k + MI50 3x32k
+        - {setup: S-INK-LONG, products: [inkling-long]}           # 3090 2x262k com --kvq
+        - {setup: S-FN,       products: [flashnext]}              # RX solo, 2x49k
+        # compartilhados (§2.2): contem TODOS os produtos ativos
+        - {setup: S-MIX,      products: ["27b", "35b"]}           # repouso de hoje (default_mode)
+        - {setup: S-INK-35,   products: [inkling, "35b"]}         # o par AMD fica intacto
+        - {setup: S-INK-LONG, products: [inkling-long, "35b"]}
+        - {setup: S-FN,       products: ["27b", flashnext]}
     mode_min_s: 300
     mode_dwell_s: 30
     mode_switch_timeout_s: 180
@@ -622,7 +1498,7 @@ settings:
         holds: file
         holds_dir: /var/lib/pool-proxy/testjobs/holds
         allow_gpu_jobs: false          # observacao apenas; nada e' submetido
-        executor_url: http://192.0.2.1:8110
+        executor_url: http://192.0.2.167:8110
         executor_job_root: /var/lib/gpu-executor/jobs
         executor_timeout_s: 10
         executor_probe_s: 3
@@ -631,7 +1507,7 @@ settings:
         holds: file
         holds_dir: /var/lib/pool-proxy/testjobs/holds
         allow_gpu_jobs: false
-        executor_url: http://192.0.2.1:8110
+        executor_url: http://192.0.2.66:8110
         executor_job_root: /var/lib/gpu-executor/jobs
         executor_timeout_s: 10
         executor_probe_s: 3
@@ -640,7 +1516,7 @@ settings:
         holds: file
         holds_dir: /var/lib/pool-proxy/testjobs/holds
         allow_gpu_jobs: false
-        executor_url: http://192.0.2.1:8110
+        executor_url: http://192.0.2.65:8110
         executor_job_root: /var/lib/gpu-executor/jobs
         executor_timeout_s: 10
         executor_probe_s: 3
@@ -671,7 +1547,7 @@ settings:
         holds: file
         holds_dir: /var/lib/pool-proxy/testjobs/holds
         allow_gpu_jobs: false          # observacao apenas; nada e' submetido
-        executor_url: http://192.0.2.1:8110
+        executor_url: http://192.0.2.167:8110
         executor_job_root: /var/lib/gpu-executor/jobs
         executor_timeout_s: 10
         executor_probe_s: 3
@@ -680,7 +1556,7 @@ settings:
         holds: file
         holds_dir: /var/lib/pool-proxy/testjobs/holds
         allow_gpu_jobs: false
-        executor_url: http://192.0.2.1:8110
+        executor_url: http://192.0.2.66:8110
         executor_job_root: /var/lib/gpu-executor/jobs
         executor_timeout_s: 10
         executor_probe_s: 3
@@ -689,7 +1565,7 @@ settings:
         holds: file
         holds_dir: /var/lib/pool-proxy/testjobs/holds
         allow_gpu_jobs: false
-        executor_url: http://192.0.2.1:8110
+        executor_url: http://192.0.2.65:8110
         executor_job_root: /var/lib/gpu-executor/jobs
         executor_timeout_s: 10
         executor_probe_s: 3
@@ -711,7 +1587,7 @@ backends:
   # sessoes pelo pool (t2213 §4.4). Com np 2 e `U_FN_CTX=98304` o ctx/KV POR SLOT nao muda
   # (49 152) e o KV total cai de 4 735 para ~2 397 MiB; `--cache-ram` 4096 e margem de arena
   # 22 528 MiB fecham o orcamento de RAM (ver containers/amd/rx-flashnext/flashnext.env).
-  url: http://192.0.2.1:8003
+  url: http://192.0.2.167:8003
   key_env: POOL_KEY_RX
   vision: false
   ctx_max: 49152
@@ -737,7 +1613,7 @@ backends:
   slot_pick: proxy
   permit_wait: deadline
 - name: rtx3090-27b
-  url: http://192.0.2.1:8001
+  url: http://192.0.2.66:8001
   key_env: POOL_KEY_RTX3090
   vision: true
   ctx_max: 131072
@@ -759,7 +1635,7 @@ backends:
   # t2160/S-35N: o MESMO processo :8001 do rtx3090-host, com a unit `nvidia-ik-35b`
   # (Qwen3.6-35B-A3B IQ3_S 3.06, sem offload — gate t2158 confirmado na t2159). As duas
   # units se excluem (`Conflicts=`), entao o atuador nunca as tem de pe ao mesmo tempo.
-  url: http://192.0.2.1:8001
+  url: http://192.0.2.66:8001
   key_env: POOL_KEY_RTX3090
   vision: true
   ctx_max: 262144  # t2269: ctx por slot, total efetivo 524288 / np 2
@@ -780,10 +1656,12 @@ backends:
   # IQ4_XS publicado + drafter DSpark Q8_0 publicado, binario /opt/inkling-t2310). As tres
   # units da :8001 se excluem por `Conflicts=`.
   #
-  # Numeros do preset MEDIDO na t2310 §3/§6 (nao estimativa): pp32k 1 140 t/s; decode 99,7
-  # t/s em codigo (1,77x sem draft), 92,1 em prosa EN, 73,8 em PT; aceitacao do DSpark
-  # 91,2 / 81,1 / 60,0 %; VRAM 21 393 MiB (folga 3,1 GiB).
-  url: http://192.0.2.1:8001
+  # t2616 (C1): numeros do preset PROMOVIDO e medidos no caminho de producao (t2613, unit
+  # real `nvidia-ik-inkling`, ticket `1796306754978598311-743463`): **tg512 90,23 t/s** com o
+  # draft DSpark (aceitacao 96/162), **pp32k 1 282,2 t/s**, VRAM pico 18 741 MiB (-2 728 MiB
+  # contra o IQ4_XS). Historico (t2310, IQ4_XS+f095): pp32k 1 140, decode 99,7. Sao estes dois
+  # numeros que o `est_service_s` usa para ranquear placas.
+  url: http://192.0.2.66:8001
   key_env: POOL_KEY_RTX3090
   # Sem visao: o mmproj BF16 existe em /models, mas visao NAO foi medida no preset (t2310)
   # — anunciar `supports_vision` sem medicao seria prometer o que nao foi provado.
@@ -792,8 +1670,8 @@ backends:
   # prompt+max_tokens com este numero e o `endpoint_facts` o publica como `ctx_slot`.
   ctx_max: 131072
   np: 2
-  prefill_tps: 1140
-  decode_tps: 100
+  prefill_tps: 1282
+  decode_tps: 90
   models: [inkling-2-mini, inkling-2-mini-doc]
   model_aliases:
     inkling-2-mini: inkling-2-mini
@@ -802,17 +1680,94 @@ backends:
   engine_id: rtx3090-inkling
   engine_owner: proxy
   slotops_ledger_dir: /var/lib/pool-proxy/slot-operations
-  # Contrato v4 PROPRIO desta engine (nao ha par: o Inkling so' existe nesta placa). Declarar
-  # o caminho/preset serve para o cofre de snapshots guardar o KV das sessoes do Inkling no
-  # dreno da volta ao S-MIX — sem isso a sessao volta FRIA e o cliente paga o prefill de novo
-  # (a 1 140 t/s, 100k de prompt custa ~88 s). `kv-unified: 'false'` e `q8_0/q8_0` sao o
-  # preset medido (`--no-kv-unified -ctk/-ctv q8_0`); o caminho e' o que a engine reporta em
-  # `/props.model_path` (o `*.published.gguf`).
-  handoff_model_path: /models/inkling-2-mini-gsq-rco/Inkling-2-Mini-GSQ-RCO-IQ4_XS.published.gguf
-  handoff_gguf_path: /models/inkling-2-mini-gsq-rco/Inkling-2-Mini-GSQ-RCO-IQ4_XS.published.gguf
+  # SEM `handoff_model_path`/`handoff_gguf_path`/`handoff_preset`/`handoff_engine_identity`
+  # DE PROPOSITO (t2841, sobre a medicao da t2839 §4): a familia do Inkling **nao implementa
+  # o contrato v4** — `/props` nao publica `state_contract` e `/slot-operations` responde
+  # **501** nos dois payloads medidos em 07/12 (o do kvq da t2825 denso e o de producao
+  # `a3a12`, com e sem `--kvq`). Declarar o contrato fazia o dreno de TODA troca tentar
+  # salvar um estado que a engine nao executa: o journal registrava
+  # `identidade ... indisponivel (SlotOperationError)` e a sessao voltava fria de qualquer
+  # forma (8,4 s de prefill por 12,4k; ~250 s por 133k). O `rtx3090-inkling-long` ja' nasceu
+  # assim (t2811) e e' o certo. Rollback: as quatro folhas de volta (o motor continua sem
+  # `/slot-operations`, ou seja, o rollback restaura so' o log de erro).
+- name: rx-inkling
+  # t2635 (F-522): ponta HIP do produto `inkling` na RX 7900 XT (`u-rx-inkling`, :8006).
+  # Mesmo commit do runtime CUDA de produção (`unif/g2 3532802d8`, build HIP de /opt/...-hip);
+  # mesmo GGUF e mesmo preset de KV do `rtx3090-inkling` — é o que permite o blob v4 atravessar
+  # de uma placa para a outra (t2604: o formato é agnóstico de backend/arch).
+  #
+  # t2693 (04/12): geometria dimensionada pela VRAM REAL medida (`rocm-smi`, rx-host), não pelo
+  # desenho. A RX tem 21 458 059 264 B = **20 464 MiB**. `-c` é o ctx TOTAL e o `np` DIVIDE o
+  # total, então `ctx_max` = `-c`/`np`:
+  #   -c 262144 -np 4 = **65 536/slot**, 4 slots (>7x o slot antigo de 16 384).
+  # Custo medido: 12 369 MiB fixos (IQ3_S 10 897 + DSpark + compute de ub 512) + ~141 MiB por
+  # slot (janela SWA de 1 024 + estado) + 0,0233 MiB/token de KV (q8_0 K/V, `-fa on`,
+  # `--no-kv-unified`). Pouso 18 779 MiB (folga 1 685 MiB); pico com prompt de 32k 19 027 MiB.
+  # pp/tg de 32k medidos nesta placa: 911 t/s e 72,8 t/s (evidência em `work/t2693/`).
+  # O alvo do dono (4x65 536 nas DUAS placas) não cabe na MI50 de 16 GB: por isso a MI50 declara
+  # outro ctx/slot e a migração fica limitada ao slot menor (ver `mi50-inkling`).
+  url: http://192.0.2.167:8006
+  key_env: POOL_KEY_RX
+  vision: false
+  ctx_max: 65536
+  np: 4
+  prefill_tps: 911
+  decode_tps: 73
+  models: [inkling-2-mini, inkling-2-mini-doc]
+  model_aliases:
+    inkling-2-mini: inkling-2-mini
+    # t2423/F-095: o nome do cliente -> o modelo REAL da engine (mesmo engine, `n_max: 1` no corpo).
+    inkling-2-mini-doc: inkling-2-mini
+  engine_id: rx-inkling
+  engine_owner: proxy
+  # `proxy` desde o 1º turno (licão da t2216): com `engine` o pool fixa o slot errado no 2º turno.
+  slot_pick: proxy
+  slotops_ledger_dir: /var/lib/pool-proxy/slot-operations
+  # Contrato v4 do produto: MESMO caminho lógico do `rtx3090-inkling` (o `check_v4_compatibility`
+  # compara sha256 E `model_path`; `/models` é o mesmo mount nos três CTs e o basename é o que a
+  # engine publica em `/props.model_path`).
+  # t2695: caminho do quant promovido (Swift-Inkling-2); o ISTA `.published` fica como rollback.
+  handoff_model_path: /models/swift-inkling-2-gsq-rco-iq3s/Swift-Inkling-2-GSQ-RCO-IQ3_S.gguf
+  handoff_gguf_path: /models/swift-inkling-2-gsq-rco-iq3s/Swift-Inkling-2-GSQ-RCO-IQ3_S.gguf
   handoff_preset: {cache-type-k: q8_0, cache-type-v: q8_0, kv-unified: 'false'}
+  handoff_engine_identity: require
+- name: mi50-inkling
+  # t2635 (F-522): ponta HIP do `inkling` na MI50 (`u-mi50-inkling`, :8007) — o par de migração
+  # quente da `rx-inkling`.
+  #
+  # t2693 (04/12): a MI50 tem **16 GB** (17 163 091 968 B = 16 368 MiB medidos; o brief falava
+  # 32 GB) e é a placa LIMITANTE do arranjo. 12 245 MiB fixos (IQ3_S 10 897 + DSpark 1 544
+  # medidos + compute de ub 512) + 150 MiB por slot + 0,0233 MiB/token de KV (23,9 KiB).
+  #   -c 98304 -np 3 = **32 768/slot**, 3 slots, pouso 14 409 MiB (folga 1 959 MiB).
+  # O alvo 4x65 536 (262 144 tokens) pediria ~18,2 GiB nesta placa e `-c 196608 -np 4` morreu em
+  # OOM na medição; o máximo em 4 slots com folga é 4x21 504 (`-c 86016`) — que NÃO serve uma
+  # sessão de 32k. Por isso 3 slots de 32 768: é o maior ctx/slot que (a) mantém >=3 slots,
+  # (b) cabe com folga >=1,5 GiB e (c) preserva a migração v4 com sessão de 32k nos dois sentidos
+  # (o slot menor manda: acima de 32 768 só a RX aceita, com `ctx_insufficient`).
+  # pp/tg de 32k medidos aqui: 362 t/s e 53,5 t/s (pico 14 543 MiB).
+  url: http://192.0.2.167:8007
+  key_env: POOL_KEY_AMD_BLOCK
+  vision: false
+  ctx_max: 32768
+  np: 3
+  # t2693 (medido com prompt de 32 247 tokens na geometria nova; antes t2601/t2592 §B.2 com
+  # 16k/slot): prefill 362 t/s, decode 53,5 t/s com DSpark e `LLAMA_SPEC_MAX_SLOTS=1`.
+  prefill_tps: 362
+  decode_tps: 54
+  models: [inkling-2-mini, inkling-2-mini-doc]
+  model_aliases:
+    inkling-2-mini: inkling-2-mini
+    inkling-2-mini-doc: inkling-2-mini
+  engine_id: mi50-inkling
+  engine_owner: proxy
+  slot_pick: proxy
+  slotops_ledger_dir: /var/lib/pool-proxy/slot-operations
+  handoff_model_path: /models/swift-inkling-2-gsq-rco-iq3s/Swift-Inkling-2-GSQ-RCO-IQ3_S.gguf
+  handoff_gguf_path: /models/swift-inkling-2-gsq-rco-iq3s/Swift-Inkling-2-GSQ-RCO-IQ3_S.gguf
+  handoff_preset: {cache-type-k: q8_0, cache-type-v: q8_0, kv-unified: 'false'}
+  handoff_engine_identity: require
 - name: rx-27b
-  url: http://192.0.2.1:8002
+  url: http://192.0.2.167:8002
   key_env: POOL_KEY_RX
   vision: true
   ctx_max: 131072
@@ -833,7 +1788,7 @@ backends:
   handoff_preset: {cache-type-k: q8_0, cache-type-v: q4_0, kv-unified: 'true'}
   slotops_ledger_dir: /var/lib/pool-proxy/slot-operations
 - name: amd-block-27b
-  url: http://192.0.2.1:8005
+  url: http://192.0.2.167:8005
   key_env: POOL_KEY_AMD_BLOCK
   vision: true
   ctx_max: 131072
@@ -857,7 +1812,7 @@ backends:
   # `amd-block-35b`). O `engine_id` abaixo tem de ser o MESMO
   # `--slot-operation-engine-id` da engine, e o `handoff_preset` abaixo (q8_0/q8_0,
   # `kv-unified: false`) e o contrato que o pool cobra dos dois lados.
-  url: http://192.0.2.1:8005
+  url: http://192.0.2.167:8005
   key_env: POOL_KEY_AMD_BLOCK
   vision: true
   # t2240: `ctx_max` e o ctx POR SLOT (o mesmo numero do placement acima): com
@@ -877,5 +1832,197 @@ backends:
   # `check_v4_compatibility` recusa `gguf_sha256_mismatch` E `model_path_mismatch`.
   handoff_model_path: /models/qwen3.6-35b-a3b-iq3s/Qwen3.6-35B-A3B-IQ3_S-3.06bpw.gguf
   handoff_gguf_path: /models/qwen3.6-35b-a3b-iq3s/Qwen3.6-35B-A3B-IQ3_S-3.06bpw.gguf
-  handoff_preset: {cache-type-k: q8_0, cache-type-v: q8_0, kv-unified: 'false'}
+  handoff_preset: {cache-type-k: q8_0, cache-type-v: q4_0, kv-unified: 'false'}
+  slotops_ledger_dir: /var/lib/pool-proxy/slot-operations
+- name: rtx3090-inkling-long
+  # t2811: o PERFIL LONGO do Inkling, na MESMA :8001 do rtx3090-host, com a unit
+  # `nvidia-ik-inkling-long` (Inkling-2-Mini IQ3_S + DSpark Q8_0 `.ista-f461` sobre o
+  # payload do commit `e8aeb6c6f`, o build com o caminho `--kvq` da t2806/t2809). As quatro
+  # units da :8001 se excluem por `Conflicts=` (o atuador ainda ordena stop -> start).
+  #
+  # Numeros MEDIDOS na t2809 (rtx3090-host, janelas de 07/12, o MESMO DSpark nas duas celulas):
+  # decode c1 73,5 t/s; c2 agregado 93,1 t/s bruto / 83,6 de regime; VRAM de pico
+  # 21 609 MiB de 24 576 (folga 2,9 GiB); prefill 533 t/s (250 s para 133k); KL 64k
+  # 0,00673 (documento 1) e 0,01393 (documento 2) na regua de 200 posicoes (alvo <= 0,015);
+  # `rep` de 2 slots com DSpark 1,000 / |dlogp| 0,00000 em 20 rodadas.
+  url: http://192.0.2.66:8001
+  key_env: POOL_KEY_RTX3090
+  # Sem visao: o preset do perfil longo nao carrega `--mmproj` (texto puro, como o `inkling`).
+  vision: false
+  # ctx POR SLOT: `-c 524288 -np 2 --no-kv-unified` = 262 144/slot (o dobro da producao).
+  ctx_max: 262144
+  np: 2
+  # `prefill_tps`/`decode_tps` medidos (nao estimativa): 533 e 73 (t2789 §1, t2809 §1.3).
+  prefill_tps: 533
+  decode_tps: 73
+  models: [inkling-2-mini-long]
+  model_aliases:
+    # IDENTIDADE de proposito: o pool atribui o PRODUTO pelo nome pedido
+    # (`unit_router.product_of`), e e' o produto `inkling-long` que acorda o `S-INK-LONG`.
+    # Mapear para `inkling-2-mini` (como o `-doc` da t2423 faz, porque la' e' o MESMO
+    # produto) cairia no produto `inkling` e acordaria o `S-INK-35` errado.
+    inkling-2-mini-long: inkling-2-mini-long
+  engine_id: rtx3090-inkling-long
+  engine_owner: proxy
+  slotops_ledger_dir: /var/lib/pool-proxy/slot-operations
+  # t2852/F-693 — CONTRATO DE ESTADO DA FAMILIA `inkling-long` (aplicado em 08/12, junto com a
+  # promocao do `libllama 5dc9d8c8` sobre o payload t2849 e as duas flags
+  # `--slot-operation-owner proxy --slot-operation-engine-id rtx3090-inkling-long` no
+  # /etc/servico.env Ate a t2841 este bloco NAO declarava handoff de proposito
+  # (a familia respondia 501 em `/slot-operations`) e a sessao voltava FRIA na troca de perfil.
+  #
+  # O que mudou, medido: (a) os dois payloads do rtx3090-host SEMPRE tiveram as flags
+  # (`--slot-operation-owner/-engine-id` no `--help` — a observacao antiga do env estava errada);
+  # (b) o fork da t2852 faz o estado do kvq da inkling2 ser serializavel (antes o `state_check`
+  # recusava a arquitetura e o save respondia HTTP 500) e publica a identidade do formato no
+  # `state_layout` com container **v5**. Janela `t2852b-w1` no payload MISTO (producao t2849 + a
+  # libllama nova): `/props` = `state_version 5` + `ss-bc26334631420f69`, `/slot-operations` 200,
+  # save de 32k em 505,8 ms / 892 614 712 B, restore em 1 606 ms, proximo token identico
+  # (`prompt_n` 4 x 32 768) com |dlogp| 0,0241.
+  #
+  # As duas flags que a env passa sao o que faz o pool usar o ledger/epoch/ACK de sempre; o
+  # contrato v5 abaixo e' o que impede a restore cega: um blob do perfil DENSO (v4, sem hash) e'
+  # recusado por versao ANTES do POST (`state_version_mismatch(blob=4,engine=5)`), e um blob de
+  # OUTRO formato kvq por `state_layout_mismatch`. Rollback de 1 passo = remover estas quatro
+  # folhas + o `per_product.inkling-long` (o pool volta a tratar a sessao como fria).
+  handoff_model_path: /models/swift-inkling-2-gsq-rco-iq3s/Swift-Inkling-2-GSQ-RCO-IQ3_S.gguf
+  handoff_gguf_path: /models/swift-inkling-2-gsq-rco-iq3s/Swift-Inkling-2-GSQ-RCO-IQ3_S.gguf
+  # O par medido no `/props`/`/slots` do perfil longo: `--kvq` forca K/V `q8_0` e `-np 2` forca
+  # `kv_unified = true` (o servidor avisa "2 slots share one pool of pages").
+  handoff_preset: {cache-type-k: q8_0, cache-type-v: q8_0, kv-unified: 'true'}
+  # Prova de identidade do engine (`/props.model_path` + sha do GGUF) fail-closed (t2616/C10).
+  handoff_engine_identity: require
+- name: amd-block-q4
+  # t2851: engine do produto `qwen4` — Qwen4 35B-A3B **GSQ-RCO IQ3_XXS** (ISTA-DASLab) com a
+  # cabeca MTP de 07/12 transplantada por bytes (`scripts/models/mtp-head-graft.py`) e a
+  # politica `--spec-draft-n-max 3`. Unit `u-hip-q4` no rx-host (:8006), pacote
+  # `containers/amd/hip-q4/` (env/wrapper/unit + `apply.sh` + `PROMOCAO.md`).
+  #
+  # NUMEROS MEDIDOS (t2848, janela `t2848-w1`, visita QUENTE, mesma janela do 35B de producao):
+  # dec512 112,5 tok/s e dec8k 105,2 tok/s com lambda 4,00 (aceitacao 100 % do draft);
+  # 20q v3 15/20 (igual ao 35B e a base RCO), cadeia gulosa identica a base, `rep2` sem
+  # degeneracao. Contra a producao na MESMA janela: 81,5 % (512) e 84,1 % (8k) do 35B.
+  url: http://192.0.2.167:8006
+  key_env: POOL_KEY_AMD_BLOCK
+  # VISAO: SIM — medida na janela `t2851-w1` (07/12) no CORPO do RCO, com o projetor oficial
+  # (`mmproj-F16.gguf`, 899 MB, `projection_dim 2048`, `image_size 768`): `img_cor` -> "Vermelho"
+  # e `img_dig` -> "8" (os dois certos, 1,44/1,52 s por imagem com o projetor na CPU); SEM
+  # `--mmproj` os dois pedidos dao HTTP 500 (o corpo do RCO nao tem torre de visao). O mesmo
+  # argv com o projetor NAO muda a cadeia de texto (`dec512b` sha `039ac2c9…` nos tres bracos =
+  # o sha do produto sem projetor na t2848) nem o passo (112,57 tok/s = o numero da t2848).
+  # O `q4.env` entrega `U_HIP_MMPROJ_GPU=0` (projetor na CPU): ZERO de VRAM (RX fica nos 15 918
+  # MiB do preset sem projetor) e a latencia medida e' MENOR que na placa (2,08/5,16 s, com o
+  # init do `mtmd` na 1a imagem, e +1 108 MiB na RX: 17 026). Imagem multi-tile nao foi medida
+  # — o knob e' aquela folha do `q4.env`.
+  vision: true
+  # ctx POR SLOT: `-c 524288 -np 2 --no-kv-unified` = 262 144/slot (o que o `q4.env` declara e
+  # o que a cerimonia da t2848 mediu). O pool compara prompt+max_tokens com este numero.
+  ctx_max: 262144
+  np: 2
+  # `decode_tps` MEDIDO (112,5 em 512 / 105,2 em 8k — t2848 §3; a visita quente, nao a fria).
+  # `prefill_tps` **nao medido** nesta engine: a cerimonia da t2848 nao rodou `pf8k` e o
+  # pacote nao declara prefill. 700 e' o mesmo numero do 27B de producao no par (`rx-27b`) e
+  # fica do lado CONSERVADOR (o custo estimado so' superestima o TTFT, nunca promete rapido
+  # demais). Remedir com `pf8k` na janela F6 e corrigir aqui — e' folha de roteamento.
+  prefill_tps: 700
+  decode_tps: 112
+  models: [qwen4-35b]
+  model_aliases:
+    # IDENTIDADE de proposito, como no `inkling-2-mini-long`: o pool atribui o PRODUTO pelo
+    # nome pedido, e e' `qwen4-35b` que acorda a troca `S-MIX -> S-Q4` (`product_of`).
+    qwen4-35b: qwen4-35b-mhip
+  engine_id: amd-block-q4
+  engine_owner: proxy
+  # ------------------------------------------------------------------------------ t2896 ---
+  # CONTRATO DE ESTADO DENSO (o par LONG que serve ate `-c 655360`, `t2874.md:166`) — o passo 1
+  # da fase-0 do estudo `t2894`/F-750. Ate a t2851 este bloco NAO declarava handoff porque
+  # nenhum outro backend servia este GGUF; a t2896 acrescenta a OUTRA ponta (`rtx3090-q4`, a
+  # 3090 com o contexto curto) e o caminho passa a ser **denso->denso, sem `--kvq` em HIP**:
+  # `qwen4exp` recusa o kvq (`llama_model_supports_kvq()`, `src/llama-model.cpp:4210`) e o par ja'
+  # serve o longo denso, entao o blob atravessa sem conversao de tipo nem FWHT.
+  #
+  # O que foi MEDIDO em CPU nesta tarefa (`work/t2896/evidencia/`, `probe-state.sh`): o binario
+  # do par (`/opt/llama-server-qwen4`, `-ngl 0`, ESTE GGUF, ESTE preset) publica em `/props`
+  #   `state_contract = {contract: mainline-v1.0.0+fork-unknown, family: mainline-v1.0.0+fork,
+  #                     state_version: 4, read_versions: [4], write_versions: [4],
+  #                     kv_layout: upstream-v1.0.0-rotation}`
+  # — v4 e **sem identidade de layout** (`state_layout`/`ss-<16 hex>` ausente); o `+fork-unknown`
+  # e' o mesmo rotulo do resto do parque. A ponta CUDA da 3090 que existe hoje
+  # (`/opt/llama-server-27b`, b241-2fc2733ca) NAO carrega Qwen4 (`unknown pre-tokenizer
+  # type: 'qwen4'`), entao a igualdade de `state_layout` do brief fica BLOQUEADA do lado CUDA —
+  # ver `work/t2896/RESULTADO-fase0.md` §1. Por isso o `handoff_state_format` abaixo declara a
+  # familia DENSA v4 de rotacao, e nao uma identidade `ss-...` que hoje ninguem publica:
+  # declarar v5/hash faria o gate recusar todo blob (`state_version_mismatch`) ou mentir sobre
+  # uma prova que nao existe (`state_layout_unknown` virando verde). Quando a build CUDA do
+  # `unif/g6` entrar (com o patch de state-layout, se o dono quiser a prova de layout), esta
+  # folha muda de valor junto com o `/props` medido — e' a folha de identidade do par.
+  #
+  # `handoff_preset` = o do `q4.env` (K `q8_0`, V `q4_0`, `--no-kv-unified`; `-ctxcp 0` porque o
+  # `create_checkpoint` do `qwen4exp` da illegal memory access, `t2682`). O destino exige que o
+  # preset do modelo carregado declare cada opcao (`handoff.py:489`).
+  #
+  # t2916: `spec-type: draft-mtp` entra no preset DECLARADO (o `q4.env` entrega
+  # `U_HIP_SPEC_TYPE=draft-mtp` com `U_HIP_DRAFT_N_MAX=3`) e `handoff_require_descriptor: true`
+  # passa a comparar o `state_layout_descriptor` das duas pontas antes do POST: e' nele que o
+  # perfil especulativo aparece (`rs_seq=3;rs_replay=1`) e e' ele que muda quando uma ponta sobe
+  # SEM draft (a t2900 mediu: sem `draft-mtp` as duas publicam LEGACY, com `draft-mtp` as duas
+  # publicam `ss-9a370dfc9404cc13`). Divergir da' recusa EXPLICADA
+  # (`state_layout_descriptor_mismatch(rs_seq:3!=1)`) em vez de um restore recusado depois do
+  # prefill pago.
+  handoff_model_path: /models/qwen4-gsq-rco-mtp/Qwen4-35B-A3B-GSQ-RCO-MTPQ4K-00001-of-00002.gguf
+  handoff_gguf_path: /models/qwen4-gsq-rco-mtp/Qwen4-35B-A3B-GSQ-RCO-MTPQ4K-00001-of-00002.gguf
+  handoff_preset: {cache-type-k: q8_0, cache-type-v: q4_0, kv-unified: 'false', spec-type: draft-mtp}
+  handoff_require_descriptor: true
+  handoff_state_format: mainline-v4-denso-rot-q8_0-q4_0-ckp32
+  slotops_ledger_dir: /var/lib/pool-proxy/slot-operations
+- name: rtx3090-q4
+  # ------------------------------------------------------------------------------ t2896 ---
+  # A ponta CURTA do Qwen4 na 3090 — o outro lado do handoff **denso->denso** com o
+  # `amd-block-q4` (par RX+MI50, contexto longo ate 655 360). Mesmo GGUF (`/models` e' o MESMO
+  # mount nos tres CTs, entao o caminho e' literalmente igual nas duas pontas), mesmo preset de
+  # KV e o mesmo `handoff_state_format`: e' isso que permite o blob atravessar sem conversao.
+  #
+  # O que este backend e' HOJE (t2916): a ponta CURTA **em producao no setup `S-Q4`**
+  # (placement `qwen4/rtx3090-q4`). O fase-0 da t2896 deixou-o como DECLARACAO porque a unit
+  # `nvidia-ik-q4` e a build CUDA do `unif/g6` nao existiam; a t2916 entrega as duas (pacote
+  # `qwen4-cuda-t2916` do fork `5cf585920` + unit/env `nvidia-ik-q4`) e o roteamento.
+  # O binario CUDA antigo da 3090 (`/opt/llama-server-27b`) continua sem carregar este
+  # GGUF (`unknown pre-tokenizer type: 'qwen4'`) — nada nesta tarefa depende dele.
+  #
+  # F-792: 262 144 tokens por slot no payload vivo t2945, com 4 528 MiB livres no pico
+  # e prefill de 250 000 tokens medido. O teto do handoff deixa folga para o próximo turno.
+  url: http://192.0.2.66:8001
+  key_env: POOL_KEY_RTX3090
+  # Sem visao: o `mmproj` do Qwen4 existe em /models, mas NAO foi medido nesta placa e o orcamento
+  # de VRAM do curto (KV do ctx longo + draft) nao foi medido COM projetor. A visao do Qwen4 fica
+  # no par (`amd-block-q4`, `U_HIP_MMPROJ`); anunciar aqui prometeria o que nao foi provado.
+  vision: false
+  ctx_max: 262144
+  np: 1
+  # MEDIDO na janela da t2916 (ticket `t2916-w1d`, rtx3090-host, pacote `qwen4-cuda-t2916`, preset de
+  # producao com `--spec-type draft-mtp --spec-draft-n-max 3`):
+  #   prefill 129 990 tokens em 50 929 ms = **2 552 tok/s** (a 256k: 259 996 em 116 262 ms =
+  #   2 236 tok/s); decode 2 visitas curtas com draft 130k: 68,9 tok/s (16 tokens) e 66,0
+  #   (32 tokens a 260k). `prefill_tps: 2500` fica ABAIXO do medido (o `est_service_s` so'
+  #   superestima o TTFT, nunca promete rapido demais) e o decode e' o do lado conservador
+  #   das duas visitas.
+  prefill_tps: 2500
+  decode_tps: 65
+  models: [qwen4-35b]
+  model_aliases:
+    # MESMA identidade do `amd-block-q4`: o pool atribui o PRODUTO pelo nome pedido (`qwen4-35b`)
+    # e o nome REAL do modelo na engine e' `qwen4-35b-mhip` nas duas pontas (o alias do wrapper
+    # do par, `U_HIP_ALIAS`); a 3090 sobe com o MESMO alias (`NVIDIA_IK_ALIAS`) para o handoff de
+    # sessao.
+    qwen4-35b: qwen4-35b-mhip
+  engine_id: rtx3090-q4
+  engine_owner: proxy
+  handoff_model_path: /models/qwen4-gsq-rco-mtp/Qwen4-35B-A3B-GSQ-RCO-MTPQ4K-00001-of-00002.gguf
+  handoff_gguf_path: /models/qwen4-gsq-rco-mtp/Qwen4-35B-A3B-GSQ-RCO-MTPQ4K-00001-of-00002.gguf
+  # t2916: MESMO preset declarado do `amd-block-q4` (K/V, `--no-kv-unified`, `draft-mtp`) — o
+  # `validate` recusa o arquivo se os dois lados do mesmo `handoff_state_format` divergirem, e o
+  # gate de descritor compara a GEOMETRIA que cada engine realmente publica antes do POST.
+  handoff_preset: {cache-type-k: q8_0, cache-type-v: q4_0, kv-unified: 'false', spec-type: draft-mtp}
+  handoff_require_descriptor: true
+  handoff_state_format: mainline-v4-denso-rot-q8_0-q4_0-ckp32
   slotops_ledger_dir: /var/lib/pool-proxy/slot-operations

@@ -293,6 +293,39 @@ Everything here is inert while `kv_tiers_enabled: false`.
 | `probe_url`, `min_free_mib`, `min_free_inflight_mib`, `max_junction_c` | `""`, `0`, `0`, `0` | Board gate before starting/using the leg (unknown telemetry = fail-closed). |
 | `adopt_warm` | `false` | Use an already-running sidecar this pool does not own. |
 
+## `settings.embed`
+
+T2654: the embedding product (`POST /v1/embeddings`) with the embedder loaded **on demand**
+(BGE-M3 on the 3090, unit `bge-m3-embed-nvidia`), like the STT sidecar. Dormant unless
+`on_demand.enabled` is set: with the block off, `/v1/embeddings` is exactly the old `nontext`
+proxy.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `models` | `["bge-m3"]` | Model names this product answers (by request body, not by path). A name also declared in `nontext_routes` is refused at boot — one route, one owner. |
+| `dimension` | `1024` | Vector length checked on every response; a mismatch is `502` (`0` = do not check). The OpenViking index dimension is create-only, so a swapped embedder must fail loudly. |
+| `timeout_s` | `60` | Client deadline (the LiteLLM alias uses the same number). Must cover `wait_s + on_demand.inference_s`. |
+| `max_requests` | `4` | Concurrent requests before `429`. |
+
+`settings.embed.on_demand`:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `false` | The pool owns the unit. Requires `client_key_env`, `units`+`scheduler`+`actuator`, the unit in `gpu_queue_sources` and the testjob credential — the same infrastructure as the STT sidecar. |
+| `name` | `bge-m3` | Product name in the `X-Pool-Embed-Backend` header and `/stats.embed`. |
+| `url`, `host`, `unit`, `service` | `""`, `""`, `u-3090`, `bge-m3-embed-nvidia` | Endpoint and identity of the sidecar. The service must be a unit of its own (never an engine: the actuator would stop the 27B). |
+| `companion` | `rtx3090-27b` | Pool backend that shares the board; with it in flight the request waits/refuses (`busy`). |
+| `setups` | `["S-MIX"]` | Setups in which the embedder may run. |
+| `ready_s`, `inference_s`, `idle_s` | `20`, `15`, `300` | Startup wait (GGUF load), per-request upstream timeout, and idle unload. |
+| `wait_s` | `20` | Short queue while the unit **loads** (`0` = do not wait). Requests arriving during a load share a single `start`. |
+| `wait_window_s`, `wait_busy_s` | `0`, unset | Per-reason budget. `0` on `window` = `503 + Retry-After` immediately (a `gpu-run` window has arbitrary length); `null` inherits `wait_s`. |
+| `max_queue` | `8` | Depth of the loading queue (`503` above it). |
+| `retry_after_s` | `10` | Base `Retry-After` for refusals; the queue ticket ETA may raise it. |
+| `idle_policy`, `idle_max_s` | `idle`, `1800` | Unload on idleness, or keep warm until a window needs the board (absolute cap). |
+| `adopt_warm` | `false` | Use an embedder this pool does not own (staging/measurement). |
+| `probe_url`, `min_free_mib`, `min_free_inflight_mib`, `max_junction_c` | `""`, `0`, `0`, `0` | Board gate before loading and while warm (unknown telemetry = fail-closed). |
+| `warm_min_free_mib` | `0` | Alert floor for the companion's free VRAM while the embedder is warm (`pool_embed_warm_vram_low`; observation only). |
+
 ## `settings.testjobs`
 
 Opt-in job runner on idle boards.
@@ -317,7 +350,7 @@ The heterogeneous bench model. **Inert while `units.enabled: false`.**
 | `default_mode` | `M-sep` | Park mode applied at startup. |
 | `units` | `{}` | `unit → {arch, vram_gib, shared, rpc, host, thermal_gate, …}`. |
 | `modes` | `{}` | `park mode → {placements[], block, description}`. |
-| `products` | `{}` | `product → {ctx_min, prefer[units], models[]}`. |
+| `products` | `{}` | `product → {ctx_min, prefer[units], models[], fallback_products[]}`. `models` are the public aliases of that product; `fallback_products` (t2523/F-421) may serve a call whose product is not in the active setup — one hop, before the 503 `setup_unavailable`, never a setup switch. |
 | `policy` | see schema | Demand/hysteresis/timing for mode switches (`demand_window_s`, `min_mode_s`, `drain_timeout_s`, `fail_backoff_s`, …). |
 | `admission` | off | RAM/CPU admission for offloaded placements: `mem_floor_mib`, `cpu_load_max`, `sample_ttl_s`, `fail_open`. |
 | `handoff` | off | v4 handoff between units: `min_tokens`, `family`, `kv_layout`, `state_version`, `state_versions_aceitos`, K/V types, `allow_same_unit`, `per_product`. |
@@ -344,10 +377,10 @@ settings:
           hold: true              # true = request waits; false = 503 + Retry-After, switch in background
           retry_after_s: 30       # used when hold: false
           demand_ttl_s: 600       # how long the remembered demand stays valid
-          # t2487 — cost charged from whoever asks to come BACK (all opt-in; 0 = old behaviour)
-          back_demand_persist_s: 0   # back-product demand must be queued this long already
-          back_min_idle_s: 0         # ...and the current setup's own product unused this long
-          min_switch_interval_s: 0   # floor between two automatic switches, both directions
+          # t2487 — cost charged from whoever asks to come BACK (F-239: default AUTO)
+          back_demand_persist_s: -1  # AUTO: hold:false -> 2*min_dwell_s; hold:true -> 0
+          back_min_idle_s: -1        # AUTO: hold:false -> min_dwell_s; hold:true -> 0
+          min_switch_interval_s: -1  # AUTO: hold:false -> retry_after_s; hold:true -> 0
           flap_window_s: 900         # > flap_max_switches switches in this window = flapping
           flap_max_switches: 2
           flap_cooldown_s: 0         # flapping blocks ENTRY into `setup` for this long
@@ -359,6 +392,119 @@ that the client abandons does not pay a switch. `flap_cooldown_s` makes the prod
 (`back_setup`) win while the detector is armed; the on-demand client keeps getting the
 `503 + Retry-After` that `hold: false` already declares, now carrying the remaining cooldown.
 
+**F-239/t2514 — the three hysteresis keys default to `AUTO` (`-1`).** A `hold: false`
+profile is the one that does *not* keep the client queued: it answers `503 + Retry-After`
+and switches in the background. Returning in `min_dwell_s` for any request of the back
+product is exactly the 29/11 incident (4 switches in 9 min, 74–118 s each, t2487): the cost
+of the switch does not fit the deadline the profile itself promises. So, for `hold: false`:
+`back_demand_persist_s = 2 * min_dwell_s`, `back_min_idle_s = min_dwell_s` and
+`min_switch_interval_s = retry_after_s`. `hold: true` profiles resolve to `0` (nothing
+changes for the `flashnext` that already existed), and **any written value wins, including
+`0`** (the explicit rollback to the pre-t2487 behaviour).
+
+### `settings.units.load_switch`
+
+```yaml
+settings:
+  units:
+    load_switch:
+      enabled: true
+      mode: shadow          # shadow (default) = decide, log, count; active = switch
+      product: "27b"        # the product that is out of CAPACITY
+      setup: S-AG           # overload setup (gives the product a second board)
+      back_setup: S-MIX     # setup to come back to (empty = units.default_mode)
+      window_s: 300         # sliding window of the signal
+      sample_s: 5           # one sample every 5 s
+      min_samples: 20       # a freshly opened window is not evidence
+      busy_ratio: 0.85      # mean slot occupancy of the product in the window
+      queue_wait_s: 20      # oldest queued request of the product...
+      queue_depth: 1        # ...with at least this many waiting
+      evictions: 5          # LRU evictions of the product's KV inside the window (t2823:
+                            # the slot-reuse eviction counts too, so the threshold rose)
+      confirm_s: 180        # overload must hold this long without a false sample
+      lost_idle_s: 120      # the product the target setup DROPS must be idle this long
+      cooldown_s: 900       # floor between two switches of this block, both directions
+      min_dwell_s: 300      # minimum time in `setup` before returning
+      return_calm_s: 300    # not-overloaded this long = calm
+      return_queue_idle_s: 30
+      return_demand_s: 30   # 503s of the dropped product older than this...
+      return_demand_hits: 2 # ...and at least this many, ask for the return
+      max_hold_s: 1800      # ceiling in the overload setup, even under load (0 = off)
+      floor_ctx: 0          # ctx/slot floor for the dropped product (0 = no floor)
+      floor_np: 0           # np floor for the dropped product (0 = no floor)
+```
+
+The second automatic switch axis (ADR 7, F-416): `on_demand` answers "a product nobody has is
+being asked for", this block answers "the product that is here is out of slots". Both setups
+must serve `product` (the switch changes *capacity*, not availability), the target must drop
+at least one product of the back setup (that is the gain), and the two blocks cannot own the
+same target setup. While the park is in `setup`, requests for a dropped product answer
+`503 + Retry-After` (`setup_unavailable`) and those refusals are what `return_demand_*`
+listens to. `floor_ctx`/`floor_np` refuse any pair that leaves the dropped product below the
+authorised floor — writing `380000` against today's `S-MIX` (262 144 tokens/slot) refuses
+every switch, visibly, in `blocked_by`. A manual `POST /pool/setup` (pinned) silences the
+policy, and so does an active `gpu-run` window over a board of the target setup.
+
+### `settings.units.traffic`
+
+```yaml
+settings:
+  units:
+    scheduler:
+      policy: traffic      # mode (default) = on_demand + load_switch; traffic = this block
+    traffic:
+      mode: shadow          # shadow (default) = decide, log, count; active = switch
+      rest_setup: S-MIX     # profile for ZERO traffic (empty = stay where you are)
+      window_s: 300         # sliding window of the demand signal
+      sample_s: 5           # one sample every 5 s
+      min_samples: 12       # a freshly opened window is not evidence
+      active_min_share: 0.1 # 1 request in 10 already counts as demand
+      share_min: 0.9        # above this one product DOMINATES and the rest is noise
+      solo_min_requests: 1
+      unserved_min: 1       # 503 `setup_unavailable` of the product counts as demand
+      settle_s: 120         # the target mix must hold this long before switching
+      cooldown_s: 900       # floor between two switches, both directions (3 x 92.5 s)
+      min_dwell_s: 300
+      max_hold_s: 1800      # past this, `settle_s` is no longer required
+      live_grace_s: 600     # a live session of a product the target DROPS blocks the swap
+      flap_max_swaps: 4
+      flap_window_s: 3600
+      flap_cooldown_s: 1800
+      profiles:
+        - {setup: S-Q4,  products: [qwen4]}         # solo: qwen4 takes both ends
+        - {setup: S-AG,  products: ["27b"]}         # solo: two 27B replicas
+        - {setup: S-MIX, products: ["35b"]}         # solo: the pair serves the 35B
+        - {setup: S-MIX, products: ["27b", "35b"]}  # shared
+        - {setup: S-INK-35, products: [inkling, "35b"]}
+```
+
+The owner's decision (09/12): **there is no "default" model and no "default" setup**. The
+proxy exists to alternate profiles according to the traffic mix — one product alone takes as
+much of the bench as it can get, two or more take a shared preset, and zero traffic goes to
+the declared resting profile. `profiles[]` *is* that matrix, and it is the only place a
+target setup is declared: `products` is the intent, and validation refuses a profile whose
+series is not served by its setup. A mix with no profile never switches (`conflict:<a+b>` in
+`/stats.scheduler.traffic.blocked_by`) — the policy does not invent targets.
+
+`units.scheduler.policy: traffic` turns this block on. In `mode: active` it is the **single
+owner** of automatic setup switches: `on_demand`/`load_switch` enabled at the same time is
+refused, exactly like the existing "two owners of the same switch" rule between those two.
+In `mode: shadow` the policy decides, publishes (`/stats.scheduler.traffic`,
+`pool_traffic_*`) and touches nothing — and it **runs alongside** `on_demand`/`load_switch`,
+which stay the real owners: switching to shadow no longer forces the park to give up the
+automatic switches it already has (t2942). While in shadow every switch the owner performs is
+compared with what the policy wanted, by origin: `pool_traffic_shadow_agreement_total`
+`{origin,result}` and `/stats.scheduler.traffic.agreement` report `agree` (same setup),
+`disagree` (another setup) and `no_decision` (the policy had no opinion yet) — that is the
+number that decides whether it is safe to make it the owner. Cost guards are measured, not
+guessed: `cooldown_s` defaults to 3× the worst
+measured cycle (92.5 s, t2932 §7), `min_dwell_s` covers a 250k prefill on the short end
+(t2934 §1), and the flap trio is the 29/11 guard. A live session of a product the target
+would lose blocks the switch (`live_session:<product>`) and so does a session that does not
+fit the destination slot (`session_too_big:<product>:<tokens>`); a manual `POST /pool/setup`
+(pinned) silences the policy. Full design, matrix and staged activation plan:
+[politica-trafego.md](politica-trafego.md).
+
 ### `settings.units.scheduler`
 
 Board state, health bridges, GPU windows, vault and virtual slots.
@@ -366,6 +512,7 @@ Board state, health bridges, GPU windows, vault and virtual slots.
 | Key | Default | Meaning |
 |---|---|---|
 | `enabled` | `false` | The global scheduler (queue + leases + migration). |
+| `policy` | `mode` | Owner of automatic setup switching: `mode` = `on_demand` + `load_switch`; `traffic` = `units.traffic` (no `default_mode` as a product concept). `traffic` + `units.traffic.mode: shadow` observes alongside those two; `traffic` + `mode: active` refuses them (single owner). |
 | `max_queue_depth` | `128` | Global queue cap (backpressure above it). |
 | `interactive_timeout_s` / `batch_timeout_s` | `120` / `1800` | Per-band queue deadlines. |
 | `batch_max_wait_boost_s` | `30` | Priority boost for long-waiting batch requests. |
@@ -410,6 +557,15 @@ control-host) e apaga o snapshot quando o TTL/teto aperta. A t2501 mediu o custo
 Rollback: `cold.enabled: false` volta ao `unlink()` de hoje (o diretório frio não é tocado) e
 `index.enabled: false` volta ao índice só em memória. Nenhuma das duas reinicia engine.
 
+**Dono único do diretório (F-238/F-399/F-422).** O cofre e o `cold.dir` têm **um dono vivo
+por vez**: o boot trava um arquivo de SO (`.pool-owner.lock`, dotfile) **dentro** de cada
+diretório e a segunda instância sai com `rc 3`. O arquivo mora dentro (e não no diretório
+pai) porque em produção o pai (`/kvslots`, `root:root 755`) está fora dos `ReadWritePaths`
+da unit — era lá que o lock não abria (deploy e5c0c99) e o guard ficava inativo. Ele **não**
+é snapshot: poda de órfãos, contagem de bytes, índice durável e reconciliação do frio o
+ignoram (namespace do cofre é `unit-*`; `/stats.scheduler.vault.guard` diz `ativo`/`inativo`
+com o motivo). Detalhe operacional em `docs/operations.md`.
+
 **Saves do snapshot residente (t2509 #1).** Toda tentativa de save — do cofre (`_park_session`,
 checkpoint pós-turno) e do router de unidade (handoff/migração, o mesmo `SlotStateStore`) — entra
 em `/stats.scheduler.vault.saves` com forma estável:
@@ -425,7 +581,9 @@ engine; `envelope` é a operação terminal sem `completed`; `transport` é erro
 mesma contagem vira a série persistida (sobrevive ao restart)
 `pool_scheduler_vault_saves_total{result="ok|refused",reason="…"}`; o alerta recomendado é
 `increase(pool_scheduler_vault_saves_total{result="refused",reason="engine"}[10m]) > 0` — antes
-disso a única leitura era `grep` no journal do 27B/35B.
+disso a única leitura era `grep` no journal do 27B/35B. Desde o F-415 (t2623) esse motivo também
+entra na série agregada do KV perdido, `pool_kv_lost_total{reason}` (com `host_cap`/`park_failed`
+e o resto da taxonomia de recusas), que é o que o alerta horário do `tools/pp_alert.py` lê.
 
 **Piso de park pelos tokens reais (t2509 #2).** `virtual_slots.min_park_tokens` compara agora o
 KV **medido** do slot (`/slots`: `n_prompt_tokens`/`n_cached_tokens` ou `kv_capacity`), não o
@@ -435,6 +593,23 @@ piso e KV real de ~560 tokens: antes ele estacionava, agora é descartado. Sem l
 cofre — a regra nunca descarta por dúvida — e o log diz a origem do número (`task`,
 `kv_capacity` ou `registro`).
 
+**Slot que a engine já esvaziou (t2520).** `kv_capacity.used_cells: 0` é **dado**: a engine está
+afirmando que o slot não tem KV (evicção do `--cache-ram`, restore que não restaurou, restart sem
+troca de epoch). Antes isso era tratado como "sem leitura" e o despejo tentava salvar o slot
+vazio: journal `sem_tokens (kv_vazio: …)` a cada troca de slot do 27B e, no caminho do despejo,
+`park_failed` → 503 num pedido que só precisava seguir frio. Agora o slot é liberado sem save
+(`pool_scheduler_virtual_eviction{result="discarded",reason="empty"}`,
+`/stats.scheduler.virtual_slots.stats.discarded_empty`) e o `/slots` conhecido-vazio **não** entra
+mais no fallback do registro. A leitura só acontece com `min_park_tokens > 0`; com `0` (rollback)
+o caminho é o anterior (sem `/slots` no despejo).
+
+**A vítima é a mais barata, não só a mais velha (t2520).** Com todos os slots ocupados, a ordem é
+custo de despejo e depois LRU: slot vazio → one-shot abaixo do piso (descartável) → menor
+snapshot medido → save a estimar. Sem isso, um one-shot curto que chegava despejava a sessão
+longa mais antiga (~280 MB no 27B, ~1 GiB no 35B) mesmo com uma vítima descartável na mesma placa.
+Medido na bancada (`tests/test_t2520_pool_contention.py`): 1 save de ~570 MB → 0 saves, sessão
+longa mantida no slot.
+
 `settings.units.scheduler.virtual_slots`:
 
 | Key | Default | Meaning |
@@ -442,7 +617,7 @@ cofre — a regra nunca descarta por dúvida — e o log diz a origem do número
 | `enabled` | `false` | Sessions above `np` (park/restore). |
 | `host_cap_bytes` | `0` | Byte cap for the parked set (`0` = inherit the vault cap). |
 | `max_park_bytes` | `3.5 GiB` | Largest single snapshot the policy will park. |
-| `min_park_tokens` | `4096` | Vítima abaixo disso **não** é estacionada: o slot é liberado sem save (one-shots do Hermes: ~560 tokens → ~200 MB de arquivo cada por causa do overhead fixo de 188,5 MiB do 35B). Desde a t2509 #2 o número comparado é o KV **real** do slot (lido do `/slots`), não o estimado do pedido; sem leitura confiável vale o registro do cofre. `0` desliga; tokens desconhecidos (0) não são descartados. |
+| `min_park_tokens` | `4096` | Vítima abaixo disso **não** é estacionada: o slot é liberado sem save (one-shots do Hermes: ~560 tokens → ~200 MB de arquivo cada por causa do overhead fixo de 188,5 MiB do 35B). Desde a t2509 #2 o número comparado é o KV **real** do slot (lido do `/slots`), não o estimado do pedido; sem leitura confiável vale o registro do cofre. `0` desliga; tokens desconhecidos (0) não são descartados. Desde a t2520 o `kv_vazio` (engine afirmando slot vazio) também libera sem save. |
 | `restore_mbps` / `save_mbps` | `950` / `1030` | Measured throughput used for admission decisions. |
 | `profile` | `""` | Speed profile (`amd_pair`, `3090`, `mi50`, `cross`); empty = `amd_pair`. |
 | `kv_bytes_per_token` | `0` | `0` = derive from the product shape. |
@@ -500,6 +675,7 @@ Every feature that touches a hot path has a config-level switch:
 | Bench model | `units.enabled: false` |
 | STT GPU leg | `stt.on_demand.enabled: false` (CPU floor only) |
 | STT hedge | `stt.on_demand.hedge: false` |
+| Embedder on demand | `embed.on_demand.enabled: false` (back to the `nontext` proxy) |
 | Counter persistence | `POOL_COUNTERS=0` |
 
 ---
@@ -510,7 +686,7 @@ Every feature that touches a hot path has a config-level switch:
      fica atrás do schema. Prosa e tabelas por assunto, fora dos marcadores, são à mão. -->
 ## Referência de chaves (gerada do schema)
 
-Esta seção é **gerada** de `pool_proxy/config/schema.py` por `tools/gen_config_docs.py --write`: 29 dataclasses, 445 chaves, na ordem em que o módulo as declara. O caminho no YAML é o do bloco (o `Config` é a raiz); chave fora desta lista **reprova no boot** (o parser é estrito). As tabelas por assunto acima continuam sendo a leitura recomendada — aqui está a garantia de que nenhuma chave ficou sem documento.
+Esta seção é **gerada** de `pool_proxy/config/schema.py` por `tools/gen_config_docs.py --write`: 43 dataclasses, 672 chaves, na ordem em que o módulo as declara. O caminho no YAML é o do bloco (o `Config` é a raiz); chave fora desta lista **reprova no boot** (o parser é estrito). As tabelas por assunto acima continuam sendo a leitura recomendada — aqui está a garantia de que nenhuma chave ficou sem documento.
 
 ### `Config`
 
@@ -596,6 +772,8 @@ Caminho no YAML: `backends[]`
 | `handoff_state_format` | `str` | `''` | contrato verificado: build/ABI, K/V, rotacao e patches |
 | `handoff_model` | `str` | `''` | destino router: modelo canonico (secao do preset) que recebe o handoff |
 | `handoff_preset` | `dict[str, str]` | `{}` | destino router: opcoes que o preset do modelo deve declarar (cache-type-k, cache-type-v, kv-unified...) |
+| `handoff_require_descriptor` | `bool` | `false` | t2916: exige que as DUAS pontas do handoff publiquem `state_layout_descriptor` em #: `/props.state_contract` e que os campos de geometria/preset batam (`arch`, `kv_unified`, #: `n_seq_max`, `rs_seq`, `rs_replay` e o par de tipos de KV por camada). Comparado ANTES do #: save/POST: divergir da' `state_layout_descriptor_mismatch(<campo>)` em `X-Pool-Reason` em #: vez de um restore que o engine recusa depois do prefill pago. #: `True` SO' onde as duas pontas declaram o MESMO perfil especulativo (`draft-mtp`): sem MTP #: o descritor nao tem `rs_*` (o `state_layout` cai em LEGACY) e a comparacao recusaria um par #: que hoje funciona (o caso do 27B/35B). Default `False` = comportamento anterior. |
+| `handoff_engine_identity` | `str` | `'off'` | t2616/C10: a identidade do handoff (`model_path`, `ctx_slot`/`np` e o sha256 do GGUF) #: sai da CONFIG hoje (`units.endpoint_facts`). Duas copias do mesmo arquivo em paths #: diferentes — ou dois quants de forma identica — passam no gate e o restore carrega KV #: alheio. Valores: #: `off` — comportamento anterior (identidade so' da config); #: `prefer` — usa o que a engine PROVA em `/props` quando ela publica `model_path` e o #: ctx/slot real; sem prova, cai na config; #: `require` — fail-closed: sem `model_path` do engine igual ao da config e sem ctx/slot #: real >= o configurado, `endpoint_facts` devolve `None` (migracao/restore #: recusados com motivo, em vez de restaurar KV no modelo errado). |
 
 ### `Handoff35`
 
@@ -612,7 +790,7 @@ Handoff do 35B: prefill na 3090 (engine de troca) -> decode no mi50-35b.
 | `max_cached_tokens` | `int` | `8192` | cache util no MI50: acima disto nao vale a troca |
 | `source` | `str` | `'rtx3090-27b'` | backend que cede a placa (parado com dreno) |
 | `target` | `str` | `'mi50-router'` | backend que decodifica |
-| `ctl_url` | `str` | `'http://192.0.2.1:8017'` | prefill35-ctl no LXC rtx3090-host |
+| `ctl_url` | `str` | `'http://192.0.2.66:8017'` | prefill35-ctl no LXC rtx3090-host |
 | `ctl_key_env` | `str` | `'POOL_KEY_PREFILL35'` | — |
 | `ctl_timeout_s` | `float` | `120` | — |
 | `open_timeout_s` | `float` | `300` | stop 27B + load 35B (~13 s medidos; folga p/ VRAM fria) |
@@ -675,7 +853,7 @@ Placa vista pelo escalonador: quais backends a compoem e como o lease e guardado
 | `cpu_weight` | `int` | `0` | D6: >0 tenta systemd-run --scope -p CPUWeight=N; senao nice |
 | `cpu_max_inflight` | `int` | `1` | 1 job de CPU por placa (nao roubar prefill de varios) |
 | `allow_gpu_jobs` | `bool` | `false` | t1767: executor co-localizado com a placa (mi50-host/rtx3090-host). Sem ele o pool no control-host nao tem # como rodar um job de GPU (t1762 §5.1): `allow_gpu_jobs` so pode ser true com executor. |
-| `executor_url` | `str` | `''` | ex.: http://192.0.2.1:8110 (so IP interno) |
+| `executor_url` | `str` | `''` | ex.: http://192.0.2.65:8110 (so IP interno) |
 | `executor_job_root` | `str` | `''` | allowlist do comando NO CT da placa (mesma regra do job_root) |
 | `executor_timeout_s` | `float` | `10` | teto por chamada HTTP ao executor |
 | `executor_probe_s` | `float` | `3` | cache do /health do executor (sinal de admissao) |
@@ -755,6 +933,10 @@ Contrato minimo e preferencia de unidade por produto.
 | `ctx_min` | `int` | `0` | — |
 | `prefer` | `list[str]` | `[]` | ordem de preferencia das unidades |
 | `models` | `list[str]` | `[]` | aliases publicos mapeados a este produto |
+| `fallback_products` | `list[str]` | `[]` | F-421/t2523: produtos que podem SERVIR uma chamada deste quando o produto pedido nao #: esta no setup ativo (ex.: alias `local/aux` do 35b caindo no 27b fora do S-MIX). So' #: entra na rota de admissao (`_chat_scheduled`), **antes** do 503 `setup_unavailable`: #: nao troca setup, nao muda produto de sessao em voo. Vazio = comportamento anterior. |
+| `ctx_presets` | `list[int]` | `[]` | t2616/C13: ctx POR SLOT que este produto declara nos presets (ex.: `[131072]` no Inkling, #: `[16384, 131072]` num produto multi-placa). Com a lista preenchida, `config.validate` #: exige que **todo** `placement.ctx` do modo esteja nela: e' o que impede um preset de #: prometer ctx que a engine nao entrega quando o `ctx_min` do produto precisa ser baixo #: (o piso unico sozinho nao cobre produto com mais de um preset). Vazio = sem assercao. |
+| `any_loaded` | `bool` | `false` | t2689: produto PSEUDO — nao tem placa: `models` dele (ex.: `local/quick`) e' resolvido na #: admissao para o produto da plACA MAIS OCIOSA que JA ESTEJA CARREGADA no setup ativo #: (`GlobalScheduler.least_busy_loaded`). E' o auxiliar de aprovacao do Hermes: nunca espera #: troca de setup, nunca registra demanda de `on_demand` e nunca enfileira produto ausente — #: se nada esta' carregado, 503 na hora com `X-Pool-Reason: no_loaded_board`. |
+| `preset_overflow` | `dict[str, Any] \| None` | `null` | t2839: DEGRAU DE CONTEXTO do MESMO alias — um pedido que **nao cabe** no preset padrao #: do produto e' servido pelo preset LONGO, resolvido na admissao `{above_tokens: N, #: product: <outro produto>}` (ex.: `inkling` -> `inkling-long` acima de 131 072 tokens). #: E' o que dispensa um SEGUNDO alias de contexto longo na fachada: o cliente pede o nome #: de sempre e o pool escolhe o perfil pelo tamanho do pedido. O produto alvo tem de #: declarar um preset >= `above_tokens` e ter perfil `on_demand` (e' ele quem faz a troca #: e quem devolve o parque pela ociosidade). Ausente = comportamento anterior (o pedido #: grande leva o `503 ctx_insufficient` da t2689, na hora). |
 
 ### `UnitModePolicy`
 
@@ -804,6 +986,7 @@ Contrato de estado v4 por produto (ex.: 27b usa q8_0/q4_0; 35b usa q8_0/q8_0).
 | `cache_type_k` | `str` | `'q8_0'` | — |
 | `cache_type_v` | `str` | `'q4_0'` | — |
 | `allow_cold_fallback` | `bool` | `true` | — |
+| `handoff_max_tokens` | `int` | `0` | teto inclusivo do prefixo salvo; 0 = sem teto adicional |
 
 ### `HandoffV4Cfg`
 
@@ -839,6 +1022,18 @@ t2503/F-298: indice **duravel** do cofre, reusando a tabela `snapshot_index`.
 | `max_rows` | `int` | `20000` | teto de linhas do historico (poda as mais velhas) |
 | `orphan_grace_s` | `float` | `0` | t2509 #4: carencia da poda de orfaos (`prune_orphan_snapshots`) quando o indice #: esta' ligado. `0` = automatico: **300 s** com o indice (o padrao de 60 s continua #: com ele desligado). Com o indice, a posse e' decidida pela lista gravada no sqlite, #: mas o arquivo existe no tmpfs ANTES da linha (o `_vault_index_put` acontece depois #: do save — ate ~20 s para 262k no 35B, mais a cadencia de 30 s da varredura): uma #: janela maior impede que um save em curso pareca orfao. Nome citado pelo indice #: nunca e' podado em nenhum dos casos. |
 
+### `VaultColdTierCfg`
+
+Caminho no YAML: `settings.units.scheduler.vault.cold.tiers[]`
+
+t2728: **um nivel** da cascata do cofre frio (`vault.cold.tiers`).
+
+| Chave | Tipo | Default | Papel (comentário do schema) |
+|---|---|---|---|
+| `dir` | `str` | `''` | — |
+| `cap_bytes` | `int` | `96 * 1024 ** 3` | — |
+| `min_free_bytes` | `int` | `0` | — |
+
 ### `VaultColdCfg`
 
 Caminho no YAML: `settings.units.scheduler.vault.cold`
@@ -851,7 +1046,72 @@ t2503/F-298: rebaixamento do cofre para o tier frio (plugin, flag OFF).
 | `dir` | `str` | `'/kvslots-cold/vault'` | namespace proprio (nao colide com o do tier) |
 | `cap_bytes` | `int` | `96 * 1024 ** 3` | 96 GiB (pior semana medida = 49,41 GiB) |
 | `ttl_s` | `float` | `48 * 3600` | 48 h cobre 100% dos retornos observados (t2501 §1.5) |
-| `verify_async` | `bool` | `true` | sha256 fora do caminho quente; falha = quarentena |
+| `verify_async` | `bool` | `true` | sha256 durante a copia; falha = quarentena |
+| `verify_reread` | `bool` | `false` | t2720 (#2 do brief `t-pool-admissao-p3`): a partir daqui o `demote` calcula o sha256 #: **durante** a copia (uma passada so', como o `promote` ja' fazia) e guarda no ledger. #: A t2716 mediu o preco da segunda leitura: demote 14,2 s -> 2,4 s (6x) com os mesmos #: bytes verificados. `verify_async` continua sendo o liga/desliga do digest (sem ele a #: promocao nao tem contra o que comparar). #: `verify_reread: true` devolve a **releitura independente** de antes (uma segunda #: passada de sha256 no arquivo frio depois do `os.replace`): e' o rollback de quem nao #: aceita confiar no stream, ao custo dos ~12 s medidos. |
+| `io_threads` | `int` | `3` | -- t2716 (P1 da auditoria TRT-LLM): o tier frio operacional ------------------ #: Threads de copia (`disk_io_threads` do TRT-LLM, la' 0-256). A t2501 mediu 264 MB/s #: numa thread FIFO unica: 13 s para 3,4 GiB sempre no pior momento. Com 3-4 threads a #: fila de I/O deixa de ser o gargalo (medido na t2716: tabela 1/2/4/8). #: t2732 (item 5.4): o knob e' de **prioridade**, nao de banda -- a banda e' do volume. A #: fila e' `IO_READ(0) > IO_WRITE(1) > IO_VERIFY(2)` (promote > demote > verify) e o ganho #: medido na t2716 e' o promote furando a fila de demotes (p50/p95), nao MB/s agregado. #: Fixe 3 e meca banda com `bench_digest.py` no volume, nunca por thread. |
+| `write_through` | `bool` | `false` | `disk_write_through`: a copia fria nasce **antes** da pressao, na varredura do cofre #: com o tmpfs ainda folgado, e o arquivo quente **fica** (duplicata contabilizada em #: `protected_copy_fraction`). Quando a eviccao chega, a geracao ja' esta' `ready` e o #: tmpfs e' liberado sem pagar a copia. Se o frio estiver cheio, a copia e' pulada e a #: escrita acontece na eviccao (regra do TRT-LLM). |
+| `write_through_idle_s` | `float` | `900` | Ociosidade a partir da qual a varredura copia adiantado (`write_through`). `0` desliga #: a copia adiantada mesmo com `write_through: true` (a copia volta a nascer da eviccao). |
+| `keep_after_promote` | `bool` | `true` | `disk_keep_copy_after_restore`: a promocao **nao** apaga a geracao fria (a geracao e' #: imutavel, entao a copia continua valida); o `unlink` do frio fica com o TTL/teto. #: `false` restaura o comportamento da t2503 ("o KV vive num lugar so'"). |
+| `protected_copy_fraction` | `float` | `1` | `disk_protected_copy_fraction` (0-1, default 1.0): quanto do `cap_bytes` as copias #: **duplicadas** (sessao tambem quente, efeito de `write_through`/`keep_after_promote`) #: podem ocupar a frente das copias unicas. Sem isso o teto de 96 GiB deixa de #: significar "quantas sessoes cabem". Sob pressao as duplicatas saem primeiro. |
+| `offload_min_priority` | `float` | `0` | `cold_tier_offload_min_priority` do TRT-LLM (0-100, la' default 30): abaixo do #: limiar a sessao **nao** vai ao frio, cai no `unlink()` de hoje. E' a generalizacao do #: `min_park_tokens` que resolveu os one-shots do Hermes (100 chamadas/2 h de ~560 #: tokens ocupando o disco que guarda quem volta). `0` desliga (toda sessao pode ir). #: A prioridade da sessao esta' em `vaultcold.session_priority` (banda x tokens salvos). |
+| `promote_timeout_s` | `float` | `300` | Prazo de UMA promocao no pool de I/O antes de a sessao cair no prefill. `0` = sem #: prazo (espera a fila). O restore e' o caminho critico do cliente: um prazo estourado #: nunca restaura bytes parciais, so' desiste. |
+| `max_inflight` | `int` | `8` | -- t2749: o gate de FILA (substitui o G5 de mediana de `demote`) --------------- #: Teto de **reservas de escrita em voo** (jobs de demote enfileirados + copiando). #: Acima dele a eviccao nao enfileira: cai no `unlink()` de hoje — a fila nao pode crescer #: contra o tmpfs, e a conta de bytes fica fechada por construcao #: (`pending_bytes <= max_inflight * maior sessao`). `0` = sem teto (comportamento da #: t2741). Default 8 = as 3 threads de I/O + a espera curta que o volume mediu. #: E' o F1 do gate de fila (`tools/coldgate.py`): `inflight_peak <= max_inflight`. |
+| `prefetch_on_wait` | `bool` | `false` | t2749: o `prefetch` dispara na **espera real** da fila, nao em todo enfileiramento #: (sugestao #4 da t2741: o replay simulava 5 s de espera). Flag OFF = comportamento de #: hoje (`enqueue`); ON = o adiantamento so' comeca depois de `prefetch_wait_s` medidos #: no relogio do proprio pedido — nunca uma espera prevista. |
+| `prefetch_wait_s` | `float` | `5` | Limiar (s) da espera REAL para o `prefetch` com `prefetch_on_wait: true`. A copia no #: SSD leva ~2 s para 3,4 GiB e no tank ~24 s (t2741 §4): abaixo disso o adiantamento nao #: teria tempo de terminar antes do despacho. |
+| `tiers` | `list[VaultColdTierCfg]` | `[]` | -- t2728: cofre frio em CASCATA (SSD -> tank) ------------------------------- #: Os niveis, do mais quente ao mais frio. **Vazio = um nivel** (compatibilidade total: #: `dir`/`cap_bytes` continuam valendo como o unico nivel; a config de 1 nivel de hoje #: nao muda de comportamento). Com `tiers` declarado, `dir`/`cap_bytes` do bloco passam a #: ser **derivados do nivel 0** (e recusados se declarados em conflito). |
+| `descent_enabled` | `bool` | `true` | Cascata: sob **pressao de teto** do nivel i, a geracao de menor score desce ao nivel #: i+1 por copia crua (sem decodificar, sem novo sha256: a geracao e' imutavel). `false` #: volta ao comportamento de anteontem: o nivel cheio recusa e o proximo aceita direto. #: O **piso** (`min_free_bytes`) nunca desce nada: ele so' recusa a escrita naquele nivel. |
+| `codec` | `str` | `'none'` | -- t2734/P2 (auditoria TRT-LLM): codec das linhas q8_0 do store -------- #: `none` (default) = copia crua de hoje, caminho intocado. `tq2`/`tq3`/`tq4`/`tq5` = #: envelope `KVQC` com TurboQuant de 2/3/4/5 bits por coordenada nas linhas q8_0 do #: `store data`; cabecalho, tokens, posicoes, estado recorrente (GDN), fitter e o KV do #: draft MTP atravessam byte a byte. NMSE medido em 24 000 vetores reais do 35B #: (`work/t2734/relatorio.md`): 3 bits ~0,033 (gate 0,04 **passa**), 4 bits ~0,0093 #: (gate 0,005 **nao** passa), 5 bits ~0,0025 (passa). Recusa do codec (blob que nao e' #: estado v4, linha != q8_0, V transposto, geometria) cai na copia crua. |
+| `codec_dim` | `int` | `128` | `head_dim` do modelo: o envelope fecha vetores desse tamanho dentro de cada linha. #: 128 e' o do 35B (linha q8_0 de 544 B = 4 vetores); 64 tambem tem codebook congelado. |
+| `codec_seed` | `int` | `0` | Semente da rotacao de Haar (muda a matriz, nao a qualidade: deterministica). |
+| `codec_first_n` | `int` | `256` | Pontas preservadas em q8_0: `first_n` posicoes do comeco (sink) e `last_n` do fim #: (recencia — o rabo do prompt e' onde o `draft-mtp` do 35B e' sensivel). Mesma regra #: `mixed_precision_first_n/last_n` do TRT-LLM (§4.4 da auditoria). |
+| `codec_last_n` | `int` | `512` | — |
+| `codec_verbatim_blocks` | `list[str]` | `[]` | t2735/P2b: blocos **inteiros** protegidos em q8_0, independentes da posicao. Formato #: `"camada:k\|v"` (as duas pontas da camada com `"camada"`). O rabo do prompt ja' e' #: coberto por `codec_last_n`; o KV do draft MTP nao tem posicao propria no stream, entao #: a protecao dele e' por bloco. Default vazio (nada muda em relacao ao t2734). |
+| `codec_recurrent` | `str` | `'none'` | t2735/P2b: codec do **estado recorrente** (GDN) — 72,8 MB por copia no 35B, 4 copias #: no blob (payload + 3 checkpoints de contexto) = 60 % do arquivo. `none` (default) = #: bytes crus; `bf16` = metade dos bytes no F32 (NMSE ~2,8e-6 medido; e' arredondamento #: de mantissa). Exige o kernel nativo (`pool_proxy/tqkern.c`) ou numpy; sem os dois o #: codec **nao** e' aplicado (a cauda fica crua, nada quebra). #: t2759: vale tambem com `codec: none` — o envelope **cru** (codec id 0) leva so' o #: recorrente, com as linhas q8_0 atravessando verbatim. E' a combinacao aprovada por #: margem na t2753 (2,491x no 35B contra 1,664x do corte puro); rollback = `none`. |
+| `codec_checkpoints` | `str` | `'all'` | t2738: quantos checkpoints de contexto (`SCKP`) do apendice o frio retem. `all` #: (default) = comportamento de hoje; `last` = so' o de maior `pos_max`. Cada checkpoint #: carrega uma copia inteira do estado recorrente (72,8 MB no 35B; 36,4 MB com `bf16`), #: e o blob real do 35B tem 3 deles = 218,4 MB (45 %) de epochs proximos do mesmo prompt. #: t2741: `last` **nao exige codec**. Com `codec: none` o corte vira `trim_checkpoints`: #: copia de bytes do apendice (485,6 -> 340,0 MB no 35B, 1,4281x) sem recomprimir linha #: nenhuma, logo sem `codec_laps` e sem o erro que compoe a partir da 4a volta (t2738 #: §3.2/§5). Com codec ligado o mesmo corte viaja dentro do envelope `KVQC`. #: t2759: com `codec_recurrent: bf16` (envelope cru) o corte tambem viaja no envelope — #: na pratica os dois passos se somam numa chave so'. |
+
+### `VaultRetentionCfg`
+
+Caminho no YAML: `settings.units.scheduler.vault.retention`
+
+t2716 #4: retencao **quente** kvq-ready (criterio do dono, 05/12).
+
+| Chave | Tipo | Default | Papel (comentário do schema) |
+|---|---|---|---|
+| `enabled` | `bool` | `false` | — |
+| `long_session_tokens` | `int` | `131072` | "Sessao longa": tokens (o que decide o tamanho do blob). Default = 128k tokens, o #: ponto em que o v4 do 35B passa de ~1,7 GiB (188,5 MiB + 12 980 B/token, t2311). |
+| `max_long_sessions` | `int` | `3` | Quantas sessoes longas podem ficar no tmpfs (dono: 2-3). Acima disso o excedente e' #: despejado por ordem de probabilidade de hit, mesmo antes do TTL/LRU. |
+| `hit_window_s` | `float` | `6 * 3600` | Janela de "alta probabilidade de hit": a sessao voltou mais de uma vez #: (`min_turns`) e ficou ociosa menos que isto (default = TTL do cofre). |
+| `min_turns` | `int` | `2` | Turnos minimos para "volta" (`dispatch_count`); 1 = bastou um turno anterior. |
+
+### `VaultPoolCfg`
+
+Caminho no YAML: `settings.units.scheduler.vault.pool`
+
+t2724 #1: orcamento **unico** do tmpfs por classes (flag OFF).
+
+| Chave | Tipo | Default | Papel (comentário do schema) |
+|---|---|---|---|
+| `enabled` | `bool` | `false` | — |
+| `tmpfs_bytes` | `int` | `0` | Tamanho do `/kvslots` declarado **no pool** (0 = usa `vault.tmpfs_bytes`). Declarar #: aqui liga a validacao do pool; com os dois em 0 so' o mount real (statvfs) responde. |
+| `handoff_slack_bytes` | `int` | `0` | Pisos duros. 0 = herda `vault.handoff_slack_bytes` / `vault.min_free_bytes`. |
+| `min_free_bytes` | `int` | `0` | — |
+| `classes` | `dict[str, dict]` | `{}` | `{nome: {floor_bytes, ceiling_bytes, of}}`; ver o docstring. |
+
+### `VaultValueCfg`
+
+Caminho no YAML: `settings.units.scheduler.vault.value`
+
+t2724 #2: retencao por **valor** (prefill-segundos evitados por byte), flag OFF.
+
+| Chave | Tipo | Default | Papel (comentário do schema) |
+|---|---|---|---|
+| `enabled` | `bool` | `false` | — |
+| `min_score` | `float` | `0` | Piso de valor: `score` abaixo disto = `unlink` (nao vai ao frio). |
+| `rhythm_factor` | `float` | `2` | Quanto a meia-vida rapida acompanha o ritmo da PROPRIA sessao (x mediana dos #: intervalos entre turnos dela). 0 = default medido (2,0). |
+| `half_slow_s` | `float` | `21600` | Meia-vida da cauda lenta de P(volta), em segundos (0 = 6 h medida). |
+| `restore_mbps` | `float` | `0` | MB/s do promote (custo de trazer a copia fria de volta). 0 = `virtual_slots.restore_mbps` #: ou o medido do par AMD (950 MB/s). t2728: com o cofre em cascata e a medicao por nivel #: ligada, o valor MEDIDO daquele nivel (SSD x tank) tem precedencia sobre este. |
+| `write_mbps` | `float` | `0` | t2728 (sugestao #1 da t2724): MB/s da **escrita** da copia fria. `0` (default) = custo #: de escrita fora do score (comportamento da t2724). Com um numero, uma sessao cujo #: prefill evitado nao paga a copia (`benefit_s <= bytes/write_mbps`) sai com `unlink` #: em vez de ocupar o frio. Medido na t2728: SSD ~300 MB/s (t2725), tank ~? (dados #: incompressiveis, `ai_docs/reports/t2728/`). |
+| `prefill_tps` | `dict[str, float]` | `{}` | tok/s de prefill por produto (`{produto: tok/s}`); 0/vazio = default medido (t2637). |
 
 ### `VaultCfg`
 
@@ -867,8 +1127,12 @@ Cofre de snapshots v4 do scheduler: TTL, LRU e teto em bytes (t2155).
 | `tmpfs_bytes` | `int` | `0` | t2503/F-298: orcamento explicito do tmpfs (sugestao #7 da t2501). `tmpfs_bytes` = 0 # desliga a validacao de config (o App ainda confere contra `statvfs` e avisa). |
 | `handoff_slack_bytes` | `int` | `2 * 1024 ** 3` | folga do handoff legado (t2154) |
 | `min_free_bytes` | `int` | `2 * 1024 ** 3` | t2503 passo 0 (b): folga **viva** exigida no tmpfs antes de qualquer save/park do #: cofre. Sem ela o save nao chama a engine: despeja LRU e, se ainda faltar, recusa #: (`no_space`). Em 30/11 18:21 o `/kvslots` chegou a 32/32 GiB e o save caiu em ENOSPC #: (27B e 35B) com 503 para o cliente. `0` desliga a guarda (comportamento anterior). #: O default espelha `settings.low_session_min_free_bytes` (a mesma folga do handoff). |
+| `expire_on_contract_change` | `bool` | `false` | t2921/F-523: descarte AUTOMATICO do snapshot cujo `state_layout` nao casa com o que a #: engine do backend anuncia (`_facts_for`) — a troca de build/fork que muda o formato de #: estado deixa blobs que nunca voltam ocupando o tmpfs de 32 GiB (blob 130k do Qwen4 = #: 2 GB). OFF por padrao: a expiracao automatica apaga arquivo sem ninguem pedir, entao #: ela e' o passo 2 do procedimento de promocao, nao o default. Desligada, o pool ainda #: CONTA e LOGA o obsoleto (`pool_scheduler_vault_stale_snapshots`, `vault.purge.auto`) e #: o descarte fica com `POST /pool/vault/purge`. |
 | `index` | [`VaultIndexCfg`](#vaultindexcfg) | `VaultIndexCfg()` | — |
 | `cold` | [`VaultColdCfg`](#vaultcoldcfg) | `VaultColdCfg()` | — |
+| `retention` | [`VaultRetentionCfg`](#vaultretentioncfg) | `VaultRetentionCfg()` | t2716 #4: criterio de retencao quente (ativo ou alta chance de hit, N longas). |
+| `pool` | [`VaultPoolCfg`](#vaultpoolcfg) | `VaultPoolCfg()` | t2724 #1: orcamento unico do tmpfs por classes (flag OFF = conta da t2720). |
+| `value` | [`VaultValueCfg`](#vaultvaluecfg) | `VaultValueCfg()` | t2724 #2: retencao por valor (`score` por prefill-segundos por byte); flag OFF = LRU. |
 
 ### `VirtSlotsCfg`
 
@@ -889,9 +1153,13 @@ G4b/t2299: N sessoes acima de `np` (sessoes virtuais), DESLIGADO por padrao.
 | `backends` | `list[str]` | `[]` | vazio = todas as placas |
 | `products` | `list[str]` | `[]` | vazio = todos os produtos |
 | `refuse_on_save_failure` | `bool` | `true` | save do despejo falhou => recusa, nao perde KV |
+| `kv_bytes_products` | `dict[str, dict]` | `{}` | t2616/C7: forma do snapshot v4 **por produto** — `{produto: {base_bytes, bytes_per_token}}` #: (aceita tambem `draft_bytes`, somado ao termo fixo). Sem isto o modelo de `kv_bytes` so' #: conhece 35B (`188,5 MiB + 12 980 B/token`) e 27B (`34 816 B/token`), entao um produto com #: outra forma (Inkling: `17 KiB/token` de KV nao-SWA + ~265 MiB fixos + ~16,6 MiB do draft) #: era estimado pelo modelo ERRADO: a admissao liberava espaco que o arquivo real nao cabia #: (ENOSPC do `/kvslots`) e o `max_park_bytes` recusava o park de um slot cheio #: (`too_large`), degradando a sessao para prefill frio em silencio. Produto ausente aqui #: cai nos modelos medidos de 35B/27B (`kv_bytes_per_token` para os demais). |
+| `max_park_bytes_products` | `dict[str, int]` | `{}` | t2616/C7: teto do park **por produto** (`{produto: bytes}`). `max_park_bytes` continua #: sendo o teto global (default = pior caso medido do 35B, 3,5 GiB); um produto cujo slot #: cheio nao cabe nesse teto declara o proprio (Inkling 131k = 4,63 GiB no limite superior). |
 | `reconcile_timeout_s` | `float` | `5` | t2446/F-148: prazo de **uma** leitura de `/slots` na reconciliacao # (`reconcile_virtual_sessions` -> `slot_view`). Placa/engine ausente que aceita a # conexao TCP e nunca responde nao pode segurar o boot do pool: estourar aqui vale o # mesmo que "nao sei" (`None`), a placa fica **pendente** e o laco de saude repete. # 0 desliga o prazo (comportamento anterior a t2446). |
 | `boot_timeout_s` | `float` | `20` | t2446/F-148: prazo **total** da reconciliacao no boot (`App._start`). Sem ele, um # parque com N placas mudas somaria `reconcile_timeout_s` por placa e ainda atrasaria a # subida. Estourar encerra a reconciliacao com as placas nao lidas PENDENTES (nunca # "ok"). 0 desliga o prazo total. |
 | `reconcile_parallel` | `bool` | `true` | t2460/F-151: reconcilia as placas **em paralelo** (uma leitura de `/slots` por placa, # `asyncio.gather`). Com o laco sequencial o tempo era N x `reconcile_timeout_s` e podia # estourar `boot_timeout_s` marcando pendente placa nem tentada; em paralelo e' ~1 x. # `false` volta ao laco sequencial (rollback de deploy). |
+| `victim_wait_s` | `float` | `30` | F-687/t2835: **teto em segundos** da espera por vitima ocupada (`victim_busy`). #: A recusa transitoria (a vitima estava num turno em voo) deixa de virar 503 imediato: #: o pedido volta para a fila global e e' reescalonado ate' este teto (ou ate' o prazo #: da fila, o que vier antes). `0` desliga e volta ao 503 imediato de antes; `host_cap` #: continua imediato de qualquer jeito (e' teto de bytes, nao muda em segundos). |
+| `victim_wait_retry_s` | `float` | `2` | F-687/t2835: intervalo minimo entre duas tentativas de despacho de um pedido em #: espera por vitima. Sem ele o laco da fila (10 ms) tentaria despejar a vitima ~100x/s. |
 
 ### `HealthBridgeCfg`
 
@@ -919,6 +1187,8 @@ Escalonador global por sessao, estado das placas e migracao any-to-any (R0).
 | Chave | Tipo | Default | Papel (comentário do schema) |
 |---|---|---|---|
 | `enabled` | `bool` | `false` | — |
+| `policy` | `str` | `'mode'` | t2941: DONO da troca automatica de setup. `mode` (default) = `units.on_demand` + #: `units.load_switch`, como desde a t2198/t2578. `traffic` = `units.traffic` escolhe o #: perfil pela mistura de demanda (ver `docs/politica-trafego.md`); os outros dois ficam #: inertes e a validacao recusa os tres ligados ao mesmo tempo (dois donos da mesma troca). |
+| `modular` | `str` | `'off'` | F-870: planner por placas modulares (`pool_proxy/modular.py`). `off` (default) = nao #: instanciado; `shadow` = decide e loga divergencia; `active` = executa so' alvos que sao #: uma combinacao nomeada (setup de `units.modes`). Bloco de dados: `units.modular`. |
 | `max_queue_depth` | `int` | `128` | — |
 | `interactive_timeout_s` | `float` | `120` | — |
 | `batch_timeout_s` | `float` | `1800` | — |
@@ -927,6 +1197,7 @@ Escalonador global por sessao, estado das placas e migracao any-to-any (R0).
 | `migration_saturation_wait_s` | `float` | `5` | — |
 | `allow_cold_fallback` | `bool` | `true` | — |
 | `checkpoint_on_turn` | `bool` | `true` | — |
+| `checkpoint_limits` | `dict[str, dict]` | `{}` | t2616/C8: teto/intervalo do checkpoint pos-turno **por produto** — #: `{produto: {max_bytes, min_interval_s}}`. `checkpoint_on_turn: true` grava um save #: COMPLETO por turno (`scheduler/vault.py::complete_turn`); num slot de 131k do Inkling o #: blob e' 2,4–4,6 GiB, e o tmpfs do `/kvslots` tem 32 GiB compartilhados — um punhado de #: turnos enche o cofre (o ENOSPC de 30/11). Com o teto, o checkpoint e' PULADO com log e #: contador (`scheduler_vault_saves{result="refused",reason="precheck"}`): o KV segue em #: VRAM e o proximo despejo/troca de setup salva de novo, como antes do turno. #: `min_interval_s` limita a frequencia do save completo (0 = todo turno). |
 | `require_engine_on_gpu` | `bool` | `true` | — |
 | `health_fail_closed` | `bool` | `false` | — |
 | `rx_thermal_gate` | `bool` | `true` | — |
@@ -1004,12 +1275,20 @@ Um PERFIL da troca automatica de setup por demanda (t2198/P1; lista na t2317).
 | `hold` | `bool` | `true` | t2317: `hold=false` responde 503 + Retry-After e troca em segundo plano; a demanda # sobrevive `demand_ttl_s` (tempo maximo para a troca terminar e o cliente voltar). |
 | `retry_after_s` | `int` | `30` | — |
 | `demand_ttl_s` | `float` | `600` | — |
-| `back_demand_persist_s` | `float` | `0` | ---- t2487: histerese da VOLTA (anti-flap) -------------------------------- # O incidente de 29/11 (4 trocas medidas em 9 min, 74-118 s cada) tem uma causa unica: # um pedido do produto do setup de VOLTA que entra na fila durante o setup novo (o 35B # que o `hold` segura por `wait_s`) derrubava o setup assim que `min_dwell_s` passava — # `idle_s` nunca chegava a valer. Os tres campos abaixo sao o custo da troca cobrado # de quem pede a volta; zero em todos eles = comportamento antigo (t2198/t2317). #: A volta por demanda do setup de volta (`on-demand-back`) so' acontece quando essa #: demanda JA' esta' na fila ha' pelo menos isto (persistencia real, nao um turno #: isolado). E' a idade do pedido mais antigo do produto de volta, nao "desde que o #: ciclo olhou". 0 = volta no primeiro ciclo apos `min_dwell_s` (comportamento antigo). |
-| `back_min_idle_s` | `float` | `0` | A volta (por demanda OU por ociosidade) tambem espera o produto EXCLUSIVO do setup #: atual ficar isto sem uso: nao se derruba uma sessao viva do dono por um turno de #: outro produto. 0 = nao olha o uso (comportamento antigo). |
-| `min_switch_interval_s` | `float` | `0` | Piso de tempo entre DUAS trocas automaticas deste perfil, contado do FIM da #: anterior; vale nas duas direcoes. 0 = desligado. Ver `flap_*` para o cooldown. |
+| `back_demand_persist_s` | `float` | `AUTO` | ---- t2487: histerese da VOLTA (anti-flap) -------------------------------- # O incidente de 29/11 (4 trocas medidas em 9 min, 74-118 s cada) tem uma causa unica: # um pedido do produto do setup de VOLTA que entra na fila durante o setup novo (o 35B # que o `hold` segura por `wait_s`) derrubava o setup assim que `min_dwell_s` passava — # `idle_s` nunca chegava a valer. Os tres campos abaixo sao o custo da troca cobrado # de quem pede a volta; zero em todos eles = comportamento antigo (t2198/t2317). #: A volta por demanda do setup de volta (`on-demand-back`) so' acontece quando essa #: demanda JA' esta' na fila ha' pelo menos isto (persistencia real, nao um turno #: isolado). E' a idade do pedido mais antigo do produto de volta, nao "desde que o #: ciclo olhou". `0` = volta no primeiro ciclo apos `min_dwell_s` (comportamento antigo). #: F-239/t2514: o default e' **auto** (`-1`) — em perfil `hold: false` vale #: `2 * min_dwell_s`; em `hold: true` vale 0 (o comportamento da t2317, inalterado). |
+| `back_min_idle_s` | `float` | `AUTO` | A volta (por demanda OU por ociosidade) tambem espera o produto EXCLUSIVO do setup #: atual ficar isto sem uso: nao se derruba uma sessao viva do dono por um turno de #: outro produto. `0` = nao olha o uso. F-239/t2514: default **auto** (`-1`) — em #: `hold: false` vale `min_dwell_s`; em `hold: true` vale 0. |
+| `min_switch_interval_s` | `float` | `AUTO` | Piso de tempo entre DUAS trocas automaticas deste perfil, contado do FIM da #: anterior; vale nas duas direcoes. 0 = desligado. Ver `flap_*` para o cooldown. #: F-239/t2514: default **auto** (`-1`) — em `hold: false` vale `retry_after_s` (quem #: ja' aceita 503 + Retry-After nunca deve pagar duas trocas dentro do prazo que ele #: mesmo promete); em `hold: true` vale 0. |
 | `flap_window_s` | `float` | `900` | Detector de flapping: mais de `flap_max_switches` trocas em `flap_window_s` sao #: flapping (a definicao operacional da metrica, 2 em 15 min). Ao disparar, a ENTRADA #: no setup sob demanda fica bloqueada `flap_cooldown_s`: quem manda no parque e' a #: producao (`back_setup`) e o cliente do produto sob demanda leva o 503 + Retry-After #: que o perfil ja' declara. 0 = sem cooldown. |
 | `flap_max_switches` | `int` | `2` | — |
 | `flap_cooldown_s` | `float` | `0` | — |
+| `extra_setups` | `list[str]` | `[]` | t2839: setups ALEM do par (`back_setup`/`setup`) de onde este perfil pode ser #: acordado. Serve a cadeia de presets do MESMO produto: com o parque no `S-INK-35` #: (preset padrao do Inkling) um pedido grande precisa montar o `S-INK-LONG` direto — #: sem isto o `_decide` so age a partir do `back_setup` (S-MIX) e o pedido leva 503. #: Vazio = comportamento anterior (so' o par). |
+| `back_prev` | `bool` | `false` | t2839: a VOLTA devolve o parque ao setup de onde este perfil foi montado, quando ele #: for um dos `extra_setups` (ex.: de `S-INK-35` para `S-INK-LONG` e de volta ao #: `S-INK-35`, nao ao `S-MIX`): sem isso, cada turno pequeno depois de um longo pagaria #: DUAS trocas. `False` = sempre o `back_setup` (comportamento anterior). #: (t2840: quando a montagem foi no `fallback_setup`, a volta por `back_prev` continua #: sendo o `back_setup` — o fallback e' alternativa de entrada, nao degrau de preset.) |
+| `fallback_setup` | `str` | `''` | t2840 (F-522): setup ALTERNATIVO de ENTRADA, usado quando o `setup` principal nao pode #: subir AGORA — a placa dele esta' cercada por uma janela `gpu-run` (o #: `switch_setup(blocked_starts)` recusa o start e o pedido levava 503, medido em 07/12) — #: e o perfil continua dono da volta (`back_setup`). Diferente de `setup` (que decide o #: par de setups do perfil): o fallback e' um destino a mais, com o mesmo produto e o #: mesmo `back_setup`; a volta por `idle_s`/`on-demand-back` vale igual nos dois. #: #: Medido (t2840 §3): o `S-INK-35` (Inkling na 3090) e' o setup de menor latencia por #: turno, mas depende da 3090; o `S-INK-MI50-AUX` (Inkling na MI50 + 27B na 3090) serve #: o mesmo produto quando a 3090 esta' cercada, ao custo de ctx/slot menor (32 768) e #: decode ~2,5x menor. Vazio = comportamento anterior (uma opcao, so' o `setup`). #: #: Compoe com a cadeia de presets da t2839: `fallback_setup` = "a placa do `setup` esta' #: cercada, sirva o MESMO produto na outra placa"; `extra_setups`/`back_prev` = "o MESMO #: produto tem outro degrau de contexto e a volta devolve o degrau de origem". Um pedido #: grande com a 3090 cercada usa o fallback (entrada) e, quando a 3090 voltar, a escada de #: presets segue valendo dentro do produto. |
+| `entry_min_switch_interval_s` | `float` | `-1` | ---- fila-pool-switch (09/12): alavancas do tempo de troca, todas opt-in ---------- #: Piso so' da ENTRADA no setup sob demanda, contado do fim da troca anterior. `-1` = #: usa `min_switch_interval_s` (comportamento anterior). Medido 09/12 19:20-19:24: a #: volta `on-demand-back` (35B) terminou e o pedido de Qwen4 esperou 280 s pelo piso de #: 300 s; a VOLTA continua com o piso cheio (protege a producao), a ENTRADA nao. |
+| `retry_after_estimate` | `bool` | `false` | `Retry-After` ESTIMADO (piso/cooldown que falta + mediana das trocas de entrada #: medidas neste processo, ou `switch_estimate_s` sem medida), limitado a #: [`retry_after_min_s`, `retry_after_s`] — o cooldown de flapping continua vencendo. #: `False` = o numero fixo `retry_after_s` (comportamento anterior). |
+| `retry_after_min_s` | `float` | `15` | — |
+| `switch_estimate_s` | `float` | `90` | — |
+| `prefetch_on_hold` | `bool` | `false` | Aquece o GGUF dos placements do setup de entrada (page cache do CT) assim que ha' #: demanda BLOQUEADA (piso, `defer_max_s`, flapping): a troca que vier depois paga o #: prefetch quente (~4-5 s) e nao o frio (~16 s medidos no S-Q4). `False` = so' o #: prefetch da propria troca (t2841). |
 
 ### `OnDemandCfg`
 
@@ -1021,6 +1300,85 @@ Bloco `units.on_demand` (t2198/P1; lista de perfis na t2317).
 |---|---|---|---|
 | `enabled` | `bool` | `false` | — |
 | `profiles` | `list[OnDemandSetupCfg]` | `[]` | — |
+
+### `LoadSwitchCfg`
+
+Caminho no YAML: `settings.units.load_switch`
+
+Bloco `units.load_switch` — troca de setup dirigida por CARGA (F-416/t2578).
+
+| Chave | Tipo | Default | Papel (comentário do schema) |
+|---|---|---|---|
+| `enabled` | `bool` | `false` | — |
+| `mode` | `str` | `'shadow'` | `shadow` (default) = so' decide e registra; `active` = executa a troca. |
+| `product` | `str` | `''` | Produto sobrecarregado (ex.: `27b`). |
+| `setup` | `str` | `''` | Setup de sobrecarga (ex.: `S-AG`: o 27B ganha a segunda placa). |
+| `back_setup` | `str` | `''` | Setup de volta (vazio = `units.default_mode`). |
+| `window_s` | `float` | `300` | ---- a janela de medicao --------------------------------------------- #: Tamanho da janela deslizante do sinal (fila/despejos). |
+| `sample_s` | `float` | `5` | Intervalo minimo entre duas amostras (o ciclo do scheduler e' 0,25 s). |
+| `min_samples` | `int` | `12` | Amostras minimas na janela para a condicao poder valer (janela recem-aberta nao decide). |
+| `busy_ratio` | `float` | `0.85` | Ocupacao MEDIA dos slots do produto na janela (1,0 = todos os slots ocupados em #: todas as amostras). E' o sinal de saturacao: com np 2, 0,85 = quase sempre cheio. |
+| `queue_wait_s` | `float` | `15` | Idade minima (s) do pedido mais antigo do produto na fila para contar como sobrecarga. |
+| `queue_depth` | `int` | `1` | Profundidade minima da fila do produto para contar como sobrecarga (`queue_wait_s` E isto). |
+| `evictions` | `int` | `1` | Despejos de KV do produto DENTRO da janela que ja' contam como sobrecarga. Conta os #: dois caminhos: o despejo unificado e o REUSO DE SLOT (t2823/F-516), que e' o que a viva #: faz. Com o reuso contado, 1 despejo em 300 s da' ~11 decisoes/semana (mais que o #: criterio 3 do runbook); 5 = 3,2/semana na janela de 03-07/12. |
+| `confirm_s` | `float` | `120` | ---- histerese e cooldown -------------------------------------------- #: A condicao de sobrecarga tem de valer por isto, sem interrupcao, antes de trocar. |
+| `lost_idle_s` | `float` | `120` | Ociosidade exigida dos produtos que o setup de destino PERDE (35B): sem turno em voo, #: sem pedido na fila e sem uso ha' `lost_idle_s`. |
+| `cooldown_s` | `float` | `900` | Piso entre duas trocas automaticas deste bloco (fim de uma ate' o inicio da outra). |
+| `min_dwell_s` | `float` | `300` | Tempo minimo no setup de sobrecarga antes de qualquer volta. |
+| `return_calm_s` | `float` | `300` | Condicao de sobrecarga FALSA por isto (continuamente) conta como "acalmou". |
+| `return_queue_idle_s` | `float` | `30` | Fila do produto vazia por isto antes de voltar. |
+| `return_demand_s` | `float` | `30` | Demanda do produto perdido (503 `setup_unavailable` repetido) por isto pede a volta. |
+| `return_demand_hits` | `int` | `2` | Recusas minimas do produto perdido DENTRO da janela para a volta por demanda (o #: cliente recebe `Retry-After: 30`, entao repetir e' o comportamento esperado). |
+| `max_hold_s` | `float` | `1800` | Teto de permanencia no modo de sobrecarga: passado isto, volta mesmo com o 27B cheio #: (o 35B nao pode ficar fora do parque indefinidamente). 0 = sem teto. |
+| `floor_ctx` | `int` | `0` | ---- piso do produto perdido ----------------------------------------- #: ctx POR SLOT minimo do produto perdido no setup de destino e no de volta (0 = sem piso). |
+| `floor_np` | `int` | `0` | np minimo do backend do produto perdido (0 = sem piso). |
+
+### `TrafficProfileCfg`
+
+Caminho no YAML: `settings.units.traffic.profiles[]`
+
+Um PERFIL da politica por TRAFEGO (t2941): um setup e os produtos que ele "serve".
+
+| Chave | Tipo | Default | Papel (comentário do schema) |
+|---|---|---|---|
+| `setup` | `str` | `''` | Setup do parque que este perfil monta (tem de existir em `units.modes`). |
+| `products` | `list[str]` | `[]` | Produtos que o perfil se propoe a servir (todos precisam de placement no setup). |
+| `priority` | `int` | `0` | Desempate entre perfis que servem a MESMA mistura (maior vence; 0 = ordem declarada). |
+
+### `TrafficCfg`
+
+Caminho no YAML: `settings.units.traffic`
+
+Bloco `units.traffic` — perfil de setup escolhido pelo TRAFEGO (t2941).
+
+| Chave | Tipo | Default | Papel (comentário do schema) |
+|---|---|---|---|
+| `mode` | `str` | `'shadow'` | `shadow` (default) = decide e registra; `active` = executa a troca. |
+| `profiles` | `list[TrafficProfileCfg]` | `[]` | Perfis declarados (setup + produtos que ele serve). Sem perfil para a mistura ativa #: a politica NAO troca: publica `blocked_by` e espera (nunca inventa um alvo). |
+| `rest_setup` | `str` | `''` | Setup de REPOUSO (trafego zero). Vazio = "sem trafego, fica onde esta" — o unico #: papel que sobra para o que hoje se chama `units.default_mode` (ver o desenho, §7). |
+| `window_s` | `float` | `300` | ---- janela de demanda ----------------------------------------------- #: Tamanho da janela deslizante do sinal (requisicoes/tokens/sessoes por produto). |
+| `sample_s` | `float` | `5` | Intervalo minimo entre duas amostras (o ciclo do scheduler e' 0,25 s). |
+| `min_samples` | `int` | `12` | Amostras minimas na janela para ela poder decidir (janela recem-aberta nao decide). |
+| `share_min` | `float` | `0.9` | Fracao do trafego acima da qual UM produto DOMINA a janela: o resto e' ruido e o #: parque vai para o perfil solo-maximo dele. Com 0,9 um pedido isolado de outro produto #: em ~10 nao muda o perfil; com 0,75 muda (a matriz passa a pedir um compartilhado). |
+| `active_min_share` | `float` | `0.1` | Fracao MINIMA para um produto contar como ATIVO. 0,1 = 1 pedido em 10 ja' e' trafego #: de verdade (o que separa "so' Qwen4" de "Qwen4 com um cliente de 27B pegando carona"). |
+| `solo_min_requests` | `int` | `1` | Requisicoes minimas do produto na janela para ele contar como ativo (0 pedido, 0 #: demanda: um produto que ninguem chamou nao "vence" por divisao de zero). |
+| `unserved_min` | `int` | `1` | Recusas (`503 setup_unavailable`) do produto na janela que ja' contam como demanda, #: mesmo sem pedido admitido (o cliente que repete esta' pedindo o produto). |
+| `settle_s` | `float` | `120` | ---- histerese e custo ------------------------------------------------- #: A mistura alvo tem de se manter a MESMA por isto antes de pedir a troca. |
+| `idle_s` | `float` | `900` | Trafego zero por isto devolve o parque ao `rest_setup` (vazio = nunca volta). |
+| `cooldown_s` | `float` | `900` | Piso entre duas trocas automaticas desta politica, contado do FIM da anterior, nas #: DUAS direcoes. Default = 3x o pior ciclo medido sem gate termico (92,5 s, t2932 §7). |
+| `min_dwell_s` | `float` | `300` | Tempo minimo no setup atual antes de qualquer troca (cobre o prefill de 250k na #: ponta curta, t2934 §1). |
+| `max_hold_s` | `float` | `1800` | Teto de permanencia: passado isto no setup atual, a troca deixa de exigir #: `settle_s` completo (ainda passa por cooldown/min_dwell/flap). |
+| `live_grace_s` | `float` | `600` | Sessao viva de produto que o alvo NAO serve bloqueia a troca se foi usada ha' menos #: que isto (prioridade da sessao viva sobre a politica). |
+| `flap_max_swaps` | `int` | `4` | Anti-flap: acima de `flap_max_swaps` trocas em `flap_window_s` a politica declara #: flapping e so' aceita `rest_setup` por `flap_cooldown_s`. |
+| `flap_window_s` | `float` | `3600` | — |
+| `flap_cooldown_s` | `float` | `1800` | — |
+| `switch_cost_s` | `dict[str, float]` | `{}` | ---- fila-pool-switch C2: custo de troca MEDIDO por par de setups ---------------- #: Duracao medida da troca `A>B` em segundos (mediana do A1 de 09/12). Vazio = sem #: custo (comportamento anterior: so' o `cooldown_s` fixo). |
+| `cooldown_cost_mult` | `float` | `0` | Com custo conhecido do par `atual>alvo`, o cooldown efetivo e' #: `max(cooldown_min_s, cooldown_cost_mult * custo)`, limitado por `cooldown_s`. #: 0 = desligado (cooldown fixo `cooldown_s`). |
+| `cooldown_min_s` | `float` | `120` | — |
+| `fallback_on_demand` | `bool` | `false` | ---- fila-pool-switch C3: ativacao controlada --------------------------------- #: Em `mode: active`, deixa o `units.on_demand` declarado e DORMENTE como rede: depois #: de `fallback_misses` erros SEGUIDOS (produto com demanda recusada esperando mais que #: `miss_wait_s` sem o parque servir) a politica volta a ser sombra e o `on_demand` #: reassume. `fallback_recover_s` > 0 religa o modo ativo depois desse tempo (0 = so' #: com restart). `False` = dono unico (validacao recusa `on_demand` ligado junto). |
+| `fallback_misses` | `int` | `3` | — |
+| `miss_wait_s` | `float` | `180` | — |
+| `fallback_recover_s` | `float` | `0` | — |
 
 ### `UnitsCfg`
 
@@ -1041,6 +1399,9 @@ Router de unidade (R7): unidades, modos de bloco, produtos, admissao e handoff v
 | `scheduler` | [`SchedulerCfg`](#schedulercfg) | `SchedulerCfg()` | — |
 | `actuator` | [`ActuatorCfg`](#actuatorcfg) | `ActuatorCfg()` | t2160: atuador de engines para a troca de setup (desligado = so fence, como antes). |
 | `on_demand` | [`OnDemandCfg`](#ondemandcfg) | `OnDemandCfg()` | t2198/P1 + t2317: troca automatica de setup por demanda (S-MIX <-> S-FN, S-MIX <-> # S-INK). Opt-in; `on_demand.profiles` e a lista de perfis (um por produto). |
+| `load_switch` | [`LoadSwitchCfg`](#loadswitchcfg) | `LoadSwitchCfg()` | F-416/t2578: troca de setup dirigida por CARGA (S-MIX <-> S-AG sob sobrecarga do # 27B com o 35B ocioso). Opt-in; `mode: shadow` (default) so' decide e registra. |
+| `traffic` | [`TrafficCfg`](#trafficcfg) | `TrafficCfg()` | t2941: troca de setup dirigida pelo TRAFEGO (perfil solo-maximo x compartilhado). # Inerte enquanto `scheduler.policy` nao for `traffic`. Em `mode: active` e' dono unico # da troca automatica (a validacao recusa `on_demand`/`load_switch` ligados junto); em # `mode: shadow` roda ao lado deles, que continuam donos (t2942). |
+| `modular` | `dict` | `{}` | F-870: bloco CRU `units.modular` (slots/presets/exclusions/weights); traduzido e # validado por `pool_proxy.modular.build_cfg`. Vazio = tudo derivado de `modes`. |
 | `mode_min_s` | `float` | `120` | tempo minimo no modo do parque antes de outro bloco |
 | `mode_dwell_s` | `float` | `10` | demanda esperando pelo bloco alvo ha quanto tempo |
 | `mode_switch_timeout_s` | `float` | `180` | espera maxima de um pedido por produto indisponivel |
@@ -1097,6 +1458,144 @@ Caminho no YAML: `settings.stt`
 | `backup` | `list[SttOnDemandCfg]` | `[]` | t2474: cadeia de pernas de GPU tentadas DEPOIS de `on_demand`, na ordem declarada # (ex.: `whisper-turbo-mi50` na MI50 do mi50-host). A proxima perna so' e' tentada quando # a anterior recusa/esta' indisponivel; o CPU (`cpu_url`) e' o piso e o hedge (t2447) # dispara a perna da CPU quando TODAS as pernas de GPU recusam. |
 | `one_engine` | `bool` | `true` | t2474: regra do dono (29/11) — nunca 3090 e MI50 com o whisper ligado ao mesmo # tempo. `true` (default) faz a perna que vai subir derrubar as outras (`stop`) e # recusar (`exclusive`) se alguma estiver com pedido em voo. `false` so' para medicao # de duas pernas simultaneas. |
 
+### `EmbedOnDemandCfg`
+
+Caminho no YAML: `settings.embed.on_demand`
+
+Embedder (BGE-M3) sob demanda numa placa — t2654.
+
+| Chave | Tipo | Default | Papel (comentário do schema) |
+|---|---|---|---|
+| `enabled` | `bool` | `false` | — |
+| `name` | `str` | `'bge-m3'` | Nome do produto/backend no header `X-Pool-Embed-Backend` e no `/stats`. |
+| `url` | `str` | `''` | — |
+| `host` | `str` | `''` | — |
+| `unit` | `str` | `'u-3090'` | — |
+| `service` | `str` | `'bge-m3-embed-nvidia'` | — |
+| `device` | `str` | `'gpu'` | `gpu` empresta a placa do companheiro (`window`/`busy`/VRAM valem); `cpu` (t2831) nao toca placa nenhuma. |
+| `companion` | `str` | `'rtx3090-27b'` | Backend do pool que divide a placa: com ele em voo o pedido espera/recusa (vazio em `cpu`). |
+| `setups` | `list[str]` | `['S-MIX']` | Setups em que a unit pode rodar (`[]` = sem gate de setup). |
+| `idle_s` | `float` | `300` | TTL do embedder quente sem pedido (politica `idle`). |
+| `ready_s` | `float` | `20` | Prazo para a unit responder `/health` depois do `start` (carga do GGUF na 3090). |
+| `inference_s` | `float` | `15` | Teto de UM POST `/v1/embeddings` no backend (lote grande de texto). |
+| `wait_s` | `float` | `20` | Fila curta: orcamento de espera pela CARGA da unit (0 = nao espera). |
+| `wait_busy_s` | `float \| None` | `null` | Orcamento por MOTIVO (`None` = herda `wait_s`; 0 = nao espera por aquele motivo). |
+| `wait_window_s` | `float \| None` | `0` | — |
+| `max_queue` | `int` | `8` | Profundidade da fila de quem chega enquanto a unit carrega (429 acima disso). |
+| `retry_after_s` | `int` | `10` | `Retry-After` do 503 de recusa (segundos; a ETA da janela pode aumentar). |
+| `idle_policy` | `str` | `'idle'` | Politica do embedder quente: `idle` (t2441) ou `window` (t2471/D-02). |
+| `idle_max_s` | `float` | `1800` | Teto absoluto da politica `window` (s). |
+| `adopt_warm` | `bool` | `false` | Adota um embedder de TERCEIRO que ja' responde `/health` (nao sobe/derruba). |
+| `probe_url` | `str` | `''` | Portao da placa (ponte read-only): VRAM livre antes de carregar e em voo, juncao. |
+| `min_free_mib` | `int` | `0` | — |
+| `min_free_inflight_mib` | `int` | `0` | — |
+| `max_junction_c` | `float` | `0` | — |
+| `warm_min_free_mib` | `int` | `0` | ALERTA de VRAM do companheiro com o embedder quente (MiB; 0 = off). |
+| `max_input_tokens` | `int` | `0` | Teto de tokens POR ITEM que a unit aceita (o `-ub` dela; 0 = nao declara; t2831). |
+| `fallback` | [`EmbedOnDemandCfg`](#embedondemandcfg) | `null` | Perna ALTERNATIVA (t2831): embedder `device: cpu` que atende quando a primaria recusa ou passa do teto. |
+
+### `EmbedCfg`
+
+Caminho no YAML: `settings.embed`
+
+Produto de embedding do pool (`POST /v1/embeddings`) — t2654.
+
+| Chave | Tipo | Default | Papel (comentário do schema) |
+|---|---|---|---|
+| `models` | `list[str]` | `['bge-m3']` | — |
+| `dimension` | `int` | `1024` | — |
+| `timeout_s` | `float` | `60` | Prazo do cliente (o alias `bge-m3` do LiteLLM usa o MESMO numero): tem de cobrir #: `on_demand.wait_s` + `on_demand.inference_s` — a validacao reprova se nao couber. |
+| `max_requests` | `int` | `4` | — |
+| `on_demand` | [`EmbedOnDemandCfg`](#embedondemandcfg) | `EmbedOnDemandCfg()` | — |
+
+### `MediaBackendCfg`
+
+Caminho no YAML: `settings.media.backends.<chave>`
+
+Um executor de midia: uma unit systemd (opcao A da §3.2.3) + URL HTTP.
+
+| Chave | Tipo | Default | Papel (comentário do schema) |
+|---|---|---|---|
+| `name` | `str` | `''` | — |
+| `kind` | `str` | `'tts'` | — |
+| `host` | `str` | `''` | Alvo ssh do `engine-ctl` (mesmo transporte do atuador de engines). Vazio = sem unit. |
+| `unit` | `str` | `''` | Unit systemd do backend (`estudio-voz-kokoro`, `comfyui-3090`). Vazio + `always_on`. |
+| `url` | `str` | `''` | Base HTTP do executor (o `estudio-voz :8095` ou a instancia ComfyUI). |
+| `health_path` | `str` | `'/health'` | Caminho do health do BACKEND (nao do servico): 200 = carregado e pronto. |
+| `path` | `str` | `''` | Caminho de servico (sobrescreve o da rota do produto; ex.: `/v1/audio/speech`). |
+| `card` | `str` | `CPU` | Placa (`units.*` do pool, ex.: `u-3090`) ou `cpu`. |
+| `vram_mib` | `int` | `0` | VRAM de pico declarada (MiB). Vale para o lease da placa. |
+| `always_on` | `bool` | `false` | Servico sempre no ar (sem start/stop; ex.: Piper do estudio). |
+| `ready_s` | `float` | `120` | Teto do start (unit start -> health 200). |
+| `words` | `bool` | `false` | Entrega `words[]`/timestamps por palavra (so STT; contrato da rota). |
+| `model` | `str` | `''` | Campo `model` reescrito no corpo repassado (vazio = mantem o alias). |
+| `coexist` | `list[str]` | `[]` | F-870: presets de engine com que este backend CO-RESIDE na placa (`coexist`). |
+
+### `MediaAliasCfg`
+
+Caminho no YAML: `settings.media.products.<chave>.aliases.<chave>`
+
+Contrato de um alias: a cadeia e' explicita; o degrau nunca desce sem declarar.
+
+| Chave | Tipo | Default | Papel (comentário do schema) |
+|---|---|---|---|
+| `chain` | `list[str]` | `[]` | — |
+| `fallback` | `bool` | `false` | S1: aceita descer para os degraus seguintes da cadeia (ex.: CPU). Sem isso, so o 1o. |
+| `clone` | `bool` | `false` | S2: voz clonada/consentida. Nunca cai (a validacao recusa `fallback` e cadeia > 1). |
+| `words` | `bool` | `false` | STT: o alias promete `words[]`; todo backend da cadeia tem de entregar. |
+
+### `ComfyWorkflowCfg`
+
+Caminho no YAML: `settings.media.products.<chave>.workflows.<chave>`
+
+Workflow ComfyUI declarado (o grafo vem no pedido; aqui o contrato de recurso).
+
+| Chave | Tipo | Default | Papel (comentário do schema) |
+|---|---|---|---|
+| `vram_mib` | `int` | `0` | — |
+| `stages` | `list[str]` | `[]` | Estagios declarados (texto livre; ex.: text_encoder, diffusion, vae, upscale). |
+| `cards` | `list[str]` | `[]` | Placas aceitas (vazio = qualquer instancia do produto). |
+| `max_s` | `float` | `600` | Teto do job inteiro (s). |
+| `video` | `bool` | `false` | Video: prioridade batch e nunca `hold` (sempre 202 + job_id). |
+
+### `MediaProductCfg`
+
+Caminho no YAML: `settings.media.products.<chave>`
+
+| Chave | Tipo | Default | Papel (comentário do schema) |
+|---|---|---|---|
+| `name` | `str` | `''` | — |
+| `kind` | `str` | `'tts'` | — |
+| `hold` | `bool` | `true` | O pedido que precisa subir o backend espera (`hold`) ou leva 503 na hora. |
+| `wait_s` | `float` | `90` | orcamento enquanto o backend CARREGA |
+| `wait_busy_s` | `float` | `20` | placa ocupada por turno de outro dono |
+| `wait_window_s` | `float` | `0` | janela `gpu-run`: 0 = 503 imediato |
+| `idle_s` | `float` | `300` | descarga por ociosidade (0 = nunca) |
+| `retry_after_s` | `int` | `10` | — |
+| `max_queue` | `int` | `8` | — |
+| `request_timeout_s` | `float` | `300` | Teto de inferencia/repasse por pedido (s). |
+| `setups` | `list[str]` | `[]` | Setups do pool em que o produto pode tomar placa (vazio = qualquer). |
+| `aliases` | `dict[str, MediaAliasCfg]` | `{}` | — |
+| `instances` | `list[str]` | `[]` | comfy: instancias (backends `kind: comfy`) e workflows. |
+| `workflows` | `dict[str, ComfyWorkflowCfg]` | `{}` | — |
+| `jobs_db` | `str` | `''` | SQLite local opcional para a fila ComfyUI. Vazio = apenas em memoria. |
+| `max_jobs` | `int` | `32` | — |
+| `poll_s` | `float` | `2` | — |
+| `kill_switch_dir` | `str` | `''` | Arquivo-por-workflow que desliga o workflow (`<dir>/<workflow>` existe = recusa). |
+
+### `MediaCfg`
+
+Caminho no YAML: `settings.media`
+
+| Chave | Tipo | Default | Papel (comentário do schema) |
+|---|---|---|---|
+| `enabled` | `bool` | `false` | — |
+| `action_timeout_s` | `float` | `90` | Teto de cada `engine-ctl unit <acao>`. |
+| `command` | `list[str]` | `['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', '{host}', 'unit', '{action}', '{unit}']` | argv do atuador (mesmo formato de `units.actuator.command`). |
+| `cards` | `dict[str, int]` | `{}` | VRAM utilizavel por placa (MiB) para o lease; ausente = preset de `media/presets.py`. |
+| `backends` | `dict[str, MediaBackendCfg]` | `{}` | chave = nome |
+| `products` | `dict[str, MediaProductCfg]` | `{}` | — |
+
 ### `Settings`
 
 Caminho no YAML: `settings`
@@ -1104,6 +1603,8 @@ Caminho no YAML: `settings`
 | Chave | Tipo | Default | Papel (comentário do schema) |
 |---|---|---|---|
 | `stt` | [`SttCfg`](#sttcfg) | `SttCfg()` | — |
+| `embed` | [`EmbedCfg`](#embedcfg) | `EmbedCfg()` | — |
+| `media` | [`MediaCfg`](#mediacfg) | `MediaCfg()` | F-106: produtos de midia (TTS/STT/ComfyUI) sob demanda. Default desligado. |
 | `kv_tiers_enabled` | `bool` | `false` | — |
 | `kv_tiers_hot` | `str` | `'/kvslots/handoff/tiers'` | — |
 | `kv_tiers_cold` | `str` | `'/kvslots-cold'` | — |
@@ -1134,12 +1635,30 @@ Caminho no YAML: `settings`
 | `kv_tiers_prefetch_queue` | `int` | `8` | — |
 | `kv_tiers_prefetch_tmpfs` | `str` | `''` | vazio = raiz quente do tier |
 | `kv_tiers_handoff` | `bool` | `false` | t1784/P2(a): o handoff de texto do 27B passa a usar o TIER tambem no restore # (pin+verify+commit), em vez do caminho flat legado. Exige os DOIS backends # (origem e destino) com o contrato snapshot_namespace_v1. Default OFF. |
+| `kv_value_shadow` | `bool` | `false` | t2591: politica de retencao de KV por VALOR ESPERADO, em modo SHADOW (calcula e loga a # decisao que tomaria; nunca despeja/promove). Formula do dono (03/12): # `P(continuar\|turnos,ociosidade,padrao) x E[turnos restantes] x custo_frio(s) / bytes`. # Ver `pool_proxy/kvvalue.py` e `work/t2591/` (estudo + replay com log real do control-host). |
+| `kv_value_horizon_s` | `int` | `21600` | horizonte de retorno considerado (6 h = vault.ttl_s) |
+| `kv_value_admit_floor` | `float` | `0.25` | P(volta) abaixo disto = nao promover ao tier |
+| `kv_value_prefill_tps` | `float \| dict[str, float]` | `0` | t2638: taxa de prefill frio em tok/s. ESCALAR (um valor para o parque todo) ou MAPA #: `produto -> tok/s`, que e' o que o parque mede de fato (t2637: 27b 654, 35b 2 106). #: Com um escalar so' o score do 27B subestima o custo frio ~2,3x e o do 35B superestima #: ~1,4x. 0/mapa vazio = default medido (`kvvalue.DEFAULT_PREFILL_TPS`). |
+| `kv_value_probe_bytes` | `int` | `0` | t2638/F-516b: teto SINTETICO (bytes) do shadow de valor. >0 faz o shadow avaliar a #: cada varredura contra esse orcamento (registrando o que despejaria), sem tocar no #: cofre real: e' o que da' decisao diaria num cofre de 8 GiB que nunca enche. #: 0 (default) = desligado. Nao muda `vault.max_bytes` nem despeja nada. #: t2823: o valor tem de imitar o despejo REAL. 4 GiB davam `need` p50 de 3,66 GiB (5+ #: vitimas) contra ~0,5 GiB por evento real; a viva usa 7,5 GiB (`need` p50 0,20 GiB em #: 34 % das varreduras). |
+| `kv_value_log_every_s` | `float` | `300` | 0 = loga toda varredura |
+| `kv_value_max_candidates` | `int` | `64` | teto de sessoes listadas por linha de log |
+| `placement_shadow` | `bool` | `false` | t2616/C14: planner de PLACEMENT/MIGRACAO em modo SHADOW. Ligado, a cada despacho que #: moveria sessao o pool calcula tambem o plano alternativo (placa/motivo/est_service_s/ #: blob/prefill evitado/tmpfs depois) e publica em `/stats.scheduler.shadow_plan` + uma #: linha de log estruturada; **nunca** executa nada diferente. Desligado (default), o #: objeto nem e' construido. Ver `pool_proxy/scheduler/shadow.py`. |
+| `placement_shadow_log_every_s` | `float` | `300` | 0 = loga toda decisao |
+| `placement_shadow_max_log` | `int` | `200` | teto de linhas guardadas no `/stats` |
 | `hot_ttl_s` | `int` | `7200` | — |
 | `cold_ttl_s` | `int` | `172800` | — |
 | `nontext_enabled` | `bool` | `false` | — |
 | `affinity_max_wait_s` | `float` | `30` | afinidade so se a espera estimada couber |
 | `spill_after_s` | `float` | `60` | espera estimada acima disto -> overflow |
 | `queue_timeout_s` | `float` | `120` | espera real maxima por slot |
+| `admission_by_seat` | `bool` | `false` | t2720/F-591 (P3 da auditoria TRT-LLM): admissao por **assento**. Conta os assentos #: (slots) por backend, limita a espera por um teto **derivado do custo real** (prefill #: frio do prompt, `spill_after_s` e a troca de setup medida) e trata o #: `503 kv_capacity_error` do engine como **assento perdido** — com UMA retentativa #: quando existe espera viavel — em vez de erro de cliente na primeira recusa. #: `false` (default) = comportamento de hoje, linha por linha. Ver `routing/seats.py`. |
+| `admission_seat_min_s` | `float` | `1` | Piso do teto de espera por assento (s): abaixo disso nao vale a pena nem tentar #: esperar — o pedido segue o caminho de hoje. |
+| `admission_seat_max_s` | `float` | `120` | Teto do teto (s). Nenhum componente derivado passa disto: `queue_timeout_s` continua #: sendo o prazo da fila, este e' o limite do assento. |
+| `admission_seat_switch_s` | `float` | `0` | Custo **declarado** de uma troca de setup (s), usado como parcela do teto quando nao #: ha medicao (`F-240` mede 74-118 s no parque). `0` = usa so' o que foi medido. |
+| `admission_seat_retries` | `int` | `1` | Retentativas depois de um `503 kv_capacity_error` (assento perdido). `1` = a auditoria #: do P3 ("no maximo uma"); `0` = conta a metrica e devolve a recusa como hoje. |
+| `wait_stream_s` | `float` | `0` | L1/t2877: ESPERA IN-BAND. Com `stream: true` em `/v1/chat/completions`, se a admissao #: nao sair em `wait_stream_after_s` o pool abre `200 text/event-stream` e emite um #: `chat.completion.chunk` (`delta.reasoning_content`) a cada `wait_stream_every_s` com a #: posicao na fila / o passo da troca de setup, ate o teto `wait_stream_s` (passado o #: teto o stream fica em silencio, nunca em erro). **Kill switch: `0` (default) = sem #: espera in-band, comportamento de hoje byte a byte** — inclusive o caminho HTTP: com a #: flag desligada nenhum cabecalho, chunk ou metrica desta familia aparece. Ver #: `pool_proxy/http/wait_stream.py` e `ai_docs/reports/t2877/RESULT.md`. |
+| `wait_stream_after_s` | `float` | `2` | Silencio tolerado antes do `200` antecipado: enquanto a admissao cabe nesse tempo o #: cliente recebe a resposta normal (nenhum byte extra). `0` = abre no primeiro instante #: (nao recomendado: paga um chunk de `reasoning_content` em todo turno). |
+| `wait_stream_every_s` | `float` | `1.5` | Intervalo entre chunks de espera. E' tambem o "keep-alive" que impede um #: `proxy_read_timeout` de nginx/LiteLLM de matar a conexao durante a troca de setup. |
 | `long_prompt_tokens` | `int` | `3000` | prompt frio acima disto -> maior prefill_tps |
 | `chars_per_token` | `float` | `3.5` | — |
 | `image_tokens` | `int` | `1000` | — |
@@ -1148,9 +1667,13 @@ Caminho no YAML: `settings`
 | `ema_alpha` | `float` | `0.2` | — |
 | `health_interval_s` | `float` | `10` | — |
 | `health_timeout_s` | `float` | `5` | — |
+| `metrics_gpu_gauges` | `bool` | `true` | L5/t2875: gauges de PLACA e energia no `/metrics` (`pool_gpu_vram_free_bytes`, #: `..._total_bytes`, `..._temp_celsius`, `..._power_watts`, `..._engine_on_gpu`, #: `..._sample_age_seconds`). Ate' a t2875 esses numeros so' existiam no JSON do #: `/stats.health` e nenhum alerta automatico podia olhar placa. Kill switch: `false` #: tira a familia inteira do expositor sem tocar na ponte nem na amostra de saude. |
 | `start_timeout_s` | `float` | `120` | t2471/F-199: prazo TOTAL do `App._start` (modes.sync/units.sync/probe.detect/ #: swap35.reconcile/testjobs.start/...). Um `await` pendurado no boot acontece ANTES do #: bind do aiohttp: o pool fica sem porta e sem log util. Estourar o prazo aborta as #: etapas restantes, deixa o `_started` em `False` (fail-closed: os pedidos recebem 503 #: `starting`) e publica a etapa em voo no `/stats.startup` + no log. 0 desliga. |
 | `health_failures` | `int` | `2` | amostras seguidas sem saude para marcar down (= `absent_after` da t2413) |
 | `health_absent_hold_s` | `float` | `DEFAULT_BRIDGE_ABSENT_HOLD_S` | t2416/F-088: teto de tempo da **ultima amostra boa** no caminho direto de saude (o #: `Pool.mark_failure`/`App.check_all`, usado quando nao ha ponte). Mesma semantica/valor #: do `absent_after`/`absent_hold_s` do coletor da ponte (t2413/F-086): `held` exige #: `fails < health_failures` **e** ultima boa dentro de `health_absent_hold_s`. `0` desliga #: a histerese (fail-closed na 1a amostra, como antes da t2413 do lado da ponte). |
+| `engine_loading_hold` | `bool` | `true` | t2869: enquanto a engine carrega um modelo ela responde `503 {"error":{"message": #: "Loading model"}}` no `/health`. Com `True` (default) essa amostra e' `loading`: NAO #: conta em `health_failures`, nao zera a prova de saude e nunca arma `dirty_fenced` — #: a placa mantem o estado anterior e continua inelegivel para trafego. `False` volta ao #: comportamento antigo (qualquer nao-200 e' falha). |
+| `loading_max_s` | `float` | `900` | t2869: teto do episodio de carga. Passado isto sem virar `ok`, a amostra volta a #: contar como falha (metrica `pool_engine_loading_expired_total`). `0` desliga o teto. |
+| `start_timeout_max_s` | `float` | `-1` | t2869: teto ABSOLUTO da espera por `/health` que estica com progresso de carga #: (`units._wait_backend`), medido do inicio da espera. `-1` (default) = automatico, #: 3 x o prazo daquela espera (`actuator.start_timeout_s`/`start_timeout_s`); `0` = sem #: teto (so' o progresso manda); `> 0` = teto em segundos. |
 | `connect_timeout_s` | `float` | `5` | — |
 | `max_attempts` | `int` | `3` | — |
 | `affinity_capacity` | `int` | `50000` | — |
@@ -1160,6 +1683,7 @@ Caminho no YAML: `settings`
 | `probe_tokenize_timeout_s` | `float` | `3` | — |
 | `probe_cache_size` | `int` | `256` | LRU de tokenizacao por hash do corpo |
 | `probe_recheck_s` | `float` | `300` | reteste de backend marcado sem exp24 |
+| `probe_prefix_hash_exact` | `bool` | `false` | t2761: modo exato do probe (afinidade por prefix_hash); default OFF, ver architecture.md |
 | `low_priority_header` | `str` | `'x-pool-priority'` | valor "low" -> faixa de baixa prioridade |
 | `low_idle_s` | `float` | `15` | sem pedido de PRIMEIRO PLANO ha pelo menos isto para aceitar um pedido low |
 | `low_max_inflight` | `int` | `1` | pedidos low simultaneos por backend (limitado a np); low seguido de low nao espera |
@@ -1169,7 +1693,7 @@ Caminho no YAML: `settings`
 | `low_session_min_tokens` | `int` | `8192` | so salva/restaura estados com pelo menos isto |
 | `low_session_max_bytes` | `int` | `6 * 1024 ** 3` | teto do uso REAL dos sess-* (inclui .ckpt) no tmpfs; despejo LRU |
 | `low_session_ttl_s` | `int` | `7200` | expiracao por idade dos sess-* (segundos); <=0 desliga |
-| `state_layout_legacy_refuse` | `bool` | `true` | t2405/F-055: blob de sessao SEM identificador de layout (`state_layout`) contra um engine que # publica identificador. `True` (default) recusa antes de tentar: a procedencia do blob nao pode # ser provada e a restore condenada so custa um cold prefill com erro no log. `False` deixa # tentar uma vez (janela de rollout, engine como rede de seguranca). |
+| `state_layout_legacy_refuse` | `bool` | `true` | t2405/F-055 + t2597: blob de sessao SEM identificador de layout (`state_layout`) contra um # engine que publica identificador. `True` (default) recusa antes de tentar: a procedencia do # blob nao pode ser provada e a restore condenada so custa um cold prefill com erro no log. # `False` deixa tentar uma vez (janela de rollout, engine como rede de seguranca). # O sentido espelhado -- blob COM identificador contra engine que declara o envelope v4 sem # discriminante -- e' sempre recusado: o endpoint legado limpa o slot antes de o leitor nativo # recusar (t2595), entao essa flag nao abre aquela porta. |
 | `low_session_save_every_tokens` | `int` | `0` | >0: so salva quando o arquivo da sessao esta >= N tokens atras; o slot |
 | `low_handoff` | `bool` | `false` | faixa low: prefill do que falta na origem do handoff (3090), decode no destino |
 | `low_handoff_min_tokens` | `int` | `8192` | — |
@@ -1187,6 +1711,7 @@ Caminho no YAML: `settings`
 | `schema_minmax_cap` | `int` | `1000` | teto medido: maxItems 1000 ok, 2000 = 400 do conversor |
 | `model_body_defaults` | `dict[str, dict[str, object]]` | `{}` | t2423/F-095: defaults de CORPO por modelo da fachada (`alias -> {campo: valor}`), #: injetados no `chat()` com `setdefault` — **o cliente sempre vence**, a mesma #: semantica do `extra_body` do render do :4000 (t1524). Uso vigente: #: `inkling-2-mini-doc: {"speculative.n_max": 1}` — o MESMO engine do `inkling-2-mini` #: (sem segunda engine, preset intacto) com profundidade de draft 1, que a t2399 mediu #: como o otimo de documento longo (+9,7% sobre sem draft contra -14,7% do n=4). |
 | `client_key_env` | `str` | `''` | variavel com a chave exigida dos clientes (vazio = sem auth) |
+| `plan_endpoint` | `bool` | `true` | t2876/L3: `GET /pool/plan` = previsao READ-ONLY da decisao ("o que aconteceria se eu pedisse X agora"); false = a rota responde 404 e nada e' calculado (kill switch). Auth = a do `/stats` (`client_key_env`), nunca dreno/setup |
 | `nontext_routes` | `dict[str, dict[str, str]]` | `{}` | — |
 | `nontext_wait_s` | `float` | `600` | — |
 | `nontext_max_queue` | `int` | `32` | — |

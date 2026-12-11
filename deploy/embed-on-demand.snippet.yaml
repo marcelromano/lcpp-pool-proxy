@@ -1,0 +1,119 @@
+# t2654 — `settings.embed`: embedder BGE-M3 SOB DEMANDA no pool-proxy (não é config completa)
+#
+# Este arquivo NÃO é carregável sozinho: é o FRAGMENTO que o coordenador insere em
+# `/opt/pool-proxy/config.yaml` (fonte: `deploy/config-t2318-combined.yaml` ou o que o
+# `pool-proxy.sh config` disser que está vivo) e no repo, sob `settings:`.
+# t2831: o produto tem DUAS pernas (placa + CPU); o bloco `fallback` no fim e' a perna
+# de CPU que aceita 8 192 tokens em QUALQUER setup sem tirar VRAM do LLM residente.
+settings:
+  embed:
+    # Nomes que o produto atende, por CORPO do pedido (`/v1/embeddings` é uma rota só; o
+    # resto do caminho cai no repasse `nontext`, que aqui não tem `nontext_routes`).
+    models: [bge-m3]
+    # Dimensão create-only do índice do OpenViking (t2648 §4.1). Conferida em cada resposta.
+    dimension: 1024
+    # Prazo do cliente (o alias `bge-m3` do LiteLLM tem de usar o MESMO número; o render
+    # aceita `{model, timeout}` em `pool_embed_aliases`).
+    # t2831: 60 -> 180. Pior caminho do produto agora e' primaria espera (20) + perna de CPU
+    # carrega/espera (20) + CPU infere 8 161 tokens (120, medido 70 a 16 threads com folga
+    # para a disputa de CPU com o LLM). O alias `bge-m3` do arranjo vai a 200.
+    timeout_s: 180
+    max_requests: 4
+    on_demand:
+      enabled: true
+      name: bge-m3
+      url: http://192.0.2.66:8199      # rtx3090-host, :8199 do llama.cpp de embedding
+      host: root@rtx3090-host
+      unit: u-3090                       # unidade do parque (gate de janela/setup)
+      service: bge-m3-embed-nvidia       # systemd unit PRÓPRIA (nunca a de uma engine)
+      # t2831: placa emprestada do companheiro (`gpu`). A perna `cpu` (no fim do bloco) nao
+      # tem nenhuma dessas travas.
+      device: gpu
+      companion: rtx3090-27b             # o 27B com quem a placa é dividida
+      setups: [S-MIX]                    # só roda no setup padrão
+      # Carga do GGUF (~0,9 GiB Q8) na 3090: ~10-20 s medidos na t2648; folga para o boot
+      # do llama.cpp inteiro (CUDA init + mmap).
+      ready_s: 20
+      inference_s: 15
+      # Fila curta enquanto carrega (o cliente do OpenViking é chamado por commit de
+      # sessão; 20 s é folgado e cabe em timeout_s).
+      wait_s: 20
+      # Janela `gpu-run`: > 0 = espera ate' esse tanto (a ETA do ticket encurta a soneca).
+      # t2828: era 0 (503 na hora). Medido na t2827: 869 dos 961 503 de `/v1/embeddings`
+      # (90,4 %) tinham ticket `fine` vivo em ALGUM CT — `fine_active` recusa por ticket em
+      # qualquer CT, e o embedder custa 0,9 GiB numa placa que ele NAO desloca. ROLLBACK = 0.
+      wait_window_s: 20
+      # Turno do 27B em voo: vale esperar (segundos).
+      wait_busy_s: 20
+      max_queue: 8
+      retry_after_s: 10
+      # Descarga por ociosidade: 5 min sem pedido. `window` + `idle_max_s` é a alternativa
+      # (mantém quente até a janela pedir a placa, com teto) — rollback: idle_policy: window.
+      idle_s: 300
+      idle_policy: idle
+      idle_max_s: 1800
+      # Portão da placa. t2831: LIGADO. A ponte VIVA do rtx3090-host (`nvidia-health-bridge`,
+      # :8011/health) publica `gpu.vram_total_gib`/`vram_used_gib` e o `gate_values` passou a
+      # derivar `free_mib` dos dois — antes ele so' lia `vram_free_mib`, entao o portao da
+      # 3090 ficava `gate_unknown` para sempre (fail-closed) e a config viva deixava
+      # `probe_url` vazio: o pool subia o embedder às cegas e, em `S-35N` (35B na 3090,
+      # 22,8 GB, ~0,7 GiB livres), o start morria em `cudaMalloc` (incidente da t2828, 07/12).
+      # 1 600 = 1 383 MiB medidos do `-ub 512` (t2828 §2.1) + margem; com o 35B na placa o
+      # portao fecha e quem atende e' a perna de CPU.
+      probe_url: http://192.0.2.66:8011/health
+      min_free_mib: 1600
+      min_free_inflight_mib: 600
+      # `max_junction_c` fica OFF: a ponte do rtx3090-host nao publica `junction_c` (so'
+      # `temp_max_c`) e piso com leitura ausente = `gate_unknown` = portao fechado sempre.
+      max_junction_c: 0
+      # ALERTA (não derruba nada): folga do 27B com o embedder quente → pool_embed_warm_vram_low.
+      # 1 280 serve às duas formas da unit: com `-ub 512` a folga e' 5 332 MiB (t2828) e o
+      # alerta so' acende se o 27B crescer para dentro dela; com `-ub 8192` a folga cai a
+      # 1 572 MiB e um piso de 2 048 dispararia em toda amostra.
+      warm_min_free_mib: 1280
+      # t2831: teto de tokens POR ITEM que a unit aceita = o `-ub` dela. Acima disso o
+      # llama.cpp devolve 500 (`input is too large`) — foi o defeito dos 645/788 da t2827.
+      # Com o teto declarado, o pool manda o chunk longo DIRETO para a perna de CPU (sem
+      # gastar a recusa) e ainda cai nela se o backend devolver 5xx.
+      # Variante FAST (opcional, decisão do dono): unit com `-b/-ub 8192 --no-kv-offload
+      # --flash-attn off` (candidata da t2828, 5 200 MiB, folga 1 572 MiB no S-MIX, 1,5 s por
+      # chunk de 8k) → `max_input_tokens: 8192` e `min_free_mib: 5400`.
+      max_input_tokens: 512
+      # ---- perna de CPU (t2831) ------------------------------------------------
+      # A unit que aceita 8 192 tokens em QUALQUER setup: `-ngl 0` + CUDA_VISIBLE_DEVICES
+      # vazio = 0 MiB de VRAM. Medida no rtx3090-host (16 threads): 0,54 s/362 tokens, 40 s/6 002,
+      # 70 s/8 161; ~6,1 GiB de RAM quente; paridade com a placa cos = 0,99982.
+      # Nao tem trava de placa (janela `gpu-run` em qualquer CT, turno do 27B, piso de VRAM,
+      # setup) — `setups: []` e `device: cpu` fazem o pool ignorar tudo isso.
+      fallback:
+        enabled: true
+        name: bge-m3-cpu
+        url: http://192.0.2.66:8198    # rtx3090-host, :8198 (mesmo GGUF, sem placa)
+        host: root@rtx3090-host
+        unit: cpu-221                    # nome lógico (a perna não disputa placa)
+        service: bge-m3-embed-cpu        # unit PRÓPRIA (scripts/openviking/)
+        device: cpu
+        companion: ""                    # sem placa compartilhada
+        setups: []                       # atende QUALQUER setup (S-MIX/S-35N/S-INK-*)
+        ready_s: 30                      # carga do GGUF em CPU: 4,3 s medidos + folga
+        inference_s: 120                 # 8 161 tokens = 70 s medidos (16 threads) + folga.
+        # A perna de CPU e' SERIAL (`--parallel 1` no llama-server, porque 2 slots
+        # dividiriam os 8 192 de ctx). Com `embedding.max_concurrent: 10` do ov.conf,
+        # os pedidos 3+ esperariam 2 chunks dentro do `inference_s` e virariam 503:
+        # baixar `max_concurrent` para 2 (ou `embed.max_requests` para 2) e' a troca
+        # certa — o cliente ja' tem `max_retries: 3`.
+        wait_s: 20
+        wait_window_s: 0                 # nao ha janela que peça esta unit
+        wait_busy_s: 0                   # nao ha turno de companheiro
+        max_queue: 8
+        retry_after_s: 10
+        idle_s: 120                      # 6,1 GiB de RAM: solta cedo
+        idle_policy: idle
+        idle_max_s: 1800
+        adopt_warm: false
+        probe_url: ""                    # nenhuma ponte: nao ha placa para medir
+        min_free_mib: 0
+        min_free_inflight_mib: 0
+        max_junction_c: 0
+        warm_min_free_mib: 0
+        max_input_tokens: 0              # 0 = nao declara teto (o `-ub` e' 8 192)

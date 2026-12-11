@@ -28,13 +28,21 @@ Endpoints: `/v1/chat/completions` (stream e nao-stream, corpo repassado intacto)
 `/health` (503 se nenhum backend), `/metrics` (Prometheus). Respostas trazem `X-Pool-Backend` e
 `X-Pool-Reason` (affinity, vision, long_cold, cost, spill, spill_timeout).
 
-**Layout do estado (t2405/F-055).** O engine publica `state_contract.state_layout` (`ss-<16 hex>`,
-derivado do formato real de `llama_state_seq_*`) e o repete no sufixo de `kv_layout`. Toda restore
-compara o identificador do **blob** com o do **engine** e recusa antes de tentar: o turno segue em
-cold prefill declarado e a resposta traz `X-Pool-Reason: <rota>+state_layout_mismatch` (motivo
-tambem no log e em `pool_state_layout_refusals_total{backend,reason}`). Blob sem identificador
-(anterior a t2405) contra engine que publica identificador e recusado como `state_layout_unknown`;
-`settings.state_layout_legacy_refuse: false` deixa tentar uma vez (janela de rollout).
+**Layout do estado (t2405/F-055, t2597).** O engine publica `state_contract.state_layout`
+(`ss-<16 hex>`, derivado do formato real de `llama_state_seq_*`) e o repete no sufixo de
+`kv_layout`. Toda restore compara o identificador do **blob** com o do **engine** e recusa antes
+de tentar: o turno segue em cold prefill declarado e a resposta traz
+`X-Pool-Reason: <rota>+state_layout_mismatch` (motivo tambem no log e em
+`pool_state_layout_refusals_total{backend,reason}`). A comparacao e' **simetrica** (t2597):
+tags diferentes, blob com tag contra engine que declara o envelope v4 sem discriminante e blob
+sem prova de layout contra engine marcado sao todos cold miss sem POST — o endpoint lacrado
+limpa o slot antes de o leitor nativo recusar (t2595). O pool grava `state_layout` junto do blob
+(metadado da sessao, do modo e do cofre) e, quando o metadado falta, le a identidade do
+**cabecalho** do blob (`0x67677371` legado sem tag, `0x67677372` replay com o hash nas palavras
+3/4); metadado "sem tag" com bytes replay e' descartado da selecao (blob do candidato anterior
+ao discriminante). Blob legado (sem identificador) contra engine que publica identificador e
+recusado como `state_layout_unknown`; `settings.state_layout_legacy_refuse: false` deixa tentar
+uma vez (janela de rollout) — e nunca no sentido espelhado.
 
 ## Afinidade de slots do GlobalScheduler (t2232)
 
@@ -529,7 +537,7 @@ pronto e nao tinha prazo. Um backend que aceita a conexao TCP e nunca responde (
 carregando de verdade, LXC parado sem RST) prendia o `await` para sempre: a instancia nao
 bindava, o log parava depois de `units: modo …` e o kill deixava `Unclosed connector` com as
 conexoes em voo — reproduzido em staging no control-host (`work/t2446/evidence/boot-hang-base.txt`)
-e ja' visto na t2441 (`work/t2441/evidence/CT-ID-boot-hang.log`, que resolveu desligando a
+e ja' visto na t2441 (`work/t2441/evidence/control-host-boot-hang.log`, que resolveu desligando a
 flag no staging). Dois prazos, os dois em `units.scheduler.virtual_slots`:
 
 ```yaml

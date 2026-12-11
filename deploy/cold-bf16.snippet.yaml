@@ -1,0 +1,41 @@
+# t2759 — envelope CRU do cofre frio: `codec: none` + `codec_recurrent: bf16`.
+#
+# **NAO esta ligado.** A config viva (`config-t2318-combined.yaml`) continua com
+# `codec_recurrent: none` (ausente = default). Este arquivo e' a mudanca de UMA chave que o
+# coordenador aplica no deploy: acrescente/ajuste as duas linhas abaixo em
+# `settings.units.scheduler.vault.cold` da viva e recarregue o pool-proxy.
+#
+# O que muda no frio (t2753, blob real do 35B de 364 803 404 B):
+#   * as linhas q8_0 do store atravessam **verbatim** (codec de linhas = `none`);
+#   * o estado recorrente (GDN) F32 vai em **bf16**: 72,8 MB por copia -> 36,4 MB, e ele
+#     viaja 4 vezes (payload + 3 checkpoints) = 60 % do arquivo;
+#   * resultado medido: 2,491x contra 1,664x do corte puro (`codec_checkpoints: last`) —
+#     taxa do payload; o envelope real gasta ~31 KB de cabecalho (601 segmentos, um por
+#     regiao F32), entao a taxa realizada e' 2,490x;
+#   * custo medido: `Δlp(top-1)` -0,0735 nat, KLD truncada p1 0,0121, top-1 8/8, texto
+#     idêntico e **ponto fixo** em 1/4/16 voltas (NMSE 2,7047e-06 constante).
+#
+# Gate do codec (harness, `tools/coldmargin.py`): 1o token igual + top-1 igual em TODAS as
+# N posicoes + |`Δlp(top-1)`| < 0,2 nat + KLD p1 <= 0,02. Codec de LINHA (`tq2`..`tq5`)
+# continua recusado por decisao (t2741/t2753) — o `tq3` de 1 volta ja' estoura a KLD p1
+# (0,0294) e a partir da 4a volta a continuacao gulosa diverge (top-1 3/8).
+#
+# ROLLBACK (1 chave): `codec_recurrent: none` (ou apagar a linha). O envelope cru deixa de
+# existir e o frio volta a copia crua de hoje, byte a byte — nenhum arquivo antigo quebra:
+# o leitor do envelope ja' conhecia a tag 0 desde o t2734.
+#
+# Pre-requisito no host (t2786): backend do codec = kernel nativo (`pool_proxy/tqkern.c`
+# compilado, `tools/build_tqkern.sh`) ou numpy (declarado em `requirements.txt`). Sem os dois o
+# bf16 NAO e' aplicado — e desde a t2786 o pool **nao sobe** com a chave ligada nesse host
+# (`codec_backend.preflight`, rc 4); `POOL_CODEC_PREFLIGHT=0` sobe e publica `ok: false` no
+# `/stats`. Prova antes de mexer na config: `python tools/codec_smoke.py` (rc 0 = backend ok).
+# Depois do deploy, o que conferir: `vault.cold.codec_backend.state = ok`,
+# `codec_no_backend = 0` e `codec_recurrent_bytes_out == codec_recurrent_bytes_in // 2`.
+# Detalhe: `docs/codec-backend.md`.
+settings:
+  units:
+    scheduler:
+      vault:
+        cold:
+          codec: none
+          codec_recurrent: bf16

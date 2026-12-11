@@ -1,2 +1,11 @@
 aiohttp>=3.11,<4  # P-02: web.RequestKey (request_log.py) exige 3.11+
 PyYAML>=6
+# t2786: backend portavel do codec do cofre frio (`vault.cold.codec` / `codec_recurrent`).
+# Sem numpy E sem o kernel nativo (`libtqkern`, `tools/build_tqkern.sh`) o bf16 do estado
+# recorrente nao pode ser aplicado: antes o `coldcodec` rebaixava em silencio e o envelope
+# saia do tamanho da copia crua (t2785 §2.4). O pool agora recusa a subida nesse caso
+# (`POOL_CODEC_PREFLIGHT=0` para subir mesmo assim) e publica `vault.cold.codec_backend`
+# no `/stats`. Wheel de 15,7 MB, sem compilador — ver `docs/codec-backend.md`.
+# O kernel nativo continua sendo o caminho rapido (139 MB/s vs 25-55 MB/s do numpy): quando
+# ele esta' em `/opt/pool-proxy/lib/libtqkern.so`, o numpy nao e' exercitado.
+numpy>=1.26,<3

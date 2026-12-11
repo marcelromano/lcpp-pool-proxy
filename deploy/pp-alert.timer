@@ -1,0 +1,18 @@
+[Unit]
+# F-241/t2514 + F-419/F-423/t2523 + F-428/t2529 — avaliacao periodica das TRES regras
+# (a cada 2 min).
+# O cooldown de 900 s por chave dentro do `pp_alert.py` evita item repetido; o timer nao
+# precisa ser mais lento que isso. O F-428 e' o que impede este timer de mentir: o script
+# grava `pp_alert_last_ok` em /var/lib/alertas-fila/pp-alert.prom e a regra EXTERNA
+# `time() - pp_alert_last_ok > 900` alarma quando o vigia morre ou fica cego (rc 3/4).
+Description=pool-proxy: avalia flapping/despacho/guard do cofre periodicamente
+Documentation=file:/opt/pool-proxy/docs/operations.md
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=2min
+AccuracySec=30s
+Unit=pp-alert.service
+
+[Install]
+WantedBy=timers.target

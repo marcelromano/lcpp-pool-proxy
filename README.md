@@ -1,6 +1,10 @@
 # pool-proxy
 
 One OpenAI-compatible front door for a small, heterogeneous LLM bench.
+The optional modular scheduler supports `shadow` (evaluate without applying) and
+`active` (own setup transitions). Use the example configuration and start in shadow
+when migrating. GPU window coordination holds ineligible setups and reconciles the
+declared setup when a window closes.
 
 `pool-proxy` is an asyncio HTTP service that sits between your clients (or your LiteLLM
 gateway) and the boxes that actually run `llama.cpp` / `llama-server`. It picks which board
@@ -131,7 +135,9 @@ pool_proxy/          the service (python package)
 config.example.yaml
 deploy/            systemd unit, example configs, setups, metrics fetcher
 docs/              this documentation set
-tools/             `gen_config_docs.py` (generates the reference section of configuration.md)
+tools/             `gen_config_docs.py` (generates the reference section of configuration.md),
+                   `pp_alert.py` (owner-channel alerts), `predeploy_gate.py` (fast suite + guard
+                   smoke) and `guard_smoke.py` (boots the vault guard against a temp vault)
 bench/             fake engine + virtual clock used by the tests
 tests/             121 files; `-m fast` is the step gate (see pytest.ini)
 .github/           issue/PR templates

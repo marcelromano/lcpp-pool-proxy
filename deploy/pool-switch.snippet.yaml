@@ -1,0 +1,28 @@
+# fila-pool-switch (09/12) — alavancas do tempo de troca + rede do modo traffic. FRAGMENTO.
+#
+# NÃO está ligado na config viva (`config-t2318-combined.yaml`, byte-idêntica à do control-host).
+# Ativar = acrescentar estas folhas nos blocos indicados (todas novas; nenhuma folha existente
+# muda de valor). Rollback = remover as folhas. Medição: .wt/results/nat-pool-switch.md (A1).
+#
+# 1) settings.units.on_demand.profiles[product == qwen4] += :
+entry_min_switch_interval_s: 120   # entrada: piso 120 s (volta segue com min_switch_interval_s 300)
+retry_after_estimate: true         # Retry-After = piso que falta + mediana medida, teto 300
+switch_estimate_s: 90              # mediana S-MIX->S-Q4 medida: 82 s (p90 94 s)
+prefetch_on_hold: true             # GGUF aquecido enquanto a demanda espera piso/defer
+#
+# 2) settings.units.traffic += :   (inerte com cooldown_cost_mult: 0 e mode: shadow)
+# switch_cost_s:
+#   "S-MIX>S-Q4": 88
+#   "S-Q4>S-MIX": 55
+#   "S-MIX>S-INK-35": 26
+#   "S-INK-35>S-MIX": 28
+#   "S-MIX>S-INK-AMD": 37
+#   "S-INK-AMD>S-MIX": 48
+#   "S-MIX>S-35N": 8
+#   "S-35N>S-MIX": 11
+# cooldown_cost_mult: 3
+# cooldown_min_s: 120
+# fallback_on_demand: true
+# fallback_misses: 3
+# miss_wait_s: 180
+# fallback_recover_s: 3600

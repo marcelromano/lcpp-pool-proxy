@@ -48,12 +48,16 @@ settings:
   low_max_inflight: 2
   low_session: true
   low_session_min_tokens: 8192
+  # t2616 (C6): inclui `rtx3090-inkling`. A lista e' "de quais placas a sessao low e' salva
+  # antes de trocar de produto": sem a placa nova, uma sessao low do Inkling drenada na volta
+  # ao S-MIX nao era salva e voltava a frio (o mesmo defeito que a lista fechou para as outras).
   low_session_save_from:
   - rtx3090-27b
   - rx-27b
   - amd-block-27b
   - amd-block-35b
   - rtx3090-35b
+  - rtx3090-inkling
   handoff_enabled: false
   handoff_min_tokens: 8192
   handoff_timeout_s: 240
@@ -111,9 +115,22 @@ settings:
       # SLOT real da engine: `-c 262144 -np 2 --no-kv-unified` = 131 072/slot (t2310 §6).
       # Nao reduzir: e' o contrato por request que a engine entrega. A variante 512k x 1 e'
       # outra configuracao de unit, FORA do pool (`scripts/nvidia-ik-inkling-512k.*`).
+      #
+      # t2616 (C2/C13): `prefer: []` — com `prefer` fixo o `pref_rank` vence o `est_service_s`
+      # (`queue.py:153`) e toda sessao pequena vai para a primeira unidade da lista, deixando
+      # a placa "larga" vazia. E' o que o produto multi-placa do desenho (t2608 P4) exige, e
+      # com uma placa so' nao muda nada (o desempate cai no `est_service_s`).
+      # `ctx_presets` = os ctx POR SLOT que este produto declara nos presets: hoje **so'
+      # 131 072** (S-INK na 3090). Os presets multi-placa do `work/t2608/desenho.md`
+      # (`S-INK-AMD` 8x16k nas duas AMD, `S-INK-3090-WIDE`, `S-INK-MI50-AUX`) **nao** estao
+      # ligados: subir engine nova numa AMD e' decisao do dono e depende do cofre de 8 GiB
+      # (t2591), que segue em 20 GiB por decisao de 03/12. Quando um preset de 16k entrar,
+      # basta acrescentar 16384 aqui — preset com ctx fora desta lista reprova no boot
+      # (`validate`), em vez de prometer ctx que a engine nao entrega.
       inkling:
         ctx_min: 131072
-        prefer: [u-3090]
+        ctx_presets: [131072]
+        prefer: []
         models: [inkling-2-mini]
     # t2160: atuador de engines da troca de setup. O `engine-ctl` de cada LXC de GPU
     # e alcancado por SSH forced-command (o mesmo transporte de `scripts/lib/coord-exec.sh`),
@@ -290,6 +307,22 @@ settings:
           cache_type_k: q8_0
           cache_type_v: q8_0
           allow_cold_fallback: true
+        # t2616 (C4): contrato v4 PROPRIO do Inkling. Sem ele o produto herda o
+        # `cache_type_v: q4_0` do bloco global (`schema.py:330`) e a ponta Inkling (q8_0/q8_0,
+        # `--no-kv-unified`) e' recusada com `target_cache_type_mismatch` — o KV do cofre virava
+        # prefill frio em silencio. `state_versions_aceitos: [4, 5]` e' a lista de transicao do
+        # t2415: o runtime do S-INK e' o `unif/g2 3532802d8` (promovido na t2613, blobs v4 nas
+        # medidas da t2604) e a outra ponta do parque (rtx3090-host/rx-host) ja' anunciou v5; a versao do
+        # BLOB continua tendo de bater com a do engine (`state_contract.check_version`) e a
+        # identidade de layout (t2597) continua sendo o gate real.
+        inkling:
+          family: mainline-v1.0.0+fork
+          kv_layout: upstream-v1.0.0-rotation
+          state_version: 4
+          state_versions_aceitos: [4, 5]
+          cache_type_k: q8_0
+          cache_type_v: q8_0
+          allow_cold_fallback: true
     scheduler:
       enabled: true
       # ---------------------------------------------------------------- t2275 ---
@@ -378,13 +411,13 @@ settings:
       # (A forma antiga `health_bridge_url`+`health_bridge_engines` continua valendo para
       # uma unica ponte, mas as duas formas juntas sao recusadas na validacao.)
       health_bridges:
-      - url: http://192.0.2.1:8010/health
+      - url: http://192.0.2.167:8010/health
         engines: {rx-27b: u-rx-27b, amd-block-27b: u-hip-35b, amd-block-35b: u-hip-35b,
                   rx-flashnext: u-rx-flashnext}
         timeout_s: 2.0
         max_age_s: 10.0
         expected_uuid: GPU-2d4056c3af2f7817
-      - url: http://192.0.2.1:8011/health
+      - url: http://192.0.2.66:8011/health
         # t2317: a ponte do rtx3090-host passou a publicar tambem a `nvidia-ik-inkling`
         # (`DEFAULT_ENGINES`/`--engine` do pacote health-bridge); sem isso o board
         # `rtx3090-inkling` nasceria ABSENT com `require_engine_on_gpu: true`.
@@ -410,6 +443,46 @@ settings:
         max_bytes: 21474836480   # 20 GiB
         ttl_s: 21600             # 6 h
         sweep_s: 30
+      # ---------------------------------------------------------------- t2616 ---
+      # Parametros que degradavam o Inkling em silencio para prefill frio, dimensionados
+      # **por produto** (t2608 §5.2/C7-C8). Fontes medidas:
+      #   * blob de sequencia v4 com draft: **328 535 884 B (313,32 MiB)** por slot de 1 845
+      #     tokens, ctx 16k/1 slot q8_0 (t2604 §C); sem draft 311 079 412 B (t2601 §B);
+      #   * KV nao-SWA q8_0: **17 KiB/celula** (8 camadas), igual nas tres placas (t2592 §A.4,
+      #     t2603 §D.5) => 17 408 B/token;
+      #   * estado por slot: 127,5 MiB (SWA) + 3,7 MiB (recorrente) + metadados do checkpoint
+      #     => ~265 MiB fixos; o draft viaja no mesmo blob (+16,65 MiB, t2604 §F).
+      # A forma do desenho tem DOIS limites, porque o ponto medido nao separa se o checkpoint
+      # duplica o KV nao-SWA: `265 + 34*ctx/1024` MiB (limite superior) e `265 + 17*ctx/1024`
+      # (inferior). Aqui vai o **superior**: a estimativa decide liberar espaco no tmpfs do
+      # cofre e subestimar e' o que produz ENOSPC (30/11) — e o desenho ja' marca a medicao da
+      # inclinacao (M-a, 4 saves de 3 min em janela) como pendencia. 131 072 tokens =>
+      # 265 + 4 352 = 4 617 MiB (+16,65 do draft) = 4,63 GiB.
+      virtual_slots:
+        # Flag de sessões virtuais continua DESLIGADA (decisao do desenho: `C15` mede antes,
+        # e o cofre segue em 20 GiB). O que entra aqui e' o dimensionamento por produto, que
+        # vale no dia em que a flag ligar e que a guarda de tmpfs (`_vault_need_bytes`) JA' usa.
+        enabled: false
+        kv_bytes_products:
+          inkling:
+            base_bytes: 277872640      # 265 MiB: SWA 127,5 + recorrente 3,7 + metadados
+            draft_bytes: 17458790      # 16,65 MiB: estado do DSpark que viaja no blob
+            # 34 KiB/token = limite SUPERIOR do desenho (checkpoint duplicando o KV nao-SWA).
+            # O limite inferior medido e' 17 408 B/token (t2604/t2601); trocar depois do M-a.
+            bytes_per_token: 34816
+        max_park_bytes_products:
+          # 5 GiB cobre 4,63 GiB (slot de 131 072 tokens no limite superior) com folga. O teto
+          # global de 3,5 GiB e' a forma do 35B e recusava este park com `too_large`.
+          inkling: 5368709120
+      # t2616 (C8): `checkpoint_on_turn: true` grava um save COMPLETO por turno. No slot de
+      # 131k do Inkling isso e' 4,63 GiB de tmpfs **por turno** num pool de 32 GiB — o ENOSPC
+      # de 30/11 de novo. Teto de 1 GiB (cobre ~22k tokens: (1 GiB - base - draft)/34 816) e
+      # intervalo minimo de 15 min; acima disso, quem preserva o KV e' o park do despejo/troca
+      # de setup, nao o checkpoint.
+      checkpoint_limits:
+        inkling:
+          max_bytes: 1073741824
+          min_interval_s: 900
     mode_min_s: 300
     mode_dwell_s: 30
     mode_switch_timeout_s: 180
@@ -437,7 +510,7 @@ settings:
         holds: file
         holds_dir: /var/lib/pool-proxy/testjobs/holds
         allow_gpu_jobs: false          # observacao apenas; nada e' submetido
-        executor_url: http://192.0.2.1:8110
+        executor_url: http://192.0.2.167:8110
         executor_job_root: /var/lib/gpu-executor/jobs
         executor_timeout_s: 10
         executor_probe_s: 3
@@ -446,7 +519,7 @@ settings:
         holds: file
         holds_dir: /var/lib/pool-proxy/testjobs/holds
         allow_gpu_jobs: false
-        executor_url: http://192.0.2.1:8110
+        executor_url: http://192.0.2.66:8110
         executor_job_root: /var/lib/gpu-executor/jobs
         executor_timeout_s: 10
         executor_probe_s: 3
@@ -455,7 +528,7 @@ settings:
         holds: file
         holds_dir: /var/lib/pool-proxy/testjobs/holds
         allow_gpu_jobs: false
-        executor_url: http://192.0.2.1:8110
+        executor_url: http://192.0.2.65:8110
         executor_job_root: /var/lib/gpu-executor/jobs
         executor_timeout_s: 10
         executor_probe_s: 3
@@ -477,7 +550,7 @@ backends:
   # sessoes pelo pool (t2213 §4.4). Com np 2 e `U_FN_CTX=98304` o ctx/KV POR SLOT nao muda
   # (49 152) e o KV total cai de 4 735 para ~2 397 MiB; `--cache-ram` 4096 e margem de arena
   # 22 528 MiB fecham o orcamento de RAM (ver containers/amd/rx-flashnext/flashnext.env).
-  url: http://192.0.2.1:8003
+  url: http://192.0.2.167:8003
   key_env: POOL_KEY_RX
   vision: false
   ctx_max: 49152
@@ -503,7 +576,7 @@ backends:
   slot_pick: proxy
   permit_wait: deadline
 - name: rtx3090-27b
-  url: http://192.0.2.1:8001
+  url: http://192.0.2.66:8001
   key_env: POOL_KEY_RTX3090
   vision: true
   ctx_max: 131072
@@ -525,7 +598,7 @@ backends:
   # t2160/S-35N: o MESMO processo :8001 do rtx3090-host, com a unit `nvidia-ik-35b`
   # (Qwen3.6-35B-A3B IQ3_S 3.06, sem offload — gate t2158 confirmado na t2159). As duas
   # units se excluem (`Conflicts=`), entao o atuador nunca as tem de pe ao mesmo tempo.
-  url: http://192.0.2.1:8001
+  url: http://192.0.2.66:8001
   key_env: POOL_KEY_RTX3090
   vision: true
   ctx_max: 262144  # t2269: ctx por slot, total efetivo 524288 / np 2
@@ -546,10 +619,15 @@ backends:
   # IQ4_XS publicado + drafter DSpark Q8_0 publicado, binario /opt/inkling-t2310). As tres
   # units da :8001 se excluem por `Conflicts=`.
   #
-  # Numeros do preset MEDIDO na t2310 §3/§6 (nao estimativa): pp32k 1 140 t/s; decode 99,7
-  # t/s em codigo (1,77x sem draft), 92,1 em prosa EN, 73,8 em PT; aceitacao do DSpark
-  # 91,2 / 81,1 / 60,0 %; VRAM 21 393 MiB (folga 3,1 GiB).
-  url: http://192.0.2.1:8001
+  # t2616 (C1): numeros do preset PROMOVIDO e medidos no caminho de producao (t2613, janela
+  # `1796306754978598311-743463` com a unit real `nvidia-ik-inkling`): **tg512 90,23 t/s**
+  # (decode por sessao, com draft DSpark, aceitacao 96/162), **pp32k 1 282,2 t/s**, VRAM pico
+  # 18 741 MiB (era 21 393 no IQ4_XS: -2 728 MiB). Historico (t2310, IQ4_XS+f095): pp32k
+  # 1 140 t/s, decode 99,7; o par promovido troca 2,24% de tg512 por 0,7% de pp32k e 2,7 GiB
+  # de VRAM. Estes dois numeros sao o que `est_service_s` usa para ranquear placas: com a
+  # forma antiga (1 140/100) o `est_service_s` do Inkling errava ~12% no decode e ~11% no
+  # prefill, e era o prefill que decidia a fila.
+  url: http://192.0.2.66:8001
   key_env: POOL_KEY_RTX3090
   # Sem visao: o mmproj BF16 existe em /models, mas visao NAO foi medida no preset (t2310)
   # — anunciar `supports_vision` sem medicao seria prometer o que nao foi provado.
@@ -558,25 +636,38 @@ backends:
   # prompt+max_tokens com este numero e o `endpoint_facts` o publica como `ctx_slot`.
   ctx_max: 131072
   np: 2
-  prefill_tps: 1140
-  decode_tps: 100
+  prefill_tps: 1282
+  decode_tps: 90
   models: [inkling-2-mini]
   model_aliases:
     inkling-2-mini: inkling-2-mini
   engine_id: rtx3090-inkling
   engine_owner: proxy
   slotops_ledger_dir: /var/lib/pool-proxy/slot-operations
-  # Contrato v4 PROPRIO desta engine (nao ha par: o Inkling so' existe nesta placa). Declarar
-  # o caminho/preset serve para o cofre de snapshots guardar o KV das sessoes do Inkling no
-  # dreno da volta ao S-MIX — sem isso a sessao volta FRIA e o cliente paga o prefill de novo
-  # (a 1 140 t/s, 100k de prompt custa ~88 s). `kv-unified: 'false'` e `q8_0/q8_0` sao o
-  # preset medido (`--no-kv-unified -ctk/-ctv q8_0`); o caminho e' o que a engine reporta em
-  # `/props.model_path` (o `*.published.gguf`).
-  handoff_model_path: /models/inkling-2-mini-gsq-rco/Inkling-2-Mini-GSQ-RCO-IQ4_XS.published.gguf
-  handoff_gguf_path: /models/inkling-2-mini-gsq-rco/Inkling-2-Mini-GSQ-RCO-IQ4_XS.published.gguf
+  # Contrato v4 PROPRIO desta engine (nao ha par hoje: o Inkling so' existe nesta placa).
+  # Declarar o caminho/preset serve para o cofre de snapshots guardar o KV das sessoes do
+  # Inkling no dreno da volta ao S-MIX — sem isso a sessao volta FRIA e o cliente paga o
+  # prefill de novo (a 1 282 t/s, 100k de prompt custa ~78 s). `kv-unified: 'false'` e
+  # `q8_0/q8_0` sao o preset medido (`--no-kv-unified -ctk/-ctv q8_0`).
+  #
+  # t2616 (C1): o quant promovido na **t2613** e' o `IQ3_S.published` (8a351537…, 11 425 259 648 B)
+  # — este bloco ainda apontava para o `IQ4_XS.published` (rollback da t2613), ou seja, a config
+  # declarava um arquivo que a engine **nao carrega mais**. Sem esta correcao o
+  # `check_v4_compatibility` comparava o sha do IQ4_XS com o do IQ3_S que a engine anuncia e
+  # recusava todo restore (`gguf_sha256_mismatch` → cold). O caminho tem de ser o que a engine
+  # reporta em `/props.model_path`.
+  handoff_model_path: /models/inkling-2-mini-gsq-rco/Inkling-2-Mini-GSQ-RCO-IQ3_S.published.gguf
+  handoff_gguf_path: /models/inkling-2-mini-gsq-rco/Inkling-2-Mini-GSQ-RCO-IQ3_S.published.gguf
   handoff_preset: {cache-type-k: q8_0, cache-type-v: q8_0, kv-unified: 'false'}
+  # t2616 (C10): a identidade do handoff passa a ser PROVADA pela engine. `require` =
+  # `/props.model_path` tem de ser o mesmo ARQUIVO que `handoff_model_path` (basename) e o
+  # ctx/slot real nao pode ser menor que `ctx_max`; sem essa prova `endpoint_facts` devolve
+  # `None` e a migracao/restore e' recusada com motivo, em vez de restaurar KV de outro quant
+  # no modelo errado (a lacuna que o desenho chama de C10: dois quants de forma identica
+  # passavam no gate e o restore carregava KV alheio).
+  handoff_engine_identity: require
 - name: rx-27b
-  url: http://192.0.2.1:8002
+  url: http://192.0.2.167:8002
   key_env: POOL_KEY_RX
   vision: true
   ctx_max: 131072
@@ -597,7 +688,7 @@ backends:
   handoff_preset: {cache-type-k: q8_0, cache-type-v: q4_0, kv-unified: 'true'}
   slotops_ledger_dir: /var/lib/pool-proxy/slot-operations
 - name: amd-block-27b
-  url: http://192.0.2.1:8005
+  url: http://192.0.2.167:8005
   key_env: POOL_KEY_AMD_BLOCK
   vision: true
   ctx_max: 131072
@@ -621,7 +712,7 @@ backends:
   # `amd-block-35b`). O `engine_id` abaixo tem de ser o MESMO
   # `--slot-operation-engine-id` da engine, e o `handoff_preset` abaixo (q8_0/q8_0,
   # `kv-unified: false`) e o contrato que o pool cobra dos dois lados.
-  url: http://192.0.2.1:8005
+  url: http://192.0.2.167:8005
   key_env: POOL_KEY_AMD_BLOCK
   vision: true
   # t2240: `ctx_max` e o ctx POR SLOT (o mesmo numero do placement acima): com

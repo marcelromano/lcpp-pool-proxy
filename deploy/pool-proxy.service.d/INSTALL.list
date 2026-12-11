@@ -1,0 +1,30 @@
+# INSTALL.list — quais drop-ins de `pool-proxy.service.d/` o deploy INSTALA (t2749).
+#
+# Existe porque o `d3-cold-ssd.conf` da t2741 foi copiado À MÃO para o control-host: o repo tinha o
+# arquivo e o deploy do pool-proxy não tinha nenhum caminho que o levasse até o destino. Sem
+# uma lista declarada, há dois erros possíveis — o drop-in novo fica só no repo (foi o caso) ou
+# um drop-in de candidato (que troca o `ExecStart`) sobe sem ninguém pedir.
+#
+# O instalador `scripts/deploy/install-pool-proxy-units.sh`:
+#   * instala exatamente os arquivos desta lista (unit + drop-ins);
+#   * RECUSA (rc 2) se houver um `*.conf` no diretório que não esteja declarado aqui — um
+#     drop-in novo não pode entrar em produção por esquecimento nem escapar do deploy;
+#   * avisa (sem remover) sobre drop-ins locais do destino que o repo não possui.
+#
+# Formato: um arquivo por linha, relativo a este diretório. `#` comenta. Prefixo `!` = declarado
+# como NÃO instalado (existe no repo para documentação/rollback, e o deploy não o toca).
+# A ORDEM importa: o systemd aplica os drop-ins em ordem lexical, e quem sobrescreve
+# `ExecStart` (o último vence) não pode ser instalado por aqui — ver `!handoff.conf`.
+
+# t2741: nível SSD do cofre frio (`ReadWritePaths=/kvslots-cold-ssd`). Era o arquivo copiado à mão.
+d3-cold-ssd.conf
+# t2503: o `ReadWritePaths=/kvslots-cold` do nível tank.
+d2-cold.conf
+# Estado do serviço em /var/lib/pool-proxy (`StateDirectory`).
+p0.conf
+# t1762: credencial do endpoint de jobs de teste (DynamicUser lê só pela credencial do systemd).
+testjobs.conf
+# `!` handoff.conf troca o `ExecStart` para `config-handoff-router.yaml`. No control-host ele existe ao
+# lado do `t2275-config.conf` (que vence por ser posterior na ordem lexical) e aponta para a
+# config combinada; instalá-lo sozinho — sem o par que o sobrescreve — mudaria a config viva.
+!handoff.conf

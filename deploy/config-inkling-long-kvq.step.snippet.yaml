@@ -1,0 +1,69 @@
+# t2852/F-693 — o CONTRATO DE ESTADO da família `inkling-long` (perfil LONGO do Inkling, `--kvq`). FRAGMENTO: não é config
+# completa.
+#
+# **APLICADO na config viva em 08/12 (t2852c)** — as treze folhas abaixo estão em
+# `config-t2318-combined.yaml` e o teste `tests/test_t2852_kvq_family.py` prova que aplicar este
+# fragmento de novo não muda nada (idempotente). O bloco `backends_update` é a forma de FRAGMENTO
+# (a lista `backends:` não ganha item novo: as quatro folhas entram no backend que já existe).
+#
+# O QUE ESTE ARQUIVO É
+#   As folhas exatas que declararam, no pool, que a engine do perfil longo do Inkling sabe salvar/restaurar slot — e que o
+#   estado dela é uma FAMÍLIA PRÓPRIA (formato empacotado do kvq, container v5 com hash de layout), que não se mistura com o
+#   denso do perfil padrão. São três inserções (o teste `tests/test_t2852_kvq_family.py` executa exatamente estes passos e
+#   prova que a config resultante valida e que a matriz de recusa está certa):
+#     1. no backend JÁ EXISTENTE `rtx3090-inkling-long` (lista `backends:`), as quatro folhas de handoff;
+#     2. em `settings.units.handoff.per_product`, o contrato do produto `inkling-long` (v5);
+#     3. FORA do pool (deploy do coordenador, não desta tarefa): o EnvironmentFile da unit
+#        `/etc/servico.env passa a levar `--slot-operation-owner proxy --slot-operation-engine-id
+#        rtx3090-inkling-long` no `NVIDIA_IK_EXTRA_ARGS` (o `--slot-save-path /kvslots/handoff` já está lá).
+#
+# POR QUE ATRÁS DE FLAG / POR QUE A ORDEM IMPORTA
+#   (a) O binário do perfil longo da linhagem de produção (`/opt/inkling-kvq-t2825`, commit `cdd630467`) **tem** as flags do
+#       protocolo fenceado (medido: `--help` lista `--slot-operation-owner/-engine-id` e `--slot-save-path`) mas escreve o
+#       container **v4, sem hash de layout** (`llama-context.cpp`: v5 só para `LLM_ARCH_QWEN35`). Sem identidade, o pool não
+#       tem como provar que um blob é daquela família: `check_layout()` devolve "nada a comparar" e a restore de OUTRO blob v4
+#       (o denso do padrão, outro formato kvq) seria POSTada às cegas. É por isso que a promoção do payload com a identidade
+#       (`task/t2852-kvq-slotops`: container v5 + tag do formato no `state_layout`) **vem antes** desta folha.
+#   (b) O cabeçalho do env em produção diz que a família "não tem as flags": está ERRADO para os dois payloads do rtx3090-host
+#       (`inkling-kvq-t2825` e `inkling-a3a12`, medidos em 08/12 com `--help`); o que falta é a env declará-las.
+#
+# ROLLBACK = remover as folhas (o snippet inteiro) + tirar as duas flags do `NVIDIA_IK_EXTRA_ARGS`. O backend volta ao
+#   comportamento de hoje (sessão fria na troca de perfil) e nada mais muda.
+#
+# NÚMEROS: medidos na janela `t2852-w1` (rtx3090-host, gpu-run lane slow) — ver `work/t2852/RESULT`/`ai_docs`. Em resumo: save e
+#   restore de 32k e 128k com o próximo token IDÊNTICO e |dlogp| ~ 0 depois de restart; o cruzamento com o denso é recusado
+#   nos dois sentidos com motivo explícito (versão de container 4 × 5), sem POST cego.
+#
+# O QUE NÃO MUDA: nenhuma folha existente de outro produto/backend; `Conflicts=`, `-c 524288 -np 2`, o `--kvq …`, o degrau de
+#   contexto da t2839/t2843 e a config do LiteLLM.
+
+# (1) folhas a acrescentar no backend JÁ EXISTENTE `rtx3090-inkling-long` (a lista `backends:` não ganha item novo)
+backends_update:
+  rtx3090-inkling-long:
+    # Mesmo GGUF do perfil padrão (`inkling`/`rx-inkling`/`mi50-inkling`): o `check_v4_compatibility` exige o MESMO sha256
+    # nas duas pontas do handoff; o que separa as famílias é o `state_version`/`state_layout`, não o peso.
+    handoff_model_path: /models/swift-inkling-2-gsq-rco-iq3s/Swift-Inkling-2-GSQ-RCO-IQ3_S.gguf
+    handoff_gguf_path: /models/swift-inkling-2-gsq-rco-iq3s/Swift-Inkling-2-GSQ-RCO-IQ3_S.gguf
+    # O par real medido no `/slots`/`/props` do perfil longo: `--kvq` força K/V `q8_0` e o `-np 2` força `kv_unified = true`
+    # (o servidor avisa "2 slots share one pool of pages, setting kv_unified = true" ao subir).
+    handoff_preset: {cache-type-k: q8_0, cache-type-v: q8_0, kv-unified: 'true'}
+    # A prova de identidade do engine (`/props.model_path` + sha do GGUF) é fail-closed; sem ela `endpoint_facts` devolve None
+    # e o handoff é recusado em silêncio (é o que a t2616/C10 fechou).
+    handoff_engine_identity: require
+
+settings:
+  units:
+    handoff:
+      # (2) contrato do produto. `state_version: 5` = container COM hash de layout (o payload da t2852); a lista de aceitas é
+      # `[5]` de propósito: um blob v4 (do payload de produção antigo ou do padrão denso) NÃO é aceito por esta família —
+      # é o que transforma "POST cego" em recusa explícita antes do POST (`state_version_mismatch(blob=4,engine=5)`).
+      per_product:
+        inkling-long:
+          family: mainline-v1.0.0+fork
+          kv_layout: upstream-v1.0.0-rotation
+          state_version: 5
+          state_versions_aceitos: [5]
+          cache_type_k: q8_0
+          cache_type_v: q8_0
+          # Sessão longa que não restaura volta em prefill frio declarado (é o comportamento de hoje, não uma regressão).
+          allow_cold_fallback: true

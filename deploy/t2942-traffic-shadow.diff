@@ -1,0 +1,64 @@
+--- a/containers/pool-proxy/deploy/config-t2318-combined.yaml
++++ b/containers/pool-proxy/deploy/config-t2318-combined.yaml
+@@ -1107,6 +1107,11 @@
+       # Rollback = voltar esta linha para `off` + `scripts/deploy/pool-proxy.sh deploy`.
+       # `active` so' depois de >= 3 dias de sombra e relato ao dono (autorizacoes, 10/12).
+       modular: shadow
++      # t2942: DONO da troca automatica. `mode` (default) = `units.on_demand` +
++      # `units.load_switch`, como desde a t2198/t2578. `traffic` = `units.traffic`
++      # escolhe o perfil pela mistura de demanda; em `units.traffic.mode: shadow` ele
++      # apenas OBSERVA (os outros dois continuam donos e trocando).
++      policy: traffic
+       # ---------------------------------------------------------------- t2275 ---
+       # Fila nativa do gpu-run por UNIDADE fisica -> placa executora de
+       # `settings.testjobs.boards` (o executor le /v1/queue do /run/gpu-queue do CT).
+@@ -1384,6 +1389,49 @@
+         inkling:
+           max_bytes: 2147483648
+           min_interval_s: 900
++    # ---------------------------------------------------------------- t2942 ---
++    # Politica por TRAFEGO em SOMBRA, ao lado do dono atual (F-803): decide, publica
++    # (`/stats.scheduler.traffic`, `pool_traffic_*`) e NAO troca. Rationale, rollback e
++    # criterios de etapa em `deploy/t2942-traffic-shadow.yaml` e `docs/politica-trafego.md`
++    # §8. `on_demand`/`load_switch` continuam donos das trocas.
++    traffic:
++      # `shadow` = decide, publica e NAO troca (etapa 1 do §8: 7 dias ou 200 decisoes).
++      mode: shadow
++      # Repouso (trafego zero): vazio na etapa 1 — sem trafego o parque fica onde esta'. O
++      # `rest_setup` e' a etapa 3, depois de medir o custo da troca por ociosidade.
++      rest_setup: ""
++      # ---- o sinal (janela de demanda por produto) ---------------------------------
++      window_s: 300          # janela deslizante (mesmo numero do `load_switch`)
++      sample_s: 5            # uma amostra a cada 5 s (o ciclo do scheduler e' 0,25 s)
++      min_samples: 12        # janela recem-aberta nao decide (~60 s de dados)
++      active_min_share: 0.1  # 1 pedido em 10 ja' e' trafego de verdade
++      share_min: 0.9         # acima disto UM produto domina e o resto e' ruido
++      solo_min_requests: 1
++      unserved_min: 1        # 503 `setup_unavailable` conta como demanda
++      # ---- histerese e custo (numeros medidos, §4 do desenho) ----------------------
++      settle_s: 120          # a mistura alvo tem de se manter 2 min
++      idle_s: 900            # ociosidade que pediria repouso (etapa 3; inerte com rest vazio)
++      cooldown_s: 900        # 3x o pior ciclo medido (92,5 s, t2932 §7)
++      min_dwell_s: 300       # cobre o prefill de 250k na ponta curta (t2934 §1)
++      max_hold_s: 1800       # passado isto no setup, nao exige `settle_s` completo
++      live_grace_s: 600      # sessao viva de produto que o alvo perde BLOQUEIA a troca
++      flap_max_swaps: 4      # a guarda do incidente de 29/11
++      flap_window_s: 3600
++      flap_cooldown_s: 1800
++      # ---- a matriz demanda -> perfil (so' setups que EXISTEM na viva) -------------
++      profiles:
++        # solo-maximo por produto (§2.1 do desenho)
++        - {setup: S-Q4,       products: [qwen4]}                  # 3090 curto + par longo
++        - {setup: S-AG,       products: ["27b"]}                  # duas replicas do 27B
++        - {setup: S-MIX,      products: ["35b"]}                  # o par serve o 35B (S-35X nao existe)
++        - {setup: S-INK-AMD,  products: [inkling]}                # RX 4x65k + MI50 3x32k
++        - {setup: S-INK-LONG, products: [inkling-long]}           # 3090 2x262k com --kvq
++        - {setup: S-FN,       products: [flashnext]}              # RX solo, 2x49k
++        # compartilhados (§2.2): contem TODOS os produtos ativos
++        - {setup: S-MIX,      products: ["27b", "35b"]}           # repouso de hoje (default_mode)
++        - {setup: S-INK-35,   products: [inkling, "35b"]}         # o par AMD fica intacto
++        - {setup: S-INK-LONG, products: [inkling-long, "35b"]}
++        - {setup: S-FN,       products: ["27b", flashnext]}
+     mode_min_s: 300
+     mode_dwell_s: 30
+     mode_switch_timeout_s: 180

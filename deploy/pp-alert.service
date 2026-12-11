@@ -1,0 +1,38 @@
+[Unit]
+# F-241/t2514 + F-419/F-423/t2523 + F-427/F-428/t2529 — tres regras no canal do dono (item
+# `fila-ingest/1` no dropbox de alertas, o mesmo do restart-loop-alert.sh/alerta_fila.sh):
+#   * pool_setup_switches_15m > 2 (flapping de setup);
+#   * sum(pool_scheduler_dispatch_failures_total) > 2 em 10 min (despacho quebrando);
+#   * pool_scheduler_vault_guard_active == 0 (guard do cofre degradado, F-238/F-422),
+#     com o item nomeando os diretorios (`..._vault_guard_dir_active{dir}`, F-427).
+# O F-428 faz o script se AUTO-MONITORAR: ele grava /var/lib/alertas-fila/pp-alert.prom
+# (`pp_alert_last_ok`, `pp_alert_runs_total{result}`, `pp_alert_items_total{rule}`) — o
+# textfile do expositor. A regra que enxerga um vigia morto/cego fica FORA dele:
+#   time() - pp_alert_last_ok > 900   (o timer roda a cada 2 min; 15 min sem OK = morreu)
+# Instalacao (o coordenador faz; nunca copie a mao para /etc/systemd/system):
+#   install -m 0644 deploy/pp-alert.service deploy/pp-alert.timer /etc/systemd/system/
+#   systemctl daemon-reload && systemctl enable --now pp-alert.timer
+# Prova antes de ligar: /usr/bin/python3 /opt/pool-proxy/tools/pp_alert.py --dry-run
+Description=pool-proxy: alertas do pool (flapping, falhas de despacho, guard do cofre)
+Documentation=file:/opt/pool-proxy/docs/operations.md
+After=network-online.target
+
+[Service]
+Type=oneshot
+# Estado/cooldown e dropbox do canal de alertas (mesmo do restart-loop-alert.sh).
+Environment=ALERTA_ESTADO_DIR=/var/lib/alertas-fila
+Environment=POOL_METRICS_URL=http://127.0.0.1:8100/metrics
+# A chave do cliente sai do /etc/servico.env (o script le POOL_CLIENT_KEY do ambiente).
+EnvironmentFile=-/etc/servico.env
+ExecStart=/usr/bin/python3 /opt/pool-proxy/tools/pp_alert.py --url ${POOL_METRICS_URL} --dropbox /var/lib/alertas-fila/dropbox --estado /var/lib/alertas-fila
+# rc 0 = sem alerta ou alerta silenciado; 10 = alerta emitido (sucesso, nao falha);
+# 3/4 = nao leu/publicou — o proximo disparo do timer tenta de novo.
+SuccessExitStatus=0 10
+Nice=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/alertas-fila
+
+[Install]
+WantedBy=multi-user.target

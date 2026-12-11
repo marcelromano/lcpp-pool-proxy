@@ -1,0 +1,32 @@
+{
+ "fonte": "tools/orcamento_replay.py --sintetico kvq",
+ "metricas": {
+  "_turns": {
+   "sessoes": 16,
+   "turnos": 240
+  },
+  "lru": {
+   "cold_gib": 30.19,
+   "custo_total_s": 7194.2,
+   "liquido_s": -5402.9,
+   "prefill_pago_s": 7031.0,
+   "refused_no_space": 6.0
+  },
+  "t2716": {
+   "cold_gib": 30.19,
+   "custo_total_s": 7196.7,
+   "liquido_s": -5480.6,
+   "prefill_pago_s": 7031.0,
+   "refused_no_space": 6.0
+  },
+  "valor": {
+   "cold_gib": 4.69,
+   "custo_total_s": 7116.9,
+   "liquido_s": 4350.9,
+   "prefill_pago_s": 7031.0,
+   "refused_no_space": 6.0
+  }
+ },
+ "motivo": "t2728: baseline inicial do liquido do replay kvq (politicas lru/t2716/valor), pinada junto com a cascata SSD->tank",
+ "schema": "value-gate/1"
+}
