@@ -11,13 +11,15 @@ import asyncio
 import logging
 import time
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from typing import TYPE_CHECKING
 
 from ..kv import snapshot as snaps
+from . import vaultsize
 from ..units import EndpointFacts
+from .layout import layout_of_facts
 from ..virtual_slots import ABSENT, VirtualSlotRefused, slot_tokens
 from .boards import BoardState
 
@@ -41,10 +43,19 @@ class SessionRecord:
     v4_owner: str = ""
     v4_facts: EndpointFacts | None = None
     v4_bytes: int = 0
+    #: t2597: identidade do layout do blob gravado (`state_layout` do engine que salvou,
+    #: "" quando ele nao publica discriminante). Persistida no indice duravel e confrontada
+    #: com o destino ANTES do POST de restore (comparacao simetrica).
+    v4_layout: str = ""
+    #: t2653/F-523: procedencia do blob (`backend`/`product`/`family`/`state_version`). O
+    #: `board` fica `None` quando a sessao e' estacionada, entao sem isto o cofre nao sabia de
+    #: QUAL placa era o arquivo — e o `/pool/vault/purge` nao teria como filtrar por backend.
+    v4_origin: dict = field(default_factory=dict)
     #: t2503/F-298: referencia da copia no tier frio quando o snapshot foi demovido
     #: (`None` = nao ha' copia fria). Com `v4_snapshot` tambem `None`, a sessao vive no
     #: frio; a promocao devolve o handle para o `v4_snapshot` antes do restore.
     v4_cold: Any = None
+    v4_codec_laps: int = 0        # t2741: voltas de codec que o estado ja' pagou
     cold_fallback_reason: str = ""
     dispatch_count: int = 0
     no_kv_persist: bool = False
@@ -110,6 +121,7 @@ politica de slots virtuais (G4b)."""
             rec.v4_snapshot = None
             rec.v4_owner = ""
             rec.v4_facts = None
+            rec.v4_layout = ""
             rec.v4_bytes = 0
         # t2503/F-298: privacidade vale para o **disco**: uma copia fria que ja' existia e'
         # apagada na hora e o indice duravel esquece a sessao (sem isso o prune acharia
@@ -363,7 +375,11 @@ politica de slots virtuais (G4b)."""
         return fixed
 
     async def _reconcile_virtual_board(self, name: str, board: BoardState) -> int:
-        """Reconcilia UMA placa (t2395; paralelizavel na t2460/F-151). Devolve #corrigidas."""
+        """Reconcilia UMA placa (t2395; paralelizavel na t2460/F-151). Devolve #rebaixadas.
+
+        t2605: adocao (posse que o board exerce + `tokens > 0` no `/slots`) nao entra nessa
+        contagem — ela soma em `virt.stats.adopted`, junto com a adocao da admissao.
+        """
         slots = await self.slot_view(name, board.model)
         if not slots:
             # t2409: "nao sei" (None/vazio = engine subindo ou sem /slots) fica registrado;
@@ -384,8 +400,15 @@ politica de slots virtuais (G4b)."""
                 continue
             occupied[sid] = slot_tokens(s)[0]
         owners = {int(k): v for k, v in board.slot_sessions.items() if v}
+        # t2605: a posse que o board EXERCE e o `/slots` confirma (`tokens > 0`) e' adotada
+        # antes do rebaixamento — antes so' havia `vram -> absent`, entao a divergencia
+        # sobrevivia a cada reconciliacao e o pedido novo pagava adocao + save.
+        self._adopt_board_owners(board, occupied)
         gone = self.virt.reconcile(name, slots_total=board.slots_total,
                                    occupied=occupied, owners=owners)
+        self.virt.note_origin("reconcile", backend=name,
+                              detail=f"{len(occupied)} slots, {len(gone)} rebaixada(s)",
+                              now=self.clock())
         if not gone:
             return 0
         if self.metrics is not None:
@@ -472,6 +495,11 @@ politica de slots virtuais (G4b)."""
                 rec.v4_snapshot = state
                 rec.v4_owner = session_id
                 rec.v4_facts = await self._facts_for(backend, model)
+                # t2597: o layout do blob vem do engine que SALVOU (proveniencia)
+                rec.v4_layout = layout_of_facts(rec.v4_facts)
+                # t2653/F-523: a placa/produto/familia que salvaram, para o filtro do
+                # `/pool/vault/purge` (o `board` do registro e' zerado logo abaixo).
+                self._vault_note_origin(rec, backend, rec.product, rec.v4_facts)
                 real = self._snapshot_size_of(rec)
                 rec.v4_bytes = real or int(nbytes or 0)
                 rec.board = None
@@ -496,66 +524,14 @@ politica de slots virtuais (G4b)."""
         if rec is not None:
             rec.board = None
             rec.slot = None
+        # F-415/t2519#8: sem `refuse_on_save_failure` a recusa nao vira `refused` na
+        # `VirtualSlots` (ninguem levanta), mas o KV residente se perde do mesmo jeito:
+        # conta no `kv_lost` aqui, senao o unico modo silencioso da perda e' o que escapa
+        # da serie. Nao ha contagem dupla: este ramo nao chama `note_refused`.
+        if self.metrics is not None:
+            self.metrics._safe(self.metrics.note_kv_lost, "park_failed")
         self.virt.forget(session_id)
         return False
-
-    async def _park_slot_for(self, board: BoardState, slot: int, session_id: str) -> None:
-        """Antes de ligar `session_id` ao slot, tira de la a sessao residente (se houver).
-
-        O despejo so cai sobre sessao **ociosa** (nunca em voo/fila/migracao) e respeita o
-        teto do cofre; sem vitima possivel a admissao recusa em vez de sobrescrever.
-        """
-        if not self.virt.applies(board.backend, board.product):
-            return
-        previous = board.slot_sessions.get(slot)
-        if previous is None or previous == session_id:
-            return
-        busy, inflight = self._virt_busy_sessions(board, exclude_slot=slot)
-        victim = self.virt.ensure(previous)
-        if not self.virt.is_evictable(victim, busy, inflight):
-            self.virt.note_refused("victim_busy")
-            raise VirtualSlotRefused("victim_busy")
-        # t2503 passo 0 (a): sessao one-shot nao estaciona. O overhead fixo do snapshot do
-        # 35B e' 188,5 MiB (t2311): ~100 chamadas de ~560 tokens do Hermes por 2 h
-        # estacionavam 13,6 GiB de nada. A vitima abaixo do piso e' **descartada** — o slot e'
-        # liberado sem save e sem chamar a engine. Tokens 0 = desconhecido: nao descarta.
-        min_park = int(getattr(self.cfg.virtual_slots, "min_park_tokens", 0) or 0)
-        if min_park > 0:
-            # t2509 #2: o piso compara o KV **real** do slot (nao so' o estimado do
-            # pedido). Sem leitura confiavel de `/slots` vale o registro do cofre, como
-            # antes — a regra nunca descarta por duvida.
-            tokens, origem = int(victim.tokens or 0), "registro"
-            medido = await self._slot_real_tokens(board.backend, board.model, slot)
-            if medido is not None:
-                tokens, origem = medido
-            if 0 < tokens < min_park:
-                self._discard_small_victim(board, slot, previous, victim, min_park,
-                                           tokens=tokens, origem=origem)
-                # t2511 #2: o slot acabou de ser liberado; a leitura que sustentou a
-                # decisao deixa de descrever a placa.
-                self._invalidate_park_slots(board.backend, slot)
-                return
-        reclaim = victim.nbytes or self.virt.kv_bytes(victim.tokens, victim.product)
-        park_teto = int(getattr(self.cfg.virtual_slots, "max_park_bytes", 0) or 0)
-        if park_teto > 0 and reclaim > park_teto:
-            self.virt.note_refused("too_large")
-            raise VirtualSlotRefused("too_large")
-        cap = self.virt.host_cap_bytes(int(self.cfg.vault.max_bytes))
-        if cap > 0 and self.vault_bytes() + reclaim > cap:
-            # t2491: abrir espaco despejando snapshots ociosos (LRU) antes de recusar; sem
-            # isso o cofre entre (cap - reclaim) e cap nunca era varrido e toda sessao nova
-            # tomava 503 (30/11, cofre cheio de 27B ocioso recusando o 35B do Hermes).
-            self._vault_make_room(cap - reclaim, exclude={previous})
-        if cap > 0 and self.vault_bytes() + reclaim > cap:
-            self.virt.note_refused("host_cap")
-            raise VirtualSlotRefused("host_cap")
-        await self._park_session(board.backend, slot, previous, board.model,
-                                 reason="eviction", need_bytes=reclaim)
-        if board.slot_sessions.get(slot) == previous:
-            board.clear_slot(slot)
-        # t2511 #2: o save/restore mudou o conteudo do slot (e do cofre); o cache curto do
-        # `/slots` do piso de park nao vale mais para esta placa.
-        self._invalidate_park_slots(board.backend, slot)
 
     def _snapshot_path(self, filename: Any) -> Path | None:
         """Caminho de UM snapshot `unit-*.bin` dentro do diretorio compartilhado.
@@ -576,14 +552,18 @@ politica de slots virtuais (G4b)."""
         return self._snapshot_path(rec.v4_snapshot.get("filename"))
 
     def _snapshot_size_of(self, rec: SessionRecord) -> int:
-        """Bytes que o snapshot da sessao ocupa no tmpfs (stat; estimativa so como fallback)."""
-        path = self._snapshot_file_of(rec)
-        if path is not None:
-            try:
-                return max(0, int(path.stat().st_size))
-            except OSError:
-                pass
-        return max(0, int(rec.v4_bytes))
+        """Bytes que o snapshot da sessao ocupa no tmpfs (a FAMILIA: `.bin` + sidecars).
+
+        F-258/t2514: contar so' o `.bin` subestimava o uso real do tmpfs (o mesmo erro de
+        2026-10-10 na faixa low, que ja' usava `snaps.size`). `v4_bytes` e' o fallback.
+        """
+        if not isinstance(rec.v4_snapshot, dict):
+            return max(0, int(rec.v4_bytes))
+        filename = rec.v4_snapshot.get("filename")
+        if self._snapshot_path(filename) is None:
+            return max(0, int(rec.v4_bytes))
+        return vaultsize.family_bytes(self.snapshot_dir, str(filename),
+                                      int(rec.v4_bytes))
 
     def vault_bytes(self) -> int:
         """Uso real do cofre: soma dos snapshots das sessoes indexadas."""
@@ -603,7 +583,8 @@ politica de slots virtuais (G4b)."""
             prot.add(self._migrating_session)
         return prot
 
-    def _evict_snapshot(self, rec: SessionRecord, reason: str) -> int:
+    def _evict_snapshot(self, rec: SessionRecord, reason: str, *,
+                        allow_cold: bool = True) -> int:
         """Despeja o snapshot v4 da sessao. Nunca levanta; devolve os bytes liberados.
 
         A remocao e por **unlink no caminho compartilhado**, nao por `/slots` da engine: o
@@ -612,36 +593,26 @@ politica de slots virtuais (G4b)."""
         placa caida, quando nao ha HTTP para ela. Fail-safe: se o unlink falhar a sessao
         vira cold na mesma hora (o registro nunca aponta para arquivo ausente/parcial).
 
-        t2503/F-298: com o plugin do tier frio ligado (`vault.cold.enabled`), o caminho
-        passa a ser **demover em vez de apagar**. A copia roda numa thread; enquanto ela
-        nao termina este metodo devolve `-2` (`DEFERRED`) e o arquivo quente **fica** — a
-        invariante e' nunca apagar o que nao esta' no frio. A conclusao e' aplicada no
-        proximo `sweep_vault` (`_vault_apply_demotions`).
+        t2503/F-298: com o tier frio ligado o caminho e' **demover em vez de apagar**; a
+        copia roda numa thread e ate' ela terminar este metodo devolve `-2` (`DEFERRED`)
+        com o quente **intacto**. `allow_cold=False` (t2724 #2) forca o `unlink`.
         """
         sid = rec.session_id
         path = self._snapshot_file_of(rec)
         freed = self._snapshot_size_of(rec)
-        # t2503/F-298: com o plugin do tier frio ligado, demover em vez de apagar. A copia
-        # roda numa thread; `-2` = em voo (o quente FICA) e a conclusao e' drenada no
-        # `sweep_vault` (`VaultTierMixin`).
-        demoted = self._vault_demote(rec, path, reason)
+        # `-2` = copia em voo (o quente FICA); a conclusao e' drenada no `sweep_vault`.
+        demoted = self._vault_demote(rec, path, reason) if allow_cold else None
         if demoted == -2:
             return -2
         if demoted is not None:
             return demoted
-        ok = path is None
-        if path is not None:
-            try:
-                path.unlink()
-                ok = True
-            except FileNotFoundError:
-                ok = True
-            except OSError as exc:
-                log.warning("scheduler: cofre nao apagou %s (%s); sessao %s vira cold",
-                            path, type(exc).__name__, sid)
+        # F-258/t2514: a familia inteira sai junto (sidecar orfao ficava no tmpfs para
+        # sempre, fora da conta de bytes do cofre).
+        ok = path is None or vaultsize.drop_family(self.snapshot_dir, Path(path).name)
         rec.v4_snapshot = None
         rec.v4_owner = ""
         rec.v4_facts = None
+        rec.v4_layout = ""
         rec.v4_bytes = 0
         rec.v4_cold = None
         if not ok:
@@ -658,9 +629,10 @@ politica de slots virtuais (G4b)."""
             self.virt.forget(sid)
         return freed
 
-    # t2503/F-298: o indice duravel e o plugin do tier frio moram em
-    # `scheduler/vaulttier.py` (`VaultTierMixin`), para o dono do cofre nao passar do
-    # teto de 900 linhas do pacote (`tests/test_t2497_scheduler_package.py`).
+    # t2591/t2638: a cola do shadow de valor (construir uma vez, engolir erro, publicar no
+    # `/stats`) mora em `scheduler/kvshadow.py` (`KvValueShadowMixin`), para o cofre ficar com
+    # os CHAMADORES e o pacote nao passar do teto de 900 linhas. Os rotulos sao os quatro
+    # caminhos de despejo: `vault_lru_bytes`, `vault_make_room`, `vault_ttl` e `vault_probe`.
 
     def sweep_vault(self, now: float | None = None) -> dict[str, int]:
         """Aplica TTL + teto em bytes (LRU por ultimo acesso) ao cofre de snapshots v4.
@@ -670,10 +642,12 @@ politica de slots virtuais (G4b)."""
         correspondente. Idempotente e sem excecao: `/pool` e o ciclo do scheduler confiam nisso.
         """
         now = self.clock() if now is None else float(now)
-        cap = int(self.cfg.vault.max_bytes)
+        # t2724 #1: com o pool ligado o teto e' a allowance da classe `vault`.
+        cap = int(self.vault_cap_bytes())
         ttl = float(self.cfg.vault.ttl_s)
-        out = {"bytes": 0, "sessions": 0, "snapshots": 0,
-               "evicted_ttl": 0, "evicted_lru": 0, "demoted": 0, "deferred": 0}
+        out = {"bytes": 0, "sessions": 0, "snapshots": 0, "evicted_ttl": 0,
+               "evicted_lru": 0, "demoted": 0, "deferred": 0,
+               "write_through": 0, "retention_evicted": 0, "value_unlinked": 0}
         # t2503/F-298: copias frias concluidas desde a ultima varredura (so' entao o
         # tmpfs e' liberado) e TTL do frio (apaga **so'** o expirado).
         out["demoted"] = self._vault_apply_demotions()
@@ -685,7 +659,13 @@ politica de slots virtuais (G4b)."""
             self._publish_vault_metrics()
         else:
             protected = self._vault_protected()
+            # t2716: politica do cofre (write-through + teto de sessoes longas); no-op sem flag.
+            self._vault_policy_apply(out, now)
             if ttl > 0:
+                # t2638: o caminho do TTL entra na cobertura do shadow. Antes ele passava
+                # inteiro por fora (`kv_value_evaluate` so' existia no caminho do teto) e e'
+                # um dos dois motivos de despejo que de fato ocorrem sem pressao de espaco.
+                expirados = []
                 for sid, rec in list(self.vault.records.items()):
                     if sid in protected:
                         continue
@@ -699,6 +679,13 @@ politica de slots virtuais (G4b)."""
                         if not self._session_resident(rec) and not isinstance(rec.v4_cold, dict):
                             self._vault_forget(sid)
                         continue
+                    expirados.append(rec)
+                self.kv_value_evaluate(
+                    "vault_ttl",
+                    [rec for rec in expirados if self._snapshot_file_of(rec) is not None],
+                    now, cap)
+                for rec in expirados:
+                    sid = rec.session_id
                     freed = self._evict_snapshot(rec, "ttl")
                     if freed == -2:
                         out["deferred"] += 1
@@ -714,15 +701,29 @@ politica de slots virtuais (G4b)."""
                     rec for sid, rec in self.vault.records.items()
                     if sid not in protected and self._snapshot_file_of(rec) is not None
                 ]
-                candidates.sort(key=lambda r: (float(r.last_active_at or 0.0), r.session_id))
+                # t2591: SHADOW da politica por valor esperado, sobre a MESMA lista e o MESMO
+                # teto. Calcula, loga e conta — nao despeja nada e nao troca a ordem abaixo.
+                self.kv_value_evaluate("vault_lru_bytes", candidates, now, cap)
+                candidates.sort(key=self._vault_lru_key)
                 for rec in candidates:
                     if self.vault_bytes() <= cap:
                         break
-                    freed = self._evict_snapshot(rec, "lru_bytes")
+                    freed = self._vault_value_evict(rec, now, out)   # t2724 #2
                     if freed == -2:
                         out["deferred"] += 1
                         continue
                     out["evicted_lru"] += 1
+            # t2638: TETO SINTETICO (`settings.kv_value_probe_bytes` > 0). Roda a CADA
+            # varredura e avalia a decisao contra um orcamento onde ha' pressao — e' o que
+            # transforma "0 decisoes em 48 h" em decisao diaria. Le o cofre e nao toca em
+            # nada: a lista e' a mesma que o LRU usaria, o orcamento e' o sintetico.
+            probe = self.kv_value_probe_bytes()
+            if probe > 0:
+                self.kv_value_evaluate(
+                    "vault_probe",
+                    [rec for sid, rec in self.vault.records.items()
+                     if sid not in protected and self._snapshot_file_of(rec) is not None],
+                    now, probe)
             # Orfaos de um processo anterior (indice em memoria perdido no restart): sem isso
             # os `unit-*.bin` de antes do deploy nunca sairiam do tmpfs.
             self.prune_orphan_snapshots()
@@ -742,7 +743,10 @@ politica de slots virtuais (G4b)."""
         skip = self._vault_protected() | set(exclude or ())
         candidates = [rec for sid, rec in self.vault.records.items()
                       if sid not in skip and self._snapshot_file_of(rec) is not None]
-        candidates.sort(key=lambda r: (float(r.last_active_at or 0.0), r.session_id))
+        # t2638: a ADMISSAO tambem entra na cobertura. Na janela da t2637 este caminho
+        # (`lru_admission`) fez 25 dos 40 despejos com bytes e o shadow era cego a ele.
+        self.kv_value_evaluate("vault_make_room", candidates, self.clock(), int(target))
+        candidates.sort(key=self._vault_lru_key)
         n = 0
         for rec in candidates:
             if self.vault_bytes() <= target:
@@ -765,6 +769,10 @@ politica de slots virtuais (G4b)."""
         curso (arquivo recem-escrito tem mtime novo). Nunca levanta.
         """
         if not self.snapshot_dir:
+            return 0
+        # F-238/t2514: com outro dono VIVO no diretorio, o indice daqui nao descreve o cofre
+        # dele — podar repetiria o incidente do t2487 §7 (19 snapshots de producao).
+        if not vaultsize.owner_ok(self.snapshot_dir):
             return 0
         # t2509 #4: carencia resolvida no dono (`orphan_grace_s`: 60 s sem indice,
         # 300 s com o indice ligado — o arquivo nasce antes da linha no sqlite).
@@ -790,26 +798,19 @@ politica de slots virtuais (G4b)."""
                 if isinstance(ref, dict) and ref.get("hot"):
                     refs.add(str(ref["hot"]))
         removed = 0
-        try:
-            entries = list(Path(self.snapshot_dir).iterdir())
-        except OSError as exc:
-            log.debug("scheduler: cofre nao listou %s (%s)", self.snapshot_dir, type(exc).__name__)
-            return 0
-        now_wall = time.time()
+        # t2522/F-422: a listagem e' do `vaultsize` e ja' exclui o arquivo de dono do
+        # `vault_guard` (`.pool-owner.lock`, que mora dentro do cofre): poda-lo nao soltaria a
+        # trava aberta, mas deixaria a proxima instancia virar um segundo dono.
+        entries = vaultsize.orphan_candidates(self.snapshot_dir)
+        now_wall = vaultsize.poda_instant(grace_s)   # F-741: carencia 0 nao le o relogio
         for path in entries:
-            if self._snapshot_path(path.name) is None or path.name in refs:
+            base = snaps.base_name(path.name)
+            if self._snapshot_path(base) is None or base in refs:
                 continue
-            try:
-                if (now_wall - path.stat().st_mtime) < float(grace_s):
-                    continue
-                path.unlink()
+            # F-258/t2514: o orfao e' a FAMILIA (bin + sidecars), nao so' o `.bin`.
+            if vaultsize.remove_orphan_family(self.snapshot_dir, base, grace_s, now_wall):
                 removed += 1
-                log.info("scheduler: cofre removeu snapshot orfao %s", path.name)
-            except FileNotFoundError:
-                continue
-            except OSError as exc:
-                log.warning("scheduler: cofre nao removeu orfao %s (%s)",
-                            path.name, type(exc).__name__)
+                log.info("scheduler: cofre removeu snapshot orfao %s (familia)", base)
         if removed:
             self.vault_evictions["orphan"] = self.vault_evictions.get("orphan", 0) + removed
             if index is not None:
@@ -824,6 +825,7 @@ politica de slots virtuais (G4b)."""
         self._vault_bytes = self.vault_bytes()
         if self.metrics is not None:
             self.metrics._safe(self.metrics.set_scheduler_vault, self._vault_bytes)
+            self._publish_cold_codec_laps()   # t2741: voltas de codec do frio
 
     def drop_snapshot_file(self, filename: Any) -> bool:
         """Apaga um snapshot v4 do diretorio compartilhado (t2154). Nunca levanta.
@@ -834,14 +836,8 @@ politica de slots virtuais (G4b)."""
         path = self._snapshot_path(filename)
         if path is None:
             return False
-        try:
-            path.unlink()
-            return True
-        except FileNotFoundError:
-            return False
-        except OSError as exc:            # pragma: no cover - permissao/IO
-            log.debug("scheduler: poda de snapshot %s falhou (%s)", filename, type(exc).__name__)
-            return False
+        # F-258/t2514: a familia inteira (o `.dft`/`.ckpt` sem o bin virava lixo permanente).
+        return vaultsize.drop_family(self.snapshot_dir, Path(path).name)
 
     async def complete_turn(
         self,
@@ -857,11 +853,14 @@ politica de slots virtuais (G4b)."""
         rec.slot = lease.slot
         rec.tokens = max(0, int(total_tokens))
         rec.last_active_at = self.clock()
+        self.vault_turn_tick(rec)          # t2724: turno + ritmo da politica por valor
         if b is not None:
             self._bind_slot_owner(b, lease.slot, lease.session_id, total_tokens)
         if rec.no_kv_persist:
             return
         do_ckpt = self.cfg.checkpoint_on_turn if save_checkpoint is None else save_checkpoint
+        if do_ckpt and not self._checkpoint_allowed(lease, rec):
+            return
         if (do_ckpt and self.transport is not None and b is not None and b.healthy
                 and b.slot_sessions.get(lease.slot) == lease.session_id):
             # t2503 passo 0 (b): sem folga no tmpfs do cofre o checkpoint nao chama a
@@ -882,6 +881,9 @@ politica de slots virtuais (G4b)."""
                         rec.v4_snapshot = handle
                         rec.v4_owner = lease.session_id
                         rec.v4_facts = facts
+                        # t2597: identidade do layout gravada AO LADO do blob
+                        rec.v4_layout = layout_of_facts(facts)
+                        self._vault_note_origin(rec, b.backend, lease.product, facts)
                         rec.v4_bytes = nbytes
                         rec.v4_cold = None
                         # t2503/F-298: indice duravel (o boot recupera as sessoes e o

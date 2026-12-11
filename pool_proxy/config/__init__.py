@@ -13,16 +13,17 @@ from __future__ import annotations
 
 from .schema import (ActuatorCfg, ActuatorEngineCfg, AdmissionCfg, BackendCfg, Config,
                      Handoff35, HandoffV4Cfg,
-                     HealthBridgeCfg, ModePolicy, OnDemandSetupCfg,
+                     HealthBridgeCfg, LoadSwitchCfg, ModePolicy, OnDemandSetupCfg,
                      ParkModeCfg, PlacementCfg, ProductCfg, ProductContractCfg, SchedulerCfg,
-                     Settings, TestJobsBoard, TestJobsCfg, TestJobsPolicy, UnitCfg,
-                     UnitModePolicy, UnitsCfg, VaultCfg)
+                     Settings, TrafficCfg, TrafficProfileCfg, TestJobsBoard, TestJobsCfg, TestJobsPolicy, UnitCfg,
+                     UnitModePolicy, UnitsCfg, VaultCfg, VaultPoolCfg, VaultValueCfg)
 from .validate import _backend, _build, _executor_url, _testjobs, _units, from_dict, load
 
 __all__ = [
     "ActuatorCfg", "ActuatorEngineCfg", "AdmissionCfg", "BackendCfg", "Config", "Handoff35", "HandoffV4Cfg",
-    "HealthBridgeCfg", "ModePolicy", "OnDemandSetupCfg",
+    "HealthBridgeCfg", "LoadSwitchCfg", "ModePolicy", "OnDemandSetupCfg",
     "ParkModeCfg", "PlacementCfg", "ProductCfg", "ProductContractCfg", "SchedulerCfg",
-    "Settings", "TestJobsBoard", "TestJobsCfg", "TestJobsPolicy", "UnitCfg",
-    "UnitModePolicy", "UnitsCfg", "VaultCfg", "from_dict", "load",
+    "Settings", "TrafficCfg", "TrafficProfileCfg", "TestJobsBoard", "TestJobsCfg", "TestJobsPolicy", "UnitCfg",
+    "UnitModePolicy", "UnitsCfg", "VaultCfg", "VaultPoolCfg", "VaultValueCfg",
+    "from_dict", "load",
 ]

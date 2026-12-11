@@ -101,8 +101,15 @@ class VaultIndex:
                     action, self.path, self.last_error)
 
     # -- escrita -------------------------------------------------------
-    def put(self, rec: Any, *, now: float | None = None) -> bool:
-        """Grava/atualiza a linha da sessao (no-op com `enabled` OFF). Nunca levanta."""
+    def put(self, rec: Any, *, now: float | None = None,
+            rhythm_s: float | None = None) -> bool:
+        """Grava/atualiza a linha da sessao (no-op com `enabled` OFF). Nunca levanta.
+
+        `rhythm_s` (t2728, sugestao #2 da t2724) e' a meia-vida rapida de P(volta) medida
+        para a sessao (mediana dos intervalos entre turnos x `rhythm_factor`). Fica no
+        `metadata` para o boot nao zerar a cadencia de quem volta depois de um restart — sem
+        isso toda sessao recuperada e' tratada como primeiro turno (meia-vida default).
+        """
         if not self.enabled:
             return False
         sid = str(getattr(rec, "session_id", "") or "")
@@ -127,12 +134,35 @@ class VaultIndex:
             "file": filename,
             "bytes": int(getattr(rec, "v4_bytes", 0) or 0),
             "owner": str(getattr(rec, "v4_owner", "") or ""),
+            # t2597: identidade do layout do blob gravado (proveniencia do save). Sem ela o
+            # boot recuperaria a sessao sem poder provar contra que engine restaurar.
+            "state_layout": str(getattr(rec, "v4_layout", "") or ""),
             "saved_at": float(now if now is not None else time.time()),
         }
+        if rhythm_s is not None:
+            try:
+                ritmo = float(rhythm_s)
+            except (TypeError, ValueError):
+                ritmo = 0.0
+            if ritmo > 0:
+                metadata["rhythm_s"] = ritmo
         if isinstance(cold, dict):
             metadata["cold"] = {"generation": cold.get("generation", ""),
                                 "size": int(cold.get("size", 0) or 0),
-                                "sha256": cold.get("sha256", "")}
+                                "sha256": cold.get("sha256", ""),
+                                # t2741: a linhagem de codec da sessao viaja com a copia
+                                # fria (o boot nao zera as voltas de quem volta).
+                                "codec_laps": int(getattr(rec, "v4_codec_laps", 0) or 0)}
+        # t2653/F-523: procedencia (backend/produto/familia/versao) do blob. E' o que deixa o
+        # filtro do `/pool/vault/purge` funcionar DEPOIS de um restart — sem ela o boot so'
+        # recuperava produto e layout.
+        origin = getattr(rec, "v4_origin", None)
+        if isinstance(origin, dict):
+            guardado = {chave: origin[chave] for chave in
+                        ("backend", "product", "family", "state_version")
+                        if chave in origin}
+            if guardado:
+                metadata["origin"] = guardado
         result = {"status": "completed"}
         try:
             with self._db() as db:

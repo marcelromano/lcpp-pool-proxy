@@ -10,6 +10,8 @@ pool conta, grava e publica) passaram a viver aqui sem uma linha de logica alter
 `counters.py`                `CounterStore`: retrato periodico dos contadores que sobrevive
 `fences.py`                  `FenceTracker`: tempo por tipo de fence (dirty/drain/gpu_window)
 `canary.py`                  `CanaryExposure`: canario "verde por vacuidade" vira numero
+`logredact.py`               **t2520**: filtro de `logging` que tira valor de cabecalho de
+                             autenticacao (e traceback de parse error) do journal
 ===========================  =====================================================
 
 Regra da camada (verificada por `tests/test_import_boundaries.py`): `obs/` pode ser

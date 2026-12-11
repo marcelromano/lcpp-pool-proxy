@@ -18,6 +18,7 @@ import uuid
 
 from aiohttp import web
 
+from ..clock import SYSTEM as SYSTEM_CLOCK
 from ..engine import KvCapacity, UpstreamDown
 from ..modes import ModelUnavailable
 from ..obs import request_log
@@ -54,15 +55,143 @@ def slot_payload(body: dict, *, slot: int, reuse_tokens: int, slot_pick: str = "
 
 class AdmissionMixin:
 
+    def _seat_book(self):
+        """t2720/F-591: o `SeatBook` da admissao por assento, criado sob demanda.
+
+        Fica aqui (e nao no `App.__init__`) por dois motivos: `app.py` tem teto de linhas
+        (`tests/test_t2499_app_split.py`) e o assento e' responsabilidade da admissao —
+        `routing/` e' quem decide esperar. Sem `cfg` (App montado por `__new__` em teste)
+        nao ha assento: devolve `None` e tudo cai no comportamento de hoje.
+        """
+        book = getattr(self, "_seats", None)
+        if book is not None:
+            return book
+        cfg = getattr(self, "cfg", None)
+        if cfg is None:
+            return None
+        from .seats import SeatBook
+        book = SeatBook(cfg.settings, clock=getattr(getattr(self, "clock", None), "now", None))
+        self._seats = book
+        return book
+
+    def _seat_timeout(self, st, info) -> float | None:
+        """t2720/P3: prazo de espera por um assento (`None` = o de hoje, `queue_timeout_s`).
+
+        So' muda alguma coisa com `settings.admission_by_seat` ligada: ai' o prazo e' o menor
+        entre o de hoje e o teto derivado do custo real (`SeatBook.admit_timeout`).
+        """
+        seats = self._seat_book()
+        if seats is None:
+            return None
+        return seats.admit_timeout(st, info, None)
+
+    def _fallback_product(self, pedido: str | None) -> str:
+        """F-421/t2523: primeiro produto de fallback que o setup ATIVO serve ('' = nenhum).
+
+        Leitura pura da config (`units.products.<p>.fallback_products`) contra as placas
+        montadas (`scheduler.serves_product`): nao troca setup, nao toca em sessao nem em
+        `np`. Quem nao tem fallback declarado (todo produto de hoje) recebe '' e o 503 de
+        `setup_unavailable` de antes.
+        """
+        if not pedido or self.units is None or self.scheduler is None:
+            return ""
+        # `getattr`: o caminho de admissao tambem roda com `units` duck-typed em teste
+        # (SimpleNamespace) e um pool sem o metodo nao tem fallback — nunca um AttributeError
+        # no meio da admissao.
+        lista = getattr(self.units, "fallback_products", None)
+        if not callable(lista):
+            return ""
+        for candidato in lista(pedido):
+            if self.scheduler.serves_product(candidato):
+                return candidato
+        return ""
+
+    async def _await_on_demand_warmup(self, product: str, warm: int) -> int | None:
+        """F-815: segura um pedido SEM streaming enquanto a troca `hold: false` corre.
+
+        Teto = `settings.wait_stream_s` (o mesmo da espera in-band do streaming; 0 = desligado,
+        comportamento da t2317). A cada passo re-consulta `_on_demand_warmup`, que tambem
+        renova a demanda (`note_demand`) — a troca continua acordada enquanto ha' cliente
+        esperando. Devolve `None` quando o setup ativo passa a servir o produto (o pedido
+        segue a admissao normal) ou o `Retry-After` atual se o teto estourar.
+        """
+        settings = getattr(getattr(self, "cfg", None), "settings", None)
+        try:
+            teto = float(getattr(settings, "wait_stream_s", 0) or 0)
+        except (TypeError, ValueError):
+            teto = 0.0
+        if teto <= 0:
+            return warm
+        clock = getattr(self, "clock", None) or SYSTEM_CLOCK
+        passo = 0.25
+        fim = clock.now() + teto
+        log.info("on_demand: pedido sem streaming de %s espera a troca (teto %.0fs)",
+                 product, teto)
+        while True:
+            resta = fim - clock.now()
+            if resta <= 0:
+                log.info("on_demand: teto de %.0fs estourado esperando %s; 503 Retry-After %s",
+                         teto, product, warm)
+                return warm
+            await clock.sleep(min(passo, resta))
+            atual = self._on_demand_warmup(product)
+            if atual is None:
+                return None
+            warm = atual
+
     async def _chat_scheduled(self, request, raw, body, info, *, is_low: bool = False):
         """Roteamento pelo GlobalScheduler (R0): fila global por sessao e migracao v4."""
         # `QueueTimeout` ja' vem do topo do modulo; os tres tipos da fila global vem do
         # `scheduler/` **nesta funcao** (import tardio, como no `app.py` historico) —
         # excecao declarada da regra N3, ver `tests/test_import_boundaries.py`.
-        from ..scheduler import BackpressureReject, Priority, QueueTimeoutError
+        # t2720: `BackpressureReject`/`QueueTimeoutError` passaram para o despacho
+        # (`_dispatch_scheduled`), que e' quem trata a recusa agora; aqui fica a prioridade.
+        from ..scheduler import Priority
         product = (self.units.product_of(info.model) if self.units is not None else None) or (
             next(iter(self.cfg.settings.units.products), "27b")
         )
+        # t2839: DEGRAU DE CONTEXTO do MESMO alias. Um pedido que nao cabe no preset padrao do
+        # produto (`ctx` por slot do padrao) e' servido pelo preset LONGO declarado em
+        # `products.<p>.preset_overflow` — o cliente continua pedindo o nome de sempre e o pool
+        # escolhe o perfil pelo tamanho. A resolucao e' UM passo, aqui, antes de setup/placa:
+        # daqui para frente e' um pedido normal do produto do preset longo, e o perfil
+        # `on_demand` DELE faz a troca (`hold`) e devolve o parque pela ociosidade (t2826).
+        # Sem o bloco declarado nada muda: pedido grande segue com o `503 ctx_insufficient`
+        # imediato da t2689 (`CtxUnreachable`).
+        _overflow = getattr(self.units, "preset_overflow", None)
+        if _overflow is not None and product:
+            alvo = _overflow(product, info.est_prompt_tokens + info.max_tokens)
+            if alvo:
+                log.info("scheduler: %r (produto %s) com %d tokens passa do preset padrao; "
+                         "servindo pelo preset longo %s",
+                         info.model, product,
+                         info.est_prompt_tokens + info.max_tokens, alvo)
+                if self.metrics is not None:
+                    self.metrics._safe(self.metrics.preset_overflow, product, alvo)
+                product = alvo
+        # t2689: PSEUDO-produto `any_loaded` (ex.: `local/quick`, o auxiliar de aprovacao do
+        # Hermes smart). Nao tem placa: resolve AQUI para o produto da placa mais ociosa que
+        # JA ESTEJA CARREGADA no setup ativo. Assim o pedido nasce servido — nao entra na fila
+        # de um produto ausente (`hold` = espera) e nao vira demanda de `on_demand` (o gatilho
+        # do `on-demand-back` que derrubou a sessao de Inkling em 04/12). Sem placa carregada:
+        # 503 imediato com motivo, nunca espera por troca de setup.
+        _is_any = getattr(self.units, "is_any_loaded", None)
+        if (self.units is not None and self.scheduler is not None and _is_any is not None
+                and _is_any(product)):
+            escolhido = self.scheduler.least_busy_loaded(info.est_prompt_tokens, info.max_tokens)
+            if not escolhido:
+                if self.metrics is not None:
+                    self.metrics.request(info.model or product, "no_loaded_board", 0.0)
+                return web.json_response(
+                    {"error": {"message": (
+                        f"{info.model or product}: nenhum modelo CARREGADO no setup ativo "
+                        f"{self.scheduler.setup!r} aceita este pedido "
+                        f"({info.est_prompt_tokens + info.max_tokens} tokens); "
+                        f"este alias nao troca setup")}},
+                    status=503, headers={"Retry-After": "5",
+                                         "X-Pool-Reason": "no_loaded_board"},
+                )
+            product = escolhido
         session_id = (
             request.headers.get("x-session-id")
             or self.sessions.sid(info)
@@ -104,6 +233,11 @@ class AdmissionMixin:
         # 5-10 min de conexao aberta esperando o parque tirar a producao da 3090.
         if on_demand_wait is None and self.scheduler is not None and product:
             warm = self._on_demand_warmup(product)
+            if warm is not None and body.get("stream") is not True:
+                # F-815: sem streaming o cliente nao ve' o 200 antecipado da espera in-band
+                # e, sem retry proprio, falhava 100% numa troca. Ele espera a troca aqui,
+                # com o MESMO teto `wait_stream_s`; so' o teto estourado devolve o 503.
+                warm = await self._await_on_demand_warmup(product, warm)
             if warm is not None:
                 return web.json_response(
                     {"error": {"message": (
@@ -115,15 +249,30 @@ class AdmissionMixin:
         if (self.scheduler is not None and product and on_demand_wait is None
                 and self.scheduler.switching is None
                 and not self.scheduler.serves_product(product)):
-            modes = ", ".join(self.scheduler.setup_modes())
-            return web.json_response(
-                {"error": {"message": (
-                    f"modelo {info.model!r} (produto {product}) nao existe no setup ativo "
-                    f"{self.scheduler.setup!r}; setups disponiveis: {modes}. "
-                    f"Troque o setup com POST /pool/setup {{\"setup\": ...}} e repita.")}},
-                status=503, headers={"Retry-After": "30",
-                                     "X-Pool-Reason": "setup_unavailable"},
-            )
+            # F-421/t2523: produto pedido fora do setup ativo MAS com fallback declarado
+            # (`local/aux`: 35b -> 27b fora do S-MIX). Aqui e' o unico ponto: a troca de
+            # produto vale para ESTA chamada (nada de mexer em setup, sessao ou np). Sem
+            # fallback servido, o 503 com motivo continua exatamente como antes.
+            alvo = self._fallback_product(product)
+            if alvo:
+                log.info("scheduler: %r (produto %s) fora do setup %r; servindo no fallback "
+                         "%s", info.model, product, self.scheduler.setup, alvo)
+                if self.metrics is not None:
+                    self.metrics._safe(self.metrics.scheduler_product_fallback, product, alvo)
+                product = alvo
+            else:
+                modes = ", ".join(self.scheduler.setup_modes())
+                # F-416/t2578: a recusa e' a unica evidencia de demanda de um produto que o
+                # setup ativo (modo de sobrecarga) perdeu — o `LoadSwitch` conta e volta.
+                self.scheduler.note_absent_demand(product)
+                return web.json_response(
+                    {"error": {"message": (
+                        f"modelo {info.model!r} (produto {product}) nao existe no setup ativo "
+                        f"{self.scheduler.setup!r}; setups disponiveis: {modes}. "
+                        f"Troque o setup com POST /pool/setup {{\"setup\": ...}} e repita.")}},
+                    status=503, headers={"Retry-After": "30",
+                                         "X-Pool-Reason": "setup_unavailable"},
+                )
         await self._probe(info, body)
         if self.testjobs is not None and not (windows is not None and windows.active):
             candidates = {st.cfg.name for st in self.pool._eligible(info, set())}
@@ -146,18 +295,82 @@ class AdmissionMixin:
                 return handoff_resp
         prio = Priority.AGENTIC_BATCH if is_low else Priority.INTERACTIVE
         req_id = (request.headers.get("x-request-id") or "").strip() or None
-        # t2198/P1: produto que espera troca automatica de setup recebe prazo proprio de
-        # fila (`units.on_demand.wait_s`), senao o timeout interativo de 240 s mata o turno
-        # no meio de uma troca de ~300 s. Fora do par: None = prazo de sempre.
+        # L1/t2877: espera in-band. Abre AQUI (depois dos handoffs, que podem responder com o
+        # proprio stream) e so' com `stream: true` + `settings.wait_stream_s > 0`: a tarefa
+        # dorme `wait_stream_after_s` e, se a admissao nao saiu, abre o 200 e publica a
+        # posicao/troca. Com a flag desligada isto e' `None` e o caminho e' o de hoje.
+        waiter = self._wait_stream_begin(request, body, product=product)
+        if waiter is not None:
+            req_id = req_id or waiter.request_id
+        # t2720/F-591 (P3 da auditoria TRT-LLM): admissao por ASSENTO. Duas coisas mudam com
+        # `settings.admission_by_seat` ligada — e nenhuma delas com a flag no default:
+        #   1. o prazo de espera por um assento passa a ser o MENOR entre o de hoje e o teto
+        #      derivado do custo real (`SeatBook.admit_timeout`);
+        #   2. `503 kv_capacity_error` do engine vira **assento perdido** (metrica) e, quando
+        #      existe espera viavel dentro do teto, ganha UMA retentativa (outro backend).
+        # Sem espera viavel a resposta de hoje continua sendo a resposta certa.
+        seats = self._seat_book()
+        tentativas = seats.max_attempts() if seats is not None else 1
+        inicio = self.clock.now()
+        exclude = set(tj_exclude)
+        # 1b. o prazo da FILA GLOBAL tambem passa pelo teto derivado: esperar mais que o custo
+        #     de servir o pedido nao paga (P3: "o teto de espera e' derivado do custo de
+        #     infraestrutura", nao arbitrado). O prazo de `units.on_demand` continua sendo um
+        #     teto proprio (t2198/P1: produto que espera troca automatica de setup precisa de
+        #     prazo maior que o timeout interativo, senao o turno morre no meio de uma troca de
+        #     ~300 s), e o MENOR vence.
+        prazo_fila = on_demand_wait
+        if seats is not None:
+            teto = seats.ceiling_for_pool(self.pool, info, exclude)
+            if teto is not None:
+                prazo_fila = teto if prazo_fila is None else min(float(prazo_fila), teto)
+        for tentativa in range(tentativas):
+            resposta, recusado = await self._dispatch_scheduled(
+                request, raw, body, info, product=product, session_id=session_id,
+                prio=prio, req_id=req_id, exclude=exclude,
+                on_demand_wait=prazo_fila, protected=protected, seats=seats)
+            if not recusado or tentativa + 1 >= tentativas:
+                return resposta
+            # Assento perdido: o engine recusou por capacidade. Espera viavel = existe
+            # backend elegivel com assento livre ou fila estimada dentro do teto derivado.
+            st_rec = self.pool.states.get(recusado)
+            gasto = self.clock.now() - inicio
+            espera = seats.estimate_wait_s(self.pool, info, exclude | {recusado}) \
+                if seats is not None else None
+            # Sem backend alternativo elegivel (`espera is None`) nao existe espera viavel: o
+            # assento que acabou de recusar nao e' destino de retentativa (a recusa e' do
+            # PEDIDO contra aquela engine, nao um vaozinho que se resolve em segundos).
+            if (seats is None or st_rec is None or espera is None
+                    or not seats.viable(st_rec, info, espera, spent_s=gasto)):
+                return resposta       # sem espera viavel: a recusa do engine e' o resultado
+            seats.note_wait(recusado, gasto, "refused")
+            log.info("assento: %s recusou %r (%d/%d tokens) por capacidade; espera estimada "
+                     "%s <= teto (%.1fs gastos) -> 1 retentativa sem ele", recusado,
+                     info.model, info.est_prompt_tokens, info.max_tokens,
+                     "n/d" if espera is None else f"{espera:.1f}s", gasto)
+            exclude = exclude | {recusado}
+        return resposta
+
+    async def _dispatch_scheduled(self, request, raw, body, info, *, product, session_id,
+                                  prio, req_id, exclude, on_demand_wait, protected, seats):
+        """Um despacho pelo `GlobalScheduler`: submit -> acquire -> forward (t2720/P3).
+
+        Devolve `(resposta, backend_recusado)`; `backend_recusado` nao vazio = a engine
+        respondeu `503 kv_capacity_error` com a admissao por assento LIGADA e ainda cabe uma
+        tentativa — quem decide se ela vale e' o chamador (`_chat_scheduled`), que conhece o
+        teto derivado do custo real. Com a flag desligada este metodo e' o caminho de sempre,
+        linha por linha.
+        """
+        from ..scheduler import BackpressureReject, QueueTimeoutError
         try:
             lease = await self.scheduler.submit(
                 session_id, product, info.est_prompt_tokens, info.max_tokens,
-                priority=prio, request_id=req_id, exclude=tj_exclude,
+                priority=prio, request_id=req_id, exclude=exclude,
                 no_kv_persist=protected, require_cache_n=True,
                 timeout_s=on_demand_wait,
             )
         except ValueError as exc:
-            return web.json_response({"error": {"message": str(exc)}}, status=409)
+            return web.json_response({"error": {"message": str(exc)}}, status=409), ""
         except (BackpressureReject, QueueTimeoutError) as exc:
             # t2395 (F-051 sug. 4): o motivo real da recusa vai no corpo (que ja o traz,
             # ex. `sessoes virtuais: park_failed`) **e** no header `X-Pool-Reason`.
@@ -168,7 +381,7 @@ class AdmissionMixin:
                 status=503,
                 headers={"Retry-After": str(getattr(exc, "retry_after_s", 5)),
                          "X-Pool-Reason": str(why)},
-            )
+            ), ""
         st = self.pool.states[lease.board]
         # t2409 (t2401 sug. 4): a residencia DEPOIS do despacho (`_finalize_dispatch` ja rodou
         # dentro do `submit`: despejo/restore decididos). `slot_state` (admissao) + este campo
@@ -190,24 +403,39 @@ class AdmissionMixin:
                     status=503,
                     headers={"Retry-After": "5",
                              "X-Pool-Reason": "model_unavailable"},
-                )
+                ), ""
         st.queued += 1
+        espera0 = self.clock.now()
         try:
             await self.pool.acquire(st, priority=request.get(PRIORITY_KEY),
-                                    timeout_s=self._permit_wait_s(st, lease))
+                                    timeout_s=seats.admit_timeout(st, info,
+                                                                  self._permit_wait_s(st, lease))
+                                    if seats is not None else self._permit_wait_s(st, lease))
         except BaseException as exc:
             if mode_lease is not None:
                 mode_lease.release()
             lease.release()
             if isinstance(exc, QueueTimeout):
+                if seats is not None:
+                    seats.note_wait(st.cfg.name, self.clock.now() - espera0, "timeout")
                 self.metrics.request(st.cfg.name, "queue_timeout", self.cfg.settings.queue_timeout_s)
                 return web.json_response(
                     {"error": {"message": f"fila de {st.cfg.name} esgotada"}},
                     status=503,
                     headers={"Retry-After": "5",
                              "X-Pool-Reason": "queue_timeout"},
-                )
+                ), ""
             raise
+        if seats is not None:
+            # So' conta ESPERA de verdade: o assento livre na hora nao e' espera (senao
+            # `pool_seat_wait_seconds_count` viraria o total de pedidos e a serie perderia
+            # o unico significado que ela tem).
+            espera = self.clock.now() - espera0
+            if espera >= 0.001:
+                seats.note_wait(st.cfg.name, espera, "ok")
+        # L1/t2877: admissao concluida — o emissor de espera para aqui (sincrono) e o
+        # `_forward` espera a tarefa antes do primeiro chunk do engine.
+        self._wait_stream_admit(request)
         st.slot_busy.add(lease.slot)
         t0 = self.clock.now()
         status, ok = "error", False
@@ -231,19 +459,32 @@ class AdmissionMixin:
             if lease.migrated:
                 self.scheduler.confirm_migration(lease, cache_n, ok=ok_2xx)
             if ok_2xx:
+                # t2616/C12: se a sessao perdeu o KV numa migracao fria e este e' o turno que
+                # volta, marca o request: o `timings.prompt_ms` dele vira
+                # `pool_scheduler_cold_s_paid_seconds_total` (o preco real do frio).
+                perda = self.scheduler.take_cold_lost(session_id)
+                if perda:
+                    request_log.cold(request, perda.get("reason") or "cold_fallback",
+                                     backend=st.cfg.name, product=perda.get("product"))
                 self.pool.record_affinity(info, st.cfg.name)
                 st.slot_sid[lease.slot] = session_id
                 st.slot_seq += 1
                 st.slot_used[lease.slot] = st.slot_seq
                 if not info.no_kv_persist:
                     await self.scheduler.complete_turn(lease, info.est_prompt_tokens + info.max_tokens)
-            return resp
+            return resp, ""
         except KvCapacity as exc:
             ok = True
             status = "kv_capacity"
             if lease.migrated:
                 self.scheduler.confirm_migration(lease, None, ok=False)
-            return exc.resp
+            if seats is not None:
+                # t2720: o 503 do engine e' assento PERDIDO, nao erro do cliente — o contador
+                # existe mesmo sem retentativa (a flag decide so' o que fazer com ele).
+                seats.note_lost(st.cfg.name)
+                if seats.enabled:
+                    return exc.resp, st.cfg.name
+            return exc.resp, ""
         except UpstreamDown as exc:
             self.pool.mark_failure(st, hard=True, reason="upstream_down")
             if lease.migrated:
@@ -253,7 +494,7 @@ class AdmissionMixin:
                 status=503,
                 headers={"Retry-After": "5",
                          "X-Pool-Reason": "upstream_error"},
-            )
+            ), ""
         except asyncio.CancelledError:
             status = "client_cancel"
             raise
@@ -300,6 +541,9 @@ class AdmissionMixin:
             handoff_resp = await self.handoff_chain.attempt(request, raw, body, info)
         if handoff_resp is not None:
             return handoff_resp
+        # L1/t2877: espera in-band (gated a `stream: true` + `wait_stream_s > 0`). Fica depois
+        # dos handoffs (que devolvem stream proprio) e antes do laco que espera backend/slot.
+        self._wait_stream_begin(request, body)
         exclude: set[str] = set(tj_exclude)
         spilled = False
         kv_orig = None
@@ -339,7 +583,12 @@ class AdmissionMixin:
                     if lease is None:
                         st.queued -= 1
             try:
-                await self.pool.acquire(st, priority=request.get(PRIORITY_KEY))
+                # t2720/P3: com a admissao por assento ligada, a espera por um slot tem o teto
+                # derivado do custo real (None = prazo de hoje, `queue_timeout_s`).
+                await self.pool.acquire(st, priority=request.get(PRIORITY_KEY),
+                                        timeout_s=self._seat_timeout(st, info))
+                # L1/t2877: saiu o slot — o emissor de espera para antes do primeiro chunk.
+                self._wait_stream_admit(request)
             except asyncio.CancelledError:
                 if lease is not None:
                     lease.release()
@@ -362,10 +611,12 @@ class AdmissionMixin:
                 st, reason = dec
                 self.metrics.decision(st.cfg.name, reason)
                 try:
-                    await self.pool.acquire(st, priority=request.get(PRIORITY_KEY))
+                    await self.pool.acquire(st, priority=request.get(PRIORITY_KEY),
+                                            timeout_s=self._seat_timeout(st, info))
                 except QueueTimeout:
                     self.metrics.request(st.cfg.name, "queue_timeout", self.cfg.settings.queue_timeout_s)
                     break
+                self._wait_stream_admit(request)
             t0 = self.clock.now()
             status, ok = "error", False
             hot_slot, detached = None, None
@@ -404,6 +655,12 @@ class AdmissionMixin:
             except KvCapacity as e:
                 ok = True
                 status = "kv_capacity"
+                # t2720/P3: `503 kv_capacity_error` = assento PERDIDO (metrica), nao erro do
+                # cliente. A retentativa unica em outro backend e' a de hoje; sem espera viavel
+                # (`kv_orig` ja' preenchido) a resposta original do engine volta intacta.
+                seats = self._seat_book()
+                if seats is not None:
+                    seats.note_lost(st.cfg.name)
                 if kv_orig is not None:
                     return kv_orig
                 kv_orig = e.resp    # uma unica tentativa em outro backend; sem mark_failure

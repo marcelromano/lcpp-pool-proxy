@@ -13,6 +13,8 @@ import os
 from aiohttp import web
 
 from . import config as cfgmod
+from . import codec_backend
+from . import vault_guard
 from .app import App
 
 
@@ -33,9 +35,40 @@ def main() -> None:
     a = build_parser().parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     cfg = cfgmod.load(a.config)
+    # F-238/t2514: o tmpfs do cofre tem UM dono vivo por vez. Sem esta trava, uma segunda
+    # instancia (staging/medicao em porta propria) herda os `handoff_*_dir` da config e
+    # apaga os snapshots da outra no `prune_orphan_snapshots` (t2487 §7: 19 snapshots de
+    # producao). O guard vive enquanto o processo atende; `POOL_VAULT_OWNER=0` desliga
+    # (rollback sem trocar o binario: nao ha' nada a preservar num pool sem cofre).
+    guard = None
+    if os.environ.get("POOL_VAULT_OWNER", "1").strip() != "0":
+        try:
+            guard = vault_guard.acquire(cfg)
+        except vault_guard.VaultOwnerConflict:
+            raise SystemExit(vault_guard.EXIT_OWNER_CONFLICT) from None
+    else:
+        # t2522: o `/stats` diz POR QUE o guard nao esta' protegendo (nada de "ativo" falso).
+        vault_guard.disable("POOL_VAULT_OWNER=0")
+        logging.getLogger("pool_proxy.vault_guard").warning(
+            "vault_guard: desligado por POOL_VAULT_OWNER=0; o cofre fica sem dono unico "
+            "(F-238 inativo)")
+    # t2786: chave de codec do frio ligada exige backend NESTE host (kernel nativo ou numpy).
+    # Sem isso o `encode_file` rebaixava o `bf16` para `none` com um WARNING, o envelope saia
+    # do tamanho da copia crua e o `/stats` continuava dizendo `bf16` — ligar a chave no control-host
+    # era indistinguivel de nao ligar (t2785 §2.4). Agora a subida recusa (rc 4) e o `/stats`
+    # publica `vault.cold.codec_backend`. `POOL_CODEC_PREFLIGHT=0` sobe mesmo assim, com ERROR
+    # no journal e `ok: false` no `/stats` (degradar e' possivel; mudo, nao).
+    try:
+        codec_backend.preflight(cfg)
+    except codec_backend.CodecNoBackend:
+        raise SystemExit(codec_backend.EXIT_CODEC_NO_BACKEND) from None
     # t2401 item 2: o processo real persiste os contadores (`<estado>/counters.json`) para
     # que `pool_unit_state_ops_total` e o bloco `virtual_slots` sobrevivam ao restart.
     # `POOL_COUNTERS=0` desliga (rollback sem trocar o binario).
     persist = os.environ.get("POOL_COUNTERS", "1").strip() != "0"
-    web.run_app(App(cfg, persist_counters=persist).build(),
-                host=a.host or cfg.host, port=a.port or cfg.port, **run_app_kwargs())
+    try:
+        web.run_app(App(cfg, persist_counters=persist).build(),
+                    host=a.host or cfg.host, port=a.port or cfg.port, **run_app_kwargs())
+    finally:
+        if guard is not None:
+            guard.close()

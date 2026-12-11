@@ -262,6 +262,34 @@ class GpuWindows:
     def rule(self, product):
         return self.cfg.gpu_window_products.get(product, {})
 
+    # -- F-719: alvo da volta pos-janela ----------------------------------
+    def return_target(self, previous: str | None = None) -> str | None:
+        """Setup para onde o parque volta quando a janela gpu-run fecha.
+
+        F-719 (incidente de 08/12): a volta usava o setup EFETIVO de antes do failover
+        (`previous`). Quando uma troca anterior tinha falhado, o efetivo era o setup PRESO
+        (`S-Q4`) e o restore devolvia o parque a ele (`S-35N -> S-Q4`), com o DECLARADO
+        (`S-MIX`) esquecido e o 35B de producao parado. Agora a volta e' sempre para a
+        INTENCAO declarada: o `back_setup` do perfil `on_demand` que montou o setup
+        interrompido (quando existe) ou o `units.default_mode`.
+
+        Sem declarado valido (config incompleta) mantem `previous`: a volta continua sendo
+        para onde o parque estava — nunca para um setup que nao existe.
+        """
+        modes = self.sch.units_cfg.modes
+        declared = getattr(self.sch.units_cfg, "default_mode", "") or ""
+        if previous:
+            perfis = getattr(self.sch.units_cfg.on_demand, "profiles", None) or ()
+            for prof in perfis:
+                if getattr(prof, "setup", None) != previous:
+                    continue
+                back = getattr(prof, "back_setup", "") or declared
+                if back and back in modes:
+                    return back
+        if declared and declared in modes:
+            return declared
+        return previous
+
     def _board(self, p):
         """BoardState of a placement (static config only) — memoized, no telemetry."""
         key = id(p)
@@ -377,26 +405,22 @@ class GpuWindows:
             return all(bool(self.sch.ops.unit_available(u)) for u in p.units)
         return True
 
-    def plan(self, product):
-        if not self.reconciled():
-            return None
+    # -- t2876/L3: a MESMA conta do `plan()` sem efeito nenhum --------------
+    def _plan_candidates(self, product):
+        """Alvo de troca para `product` — calculo PURO (t2876, alavanca L3 da t2866).
+
+        Devolve `(target|None, sacrificed, why)`: o setup alternativo que serviria o
+        produto, os produtos que ele sacrificaria (deslocamento autorizado pela janela) e
+        os motivos das recusas. **Nao escreve nada**: quem loga e mantem
+        `displaced`/`_refusals` e' o `plan()`, e o `GET /pool/plan` chama so' esta parte.
+
+        A verdade continua sendo o `submit()`/`tick()`: se esta conta divergir do despacho,
+        o bug e' daqui (o teste de equivalencia da t2876 fixa isso).
+        """
         rule = self.rule(product)
-        if not rule.get('enabled', True):
-            return None
-        available = self.available_products()
-        if product in available:
-            return None
-        # t2318: janela fina em qualquer CT nao autoriza deslocamento. O produto que
-        # precisa da placa continua recebendo 503 + Retry-After (comportamento do 27B).
-        if self.fine_active:
-            if not self._fine_refusal_logged:
-                self._fine_refusal_logged = True
-                log.info('gpu_windows: %s sem deslocamento: ticket fine em %s',
-                         product, ','.join(sorted({t['unit'] for t in self.fine_tickets()})))
-            return None
         # Include every healthy, non-blocked board in the current setup so a product
         # cannot be silently dropped if temporarily draining.
-        protected = available | {
+        protected = self.available_products() | {
             b.product for b in self.sch.boards.values()
             if b.healthy and not self.blocked(b.units)
         }
@@ -430,17 +454,96 @@ class GpuWindows:
                     continue
                 sacrificed[name] = tuple(sorted(lost))
             candidates.append((len(lost), -len(served), name))
-        if not candidates and why:
+        target = min(candidates)[2] if candidates else None
+        return target, sacrificed, why
+
+    def plan_pure(self, product) -> dict[str, Any]:
+        """Previsao do `plan()` sem NENHUM efeito — insumo do `GET /pool/plan` (t2876).
+
+        Mesmos predicados do `plan()` (reconciliado, regra ligada, produto disponivel,
+        janela fina, `_plan_candidates`), mas sem logar, sem `_fine_refusal_logged`, sem
+        `_refusals` e sem tocar em `displaced`. `why` sai ordenado para o JSON.
+        """
+        rule = self.rule(product)
+        out: dict[str, Any] = {
+            'enabled': self.enabled, 'reconciled': self.reconciled(),
+            'rule_enabled': bool(rule.get('enabled', True)),
+            'fine_active': self.fine_active, 'available': False,
+            'target': None, 'sacrificed': {}, 'why': [],
+        }
+        if not (out['enabled'] and out['reconciled'] and out['rule_enabled']):
+            return out
+        out['available'] = product in self.available_products()
+        if out['available'] or out['fine_active']:
+            return out
+        target, sacrificed, why = self._plan_candidates(product)
+        out['target'] = target
+        out['sacrificed'] = {name: list(lost) for name, lost in sorted(sacrificed.items())}
+        out['why'] = sorted(why)
+        return out
+
+    def hold_pure(self, product) -> bool:
+        """`hold_ok` para um pedido que AINDA NAO chegou (t2876: `GET /pool/plan`).
+
+        O `hold_ok` real exige demanda JA' registrada (`note_demand`, chamado do `tick`
+        que todo `submit` dispara). Para o plano — "o que aconteceria se eu pedisse X
+        agora" — a resposta honesta e': ha' modo sob demanda (`hold_s` > 0), a troca ja'
+        corre (`switching`) ou existe plano de setup? Nao escreve `demand`/`last_use`.
+        """
+        if self.cfg.gpu_window_demand_hold_s <= 0 or not self.enabled:
+            return False
+        if self.sch.switching:
+            return True
+        return self.plan_pure(product)['target'] is not None
+
+    def restore_due(self) -> str | None:
+        """Setup para onde a volta pos-janela iria AGORA (`gpu-window-restore`), ou None.
+
+        Mesmos predicados da perna `else` do `tick()` (t2318/F-719), so' lidos: janela
+        fechada ha' `gpu_window_restore_s`, sem troca em andamento/backoff, sem ticket
+        fino e `return_setup` diferente do setup efetivo.
+        """
+        if not self.enabled or self.active or not self.return_setup:
+            return None
+        if self.sch.switching or self.sch.clock() < self.next_switch_at:
+            return None
+        if self.fine_active or self.clear_since is None:
+            return None
+        if self.sch.clock() - self.clear_since < self.cfg.gpu_window_restore_s:
+            return None
+        if self.return_setup == self.sch.setup:
+            return None
+        return self.return_setup
+
+    def plan(self, product):
+        if not self.reconciled():
+            return None
+        rule = self.rule(product)
+        if not rule.get('enabled', True):
+            return None
+        available = self.available_products()
+        if product in available:
+            return None
+        # t2318: janela fina em qualquer CT nao autoriza deslocamento. O produto que
+        # precisa da placa continua recebendo 503 + Retry-After (comportamento do 27B).
+        if self.fine_active:
+            if not self._fine_refusal_logged:
+                self._fine_refusal_logged = True
+                log.info('gpu_windows: %s sem deslocamento: ticket fine em %s',
+                         product, ','.join(sorted({t['unit'] for t in self.fine_tickets()})))
+            return None
+        candidates_target, sacrificed, why = self._plan_candidates(product)
+        if candidates_target is None and why:
             # Silence here meant "35B simply 503s forever" with no clue in the journal.
             key = (product, tuple(sorted(why)))
             if key not in self._refusals:
                 self._refusals.add(key)
                 log.warning("gpu_windows: produto %s sem placement alternativo (%s)",
                             product, ','.join(sorted(why)))
-        if not candidates:
+        if candidates_target is None:
             self.displaced.pop(product, None)
             return None
-        target = min(candidates)[2]
+        target = candidates_target
         if sacrificed.get(target):
             self.displaced[product] = sacrificed[target]
             log.warning("gpu_windows: %s assume o setup %s deslocando %s (janela)",
@@ -514,7 +617,9 @@ class GpuWindows:
                 continue
             previous = self.sch.setup
             if await self.sch.switch_setup(target, 'gpu-window-failover-on-demand'):
-                self.return_setup = self.return_setup or previous
+                # F-719: a volta e' para o DECLARADO (ou o `back_setup` do perfil), nunca
+                # para o efetivo de antes da janela — que pode ser um setup preso.
+                self.return_setup = self.return_setup or self.return_target(previous)
                 self.demand.pop(p, None)
                 log.info('gpu_windows: %s sob demanda assume %s (janela)', p, target)
                 return True
@@ -522,31 +627,49 @@ class GpuWindows:
             return False
         return False
 
-    async def _idle_return_on_demand(self) -> bool:
-        """Volta ao setup declarado quando o deslocador esta' ocioso e o vitima pediu.
+    def _idle_return_scan(self, hypothetical=None):
+        """`(target_setup, deslocador, vitimas)` da volta por ociosidade, ou `None`.
+
+        PURO (t2876/L3): le `return_setup`/`displaced`/`demand`/`last_use` e nao troca
+        setup nem limpa `displaced` — quem executa e' o `_idle_return_on_demand`.
 
         Condicoes (adendo do dono): `gpu_window_idle_return_s` sem pedido do produto que
         deslocou E demanda viva de um dos produtos deslocados. Sem pedido do 27B, o 35B
         pode ficar na 3090 — nao se desfaz um deslocamento pago sem alguem precisando.
+
+        `hypothetical` e' o produto de um pedido que AINDA NAO chegou (o `/pool/plan`):
+        o `submit` real registraria a demanda (`note_demand`) antes de perguntar.
         """
         if not self.return_setup or not self.displaced:
-            return False
+            return None
         target_setup = self.return_setup
         for displacer, victims in sorted(self.displaced.items()):
-            if not any(self.demand_pending(v) for v in victims):
+            demandado = any(self.demand_pending(v) for v in victims) or (
+                hypothetical is not None and self.cfg.gpu_window_demand_hold_s > 0
+                and str(hypothetical) in victims)
+            if not demandado:
                 continue
             idle = self._idle_s(displacer)
             if idle is None or idle < self.cfg.gpu_window_idle_return_s:
                 continue
             if target_setup == self.sch.setup:
-                return False
-            if await self.sch.switch_setup(target_setup, 'gpu-window-idle-return'):
-                self.displaced.pop(displacer, None)
-                log.info('gpu_windows: %s ocioso %.0fs e %s pediu: volta a %s',
-                         displacer, idle, ','.join(victims), target_setup)
-                return True
-            self.next_switch_at = self.sch.clock() + self.sch.units_cfg.mode_fail_backoff_s
+                return None
+            return target_setup, displacer, victims
+        return None
+
+    async def _idle_return_on_demand(self) -> bool:
+        """Volta ao setup declarado quando o deslocador esta' ocioso e o vitima pediu."""
+        cand = self._idle_return_scan()
+        if cand is None:
             return False
+        target_setup, displacer, victims = cand
+        if await self.sch.switch_setup(target_setup, 'gpu-window-idle-return'):
+            self.displaced.pop(displacer, None)
+            log.info('gpu_windows: %s ocioso %.0fs e %s pediu: volta a %s',
+                     displacer, self._idle_s(displacer) or 0.0, ','.join(victims),
+                     target_setup)
+            return True
+        self.next_switch_at = self.sch.clock() + self.sch.units_cfg.mode_fail_backoff_s
         return False
 
     def snapshot(self) -> dict[str, Any]:

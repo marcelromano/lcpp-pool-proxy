@@ -18,7 +18,7 @@ import logging
 
 from aiohttp import web
 
-from ..engine import KvCapacity, UpstreamDown
+from ..engine import KvCapacity, UpstreamDown, slot_op_path
 from ..kv import snapshot as snaps
 from ..kv.dirty import DirtySnapshotUnavailable
 from ..modes import ModelUnavailable
@@ -171,6 +171,12 @@ class LowBandMixin:
             return resp
         except KvCapacity as e:
             status = "low_kv_capacity"
+            # t2720/P3: a recusa por capacidade e' assento PERDIDO tambem na faixa low (a
+            # metrica e' a mesma; o comportamento de espera/retentativa desta faixa nao muda).
+            seats = getattr(self, "_seat_book", None)
+            seats = seats() if callable(seats) else None
+            if seats is not None:
+                seats.note_lost(st.cfg.name)
             if trace.get("kv_orig") is not None:
                 return trace["kv_orig"]
             trace["kv_orig"] = e.resp       # uma unica tentativa em outro backend; sem mark_failure
@@ -433,7 +439,7 @@ class LowBandMixin:
                 break
             await self._flush_dirty(st, [k])
             try:
-                await self.cold_handoff.req(st, "POST", f"/slots/{k}?action=erase", {})
+                await self.cold_handoff.req(st, "POST", slot_op_path("erase", k), {})
             except Exception as ex:   # noqa: BLE001
                 log.info("sessao: erase do slot %s em %s falhou (%s)", k, st.cfg.name, type(ex).__name__)
                 raise RuntimeError("unified KV erase did not reach a verified terminal result") from ex

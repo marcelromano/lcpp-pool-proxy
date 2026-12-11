@@ -52,6 +52,16 @@ class BackendState:
         self.dirty_epoch: dict[int, str | None] = {}  # t1856: slot sujo -> epoch da engine vista ao sujar
         self.engine_epoch: str | None = None      # t1856: ultima epoch autenticada observada da engine
         self.slot_busy: set[int] = set()     # slots reservados por pedidos low em curso
+        # t2869: amostra classificada como CARGA (`503 Loading model`). `loading_since` e' o
+        # monotonic da primeira amostra de carga; `loading_noted` guarda a transicao ja'
+        # logada (uma vez por episodio) e `loading_expired` marca que passou de
+        # `settings.loading_max_s` — dali em diante volta a contar como falha.
+        self.loading_since: float | None = None
+        self.loading_noted = False
+        self.loading_expired = False
+        # t2869: progresso de carga quando a fonte existe (router mode: `GET /models` ->
+        # `data[].status.progress`). `None` = sem fonte (llama-server simples).
+        self.health_progress: float | None = None
 
     @property
     def paused(self) -> bool:
@@ -372,6 +382,10 @@ class Pool:
         was_down = not st.healthy
         st.fails = 0
         st.healthy = True
+        # t2869: uma amostra boa fecha o episodio de carga (o `App` loga a transicao antes).
+        st.loading_since = None
+        st.loading_noted = False
+        st.loading_expired = False
         self.last_ok_at[name] = self.clock()
         if was_down or name in self.health_transition:
             self._health_transition(st, "ok", reason, 0)
@@ -381,7 +395,8 @@ class Pool:
 
         Aditivo e sem chave de conteudo: `state`/`reason`/`streak`/`absent_after`/
         `absent_hold_s`/`last_ok_s`, exatamente como o `/stats` publica o `last_transition`
-        do coletor da ponte.
+        do coletor da ponte. t2869 acrescenta `loading_s` (idade do episodio de carga, ou
+        `None`): carga legitima nao muda o `state` — ela nao e' falha — mas fica visivel.
         """
         now = self.clock()
         out: dict[str, dict] = {}
@@ -394,5 +409,9 @@ class Pool:
             tr["absent_after"] = int(self.s.health_failures)
             tr["absent_hold_s"] = float(getattr(self.s, "health_absent_hold_s", 0.0) or 0.0)
             tr["last_ok_s"] = None if last_ok is None else round(max(0.0, now - last_ok), 1)
+            # t2869: idade do episodio de carga (`None` = nao esta' carregando). A placa
+            # continua `held`/`ok` — carga nao e' falha —, mas o guard precisa ver o tempo.
+            since = getattr(st, "loading_since", None)
+            tr["loading_s"] = None if since is None else round(max(0.0, now - since), 1)
             out[name] = tr
         return out

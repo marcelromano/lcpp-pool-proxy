@@ -49,6 +49,7 @@ from typing import Any, Callable, Mapping
 
 from . import state_contract
 from .authdiag import env_key, observer as auth_observer, sent_key_of
+from .engine import SLOTS, slot_op_path
 from .kv import snapshot as snaps
 from .config import (AdmissionCfg, HandoffV4Cfg, ParkModeCfg, PlacementCfg, ProductCfg,
                      UnitCfg, UnitModePolicy, UnitsCfg)
@@ -194,6 +195,33 @@ class Admission:
 
 # ---- placement / lease ---------------------------------------------------
 
+
+def preset_overflow_product(products: Mapping[str, Any], product: str | None,
+                            tokens: int) -> str | None:
+    """t2839: produto do preset LONGO do mesmo alias, para um pedido acima do preset padrao.
+
+    Le `products[product].preset_overflow` (`{above_tokens: N, product: <alvo>}`) e devolve
+    `<alvo>` quando `tokens > N` (o `prompt + max_tokens` estimado da admissao), senao `None`.
+    Funcao pura de proposito: e' a decisao que dispensa o SEGUNDO alias na fachada (o cliente
+    pede sempre o mesmo nome e o pool escolhe o perfil pelo tamanho do pedido) e a que precisa
+    ser testavel sem router, sem setup e sem placa. Inerte sem o bloco (config antiga).
+    """
+    cfg = products.get(product or "")
+    if cfg is None:
+        return None
+    ov = getattr(cfg, "preset_overflow", None)
+    if not ov:
+        return None
+    try:
+        above = int(ov.get("above_tokens") or 0)
+        tokens = int(tokens)
+    except (AttributeError, TypeError, ValueError):
+        return None
+    if above <= 0 or tokens <= above:
+        return None
+    return str(ov.get("product") or "") or None
+
+
 @dataclass(frozen=True)
 class Placement:
     """Um produto servido por um backend sobre um conjunto de unidades."""
@@ -312,6 +340,15 @@ class ParkOps:
     async def transfer_state(self, source: str, target: str, tokens: int,
                              model: str = "", timeout: float = 180.0) -> bool:
         raise NotImplementedError
+
+    async def prefetch(self, backend: str) -> bool:
+        """Aquece o page cache do GGUF do `backend` no CT de destino (t2841).
+
+        Opcional por desenho: e' otimizacao de tempo de partida, nunca pre-requisito da
+        troca. O default (`False`) mantem vivos os duplos de `ParkOps` que nao a
+        implementam.
+        """
+        return False
 
     @property
     def controls_engines(self) -> bool:
@@ -464,8 +501,51 @@ class UnitRouter:
                     return pl.product
         return None
 
+    def preset_overflow(self, product: str | None, tokens: int) -> str | None:
+        """t2839: preset LONGO do MESMO alias para um pedido que nao cabe no padrao.
+
+        Delega para `preset_overflow_product` (funcao pura, testavel sem router). A
+        resolucao acontece UMA vez, na admissao (`routing.admission._chat_scheduled`), antes
+        de olhar setup/placa: daqui para frente e' um pedido normal do produto do preset
+        longo, e o perfil `on_demand` DELE faz a troca (`hold`) e devolve o parque pela
+        ociosidade (t2826). Inerte sem o bloco `products.<p>.preset_overflow`.
+        """
+        return preset_overflow_product(self.products, product, tokens)
+
+    def is_any_loaded(self, product: str | None) -> bool:
+        """O produto e' um PSEUDO-produto `any_loaded` (t2689)?
+
+        Ele nao tem placa: `ProductCfg.any_loaded` diz que a admissao deve resolve-lo para o
+        produto da placa **mais ociosa ja carregada** do setup ativo. E' o alias do auxiliar
+        de aprovacao (Hermes smart): pedido assim nunca espera troca de setup nem cria
+        demanda de `on_demand`.
+        """
+        pcfg = self.products.get(product) if product else None
+        return bool(pcfg is not None and getattr(pcfg, "any_loaded", False))
+
     def unit_product(self, unit: str) -> str | None:
         return self._unit_products.get(unit)
+
+    def fallback_products(self, product: str | None) -> tuple[str, ...]:
+        """F-421/t2523: produtos que podem servir `product` fora do setup ativo.
+
+        Lista da config (`units.products.<p>.fallback_products`), validada no `config/`
+        (produto declarado, diferente de si). Vazia = comportamento anterior (503
+        `setup_unavailable`). Um passo so': quem decide trocar de setup continua sendo o
+        scheduler/`on_demand`, nunca uma chamada auxiliar.
+        """
+        if not product:
+            return ()
+        pcfg = self.products.get(product)
+        if pcfg is None:
+            return ()
+        return tuple(p for p in (getattr(pcfg, "fallback_products", ()) or ())
+                     if p and p != product)
+
+    def route_chain(self, model: str | None) -> tuple[str | None, tuple[str, ...]]:
+        """Alias do cliente -> (produto, fallbacks) numa leitura so' (F-421/t2523)."""
+        produto = self.product_of(model)
+        return produto, self.fallback_products(produto)
 
     def snapshot(self) -> dict:
         mode_cfg = self.cfg.modes.get(self.mode or "")
@@ -591,10 +671,25 @@ class UnitRouter:
             active = {pl.backend for pl in placements if pl.backend in running}
             if len(active) > score:
                 best, score = name, len(active)
+        declared = self.cfg.default_mode
+        # t2635 (F-522): o setup DECLARADO ganha sempre que ele inteiro esta' de pe.
+        #
+        # O defeito que isto fecha: o score e' "quantos backends do modo estao em
+        # `running`" e, no boot, `running_backends()` ainda devolve tudo que o health
+        # default marca saudavel (as sondas nao rodaram). Com os modos multi-placa do
+        # Inkling (`S-INK-AMD`/`S-INK-3` tem 3 placements contra 2 do `S-MIX`), o modo de
+        # 3 placements vencia o desempate e o pool passava a se declarar `S-INK-AMD` num
+        # parque que esta' em `S-MIX` — e ai o 35B saia do conjunto de boards (503 em
+        # producao) sem ninguem ter pedido a troca. Regra nova: se TODOS os placements do
+        # declarado estao de pe, e' ele — setup alternativo so' rotula quando de fato
+        # substituiu alguma placa do declarado (que e' o que `switch_setup` faz).
+        if declared in self.modes:
+            d_all = {pl.backend for pl in self.modes[declared]}
+            if d_all and d_all <= running:
+                best, score = declared, len(d_all & running)
         # t2155: desempate pelo modo declarado. Modos funcionalmente identicos (ex.: `M-sep`
         # e `S-AG` com os mesmos dois placements) empatavam no numero de placas de pe e o
         # primeiro do YAML (`M-sep`) rotulava o `/stats` e as metricas do setup ativo.
-        declared = self.cfg.default_mode
         if score > 0 and declared in self.modes:
             d_active = {pl.backend for pl in self.modes[declared] if pl.backend in running}
             if len(d_active) == score:
@@ -1171,6 +1266,10 @@ class UnitRouter:
             raise HandoffRejected("modo do parque nao sincronizado")
         if tokens < h.min_tokens:
             raise HandoffRejected(f"prompt abaixo do minimo ({tokens} < {h.min_tokens})")
+        pc = h.per_product.get(product)
+        limit = pc.handoff_max_tokens if pc else 0
+        if limit and tokens > limit:
+            raise HandoffRejected(f"handoff_max_tokens:{tokens}>{limit}")
         cands = [pl for pl in self._mode_placements() if pl.product == product]
         if not cands:
             raise HandoffRejected(f"produto {product} fora do modo {self.mode}")
@@ -1315,7 +1414,7 @@ class SlotStateStore:
             return None
 
     async def _slots(self, st, model: str) -> list[dict]:
-        slots = await self.app.cold_handoff.req(st, "GET", "/slots", slot_model=model or None)
+        slots = await self.app.cold_handoff.req(st, "GET", SLOTS, slot_model=model or None)
         return slots if isinstance(slots, list) else []
 
     @staticmethod
@@ -1352,6 +1451,23 @@ class SlotStateStore:
         if metrics is not None:
             metrics._safe(metrics.unit_state, backend, "save", f"refused:{why.split()[0]}")
             metrics._safe(metrics.scheduler_vault_save, "refused", self._refusal_reason(why))
+
+    def _skip_empty_save(self, backend: str, slot: int | None,
+                         session_id: str | None = None) -> None:
+        """t2520: o engine diz que o slot esta VAZIO — nao ha save a fazer.
+
+        Diferente de `_refuse_save`: recusa e' "pedi e nao deu" (conta no
+        `pool_scheduler_vault_saves_total{result="refused"}`, que e' alerta); este e'
+        "nao havia o que salvar". O contador proprio e' `unit_state_ops_total{op="save",
+        result="empty"}` e o journal sai em INFO — em 01/12 a linha de WARNING aparecia a
+        cada 10-20 s no 27B sem nada de errado com o cofre.
+        """
+        log.info("units: save de %s slot %s ignorado: o engine diz slot vazio (kv_vazio; "
+                 "nada a gravar; sessao=%s)", backend, "-" if slot is None else slot,
+                 session_id or "-")
+        metrics = getattr(self.app, "metrics", None)
+        if metrics is not None:
+            metrics._safe(metrics.unit_state, backend, "save", "empty")
 
     def _vault_tokens(self, session_id: str | None) -> int:
         """Ultimo recurso do `tokens`: o que o cofre ja registrou para a sessao (t2395).
@@ -1425,6 +1541,16 @@ class SlotStateStore:
                 tokens = self._vault_tokens(session_id)
                 source = "vault" if tokens > 0 else source
             if tokens <= 0:
+                # t2520: `kv_vazio` NAO e' recusa, e' dado. O engine afirma que o KV do
+                # slot esta vazio (slot restaurado que a engine largou, `--cache-ram` sob
+                # pressao, restart sem troca de epoch). Tentar salvar isso virava a linha
+                # de WARNING `sem_tokens (kv_vazio: ...)` a cada troca de slot do 27B em
+                # 01/12 e, no despejo, o 503 de `park_failed`. Aqui o save e' **ignorado**
+                # com motivo proprio (`empty`), sem `refused` e sem alerta: nao ha bytes a
+                # gravar e a sessao segue fria (o pedido nao morre por isso).
+                if source == "kv_vazio":
+                    self._skip_empty_save(backend, slot, session_id)
+                    return None
                 self._refuse_save(
                     backend, slot,
                     f"sem_tokens ({source}: slot restaurado sem tarefa e sem kv_capacity)",
@@ -1436,15 +1562,22 @@ class SlotStateStore:
             slot = int(slot)
         else:
             best = None
+            vazio_conhecido = False
             for s in slots:
                 if not isinstance(s, dict) or s.get("is_processing"):
                     continue
                 n, _src = slot_tokens(s)
+                if n <= 0 and _src == "kv_vazio":
+                    vazio_conhecido = True
                 if n < self.min_tokens:
                     continue
                 if best is None or n > best[1]:
                     best = (int(s["id"]), n, _src)
             if best is None:
+                if vazio_conhecido:
+                    # t2520: so' havia slot que o engine diz vazio -> nada a salvar.
+                    self._skip_empty_save(backend, None, session_id)
+                    return None
                 self._refuse_save(backend, None,
                                   f"nenhum_slot_ocioso_com >= {self.min_tokens} tokens",
                                   session_id)
@@ -1469,7 +1602,7 @@ class SlotStateStore:
             meta["session_id"] = session_id
         try:
             resp = await self.app.cold_handoff.req(
-                st, "POST", f"/slots/{slot}?action=save", {"filename": filename},
+                st, "POST", slot_op_path("save", slot), {"filename": filename},
                 publish=publish, slot_model=model or None, metadata=meta)
         except Exception as exc:      # noqa: BLE001 - save recusado nao vira erro do pedido
             self._refuse_save(backend, slot, f"save_recusado ({type(exc).__name__})", session_id)
@@ -1515,7 +1648,7 @@ class SlotStateStore:
             meta["session_id"] = owner
         try:
             await self.app.cold_handoff.req(
-                st, "POST", f"/slots/{dst_slot}?action=restore",
+                st, "POST", slot_op_path("restore", dst_slot),
                 {"filename": state["filename"]}, publish=publish,
                 slot_model=state.get("model") or model or None, metadata=meta)
         except Exception as exc:      # noqa: BLE001
@@ -1533,7 +1666,7 @@ class SlotStateStore:
             return False
         try:
             await self.app.cold_handoff.req(
-                st, "POST", f"/slots/{int(slot)}?action=erase", {},
+                st, "POST", slot_op_path("erase", int(slot)), {},
                 slot_model=model or None,
             )
             return True
@@ -1555,7 +1688,7 @@ class EngineActuator:
     `switch_setup` faz rollback e devolve `False`.
     """
 
-    _ACTIONS = ("start", "stop", "is-active")
+    _ACTIONS = ("start", "stop", "is-active", "prefetch")
 
     def __init__(self, cfg: Any, clock: Callable[[], float] = time.monotonic) -> None:
         self.cfg = cfg
@@ -1611,6 +1744,23 @@ class EngineActuator:
                  self.clock() - t0, f" ({text[-200:]})" if text else "")
         return ok
 
+    def prefetch_argv(self, backend: str) -> list[str] | None:
+        """argv do `prefetch` de `backend` (mesma forma de `unit <action> <unit>`)."""
+        return self.argv("prefetch", backend)
+
+    async def prefetch(self, backend: str) -> bool:
+        """Aquece o GGUF do `backend` no page cache do CT (t2841; nao muda estado).
+
+        `engine-ctl unit prefetch <unit>` resolve os `*_MODEL=` da unit, le com
+        `nice`/`ionice` e tem teto proprio; rc 3 = teto estourado (parcial), que aqui e'
+        um aviso, nao uma falha. Nada disto toca a engine: a troca nunca depende disto.
+        """
+        ok = await self.run("prefetch", backend)
+        if not ok:
+            log.warning("units: prefetch de %s nao aquecido (%s); a troca segue",
+                        backend, self.last_error or "rc!=0")
+        return ok
+
 
 class PoolParkOps(ParkOps):
     """Adapter do router de unidade para o `App` do pool (producao, sem deploy obrigatorio).
@@ -1642,6 +1792,11 @@ class PoolParkOps(ParkOps):
         self._present: dict[str, bool] = {}
         self._fence: dict[str, float] = {}        # drain_until anterior ao nosso fence
         self._fence_value: dict[str, float] = {}  # valor do NOSSO fence
+        # t2841: quando o prefetch do GGUF foi feito, por backend (dedupe do `activate`):
+        # instante da TENTATIVA e resultado (t2844) — falha tambem deduplica.
+        self._prefetched: dict[str, float] = {}
+        self._prefetch_ok: dict[str, bool] = {}
+        self._prefetch_ttl_s = 120.0
         self._model_products: dict[tuple[str, str], str] = {}
         if cfg is not None:
             backends_by_unit = backends_by_unit or units_backends(cfg)
@@ -1717,21 +1872,179 @@ class PoolParkOps(ParkOps):
         `app._check` atualiza `pool.states` e (se o backend tem board) o scheduler na
         hora, sem esperar o ciclo de `health_interval_s`: a troca de setup nao paga 10 s
         de atraso por transicao.
+
+        t2841: na DESCIDA este caminho nao e' mais o do stop proprio — com a engine morta
+        cada amostra custa o `health_timeout_s` inteiro (5 s) e a histerese pede 2, ou seja
+        12,5 s de ocio por troca (t2839 §1.3). Quem fomos NOS que paramos usa
+        `_announce_stopped` + `_wait_unit_inactive` (systemd, nao /health).
+
+        t2869: o prazo deixa de ser cego. Cada **progresso novo** na amostra (`Health.progress`,
+        fonte = `GET /models` do router mode) empurra o deadline por mais `timeout`, com um
+        teto absoluto (`settings.start_timeout_max_s`, `-1` = 3 x `timeout`, `0` = sem teto).
+        Sem fonte de progresso (llama-server simples), a unica prova aceita e' a amostra
+        `loading` — e ela estica o prazo **uma unica vez**, como o llama-swap faz.
         """
         st = self.app.pool.states.get(backend)
         if st is None:
             return False
-        deadline = time.monotonic() + max(0.1, float(timeout))
+        intervalo = max(0.1, float(timeout))
+        inicio = time.monotonic()
+        deadline = inicio + intervalo
+        teto = self._wait_ceiling(intervalo, inicio)
+        ultimo_progresso = getattr(st, "health_progress", None)
+        loading_esticou = False
         while True:
+            sample = None
             with contextlib.suppress(Exception):
-                await self.app._check(st)
+                sample = await self.app._check(st)
             if bool(st.healthy) is bool(up):
                 return True
-            if time.monotonic() >= deadline:
-                log.warning("units: backend %s nao ficou %s em %.0fs",
-                            backend, "saudavel" if up else "parado", timeout)
+            agora = time.monotonic()
+            progresso = getattr(sample, "progress", None)
+            esticou = False
+            if progresso is not None and progresso != ultimo_progresso:
+                ultimo_progresso = progresso          # avançou: prova de vida, nao de trave
+                esticou = True
+            elif (progresso is None and not loading_esticou
+                  and getattr(st, "loading_since", None) is not None):
+                loading_esticou = True                # sem fonte: a propria carga conta, uma vez
+                esticou = True
+            if esticou:
+                novo = agora + intervalo
+                if teto is not None:
+                    novo = min(novo, teto)
+                if novo > deadline:
+                    deadline = novo
+                    log.info("units: backend %s progredindo (progress=%s): prazo da espera "
+                             "esticado ate %.0fs do inicio", backend, progresso,
+                             deadline - inicio)
+            if agora >= deadline:
+                log.warning("units: backend %s nao ficou %s em %.0fs (prazo final %.0fs)",
+                            backend, "saudavel" if up else "parado", intervalo,
+                            deadline - inicio)
                 return False
-            await asyncio.sleep(1.0)
+            # polling de 1 s (como antes), mas nunca dorme alem do prazo que sobrou.
+            await asyncio.sleep(max(0.05, min(1.0, deadline - agora)))
+
+    def _wait_ceiling(self, intervalo: float, inicio: float) -> float | None:
+        """Teto ABSOLUTO (time.monotonic) do prazo que estica com progresso (t2869).
+
+        `settings.start_timeout_max_s`: `-1` (default) = 3 x o prazo da propria espera,
+        `0` = sem teto (so' o progresso manda), `> 0` = segundos desde o inicio da espera.
+        Tolerante a `App` de teste sem `cfg` (os dublês de `units` montam so' `pool`).
+        """
+        settings = getattr(getattr(self.app, "cfg", None), "settings", None)
+        cfg = getattr(settings, "start_timeout_max_s", -1.0)
+        try:
+            valor = float(cfg)
+        except (TypeError, ValueError):
+            valor = -1.0
+        if valor < 0:
+            valor = 3.0 * intervalo
+        elif valor == 0:
+            return None
+        return inicio + valor
+
+    async def _announce_stopped(self, backend: str, reason: str = "unit_stop") -> None:
+        """Marca o backend `absent` na hora: o stop foi NOSSO, e' evidencia (t2841).
+
+        A histerese de saude (`health_failures` amostras + `health_absent_hold_s`) existe
+        para duvidar de uma queda que nao entendemos (rede, restart de 1-3 s). Depois de
+        um `engine-ctl unit stop` com rc 0 nao ha' duvida a resolver: `hard=True` derruba
+        agora e invalida a ultima amostra boa (senao a proxima leitura ressuscitava a
+        engine que a gente mesmo parou). Queda ALHEIA continua na regra de amostras.
+        """
+        st = self.app.pool.states.get(backend)
+        if st is None:
+            return
+        with contextlib.suppress(Exception):
+            self.app.pool.mark_failure(st, hard=True, reason=reason)
+        scheduler = getattr(self.app, "scheduler", None)
+        if scheduler is not None and backend in getattr(scheduler, "boards", {}):
+            with contextlib.suppress(Exception):
+                await scheduler.collect_board_health(backend, http_ok=False)
+
+    async def _wait_unit_inactive(self, backend: str, timeout: float) -> bool:
+        """True quando a unit do `backend` nao esta' mais ativa (`systemctl is-active`).
+
+        t2841: a confirmacao da descida e' do systemd (uma chamada, ~0,2 s), nao uma
+        amostra de `/health` que espera o timeout inteiro para descobrir que o processo
+        morreu. O `is-active` e' fail-closed na direcao certa: se a sonda falhar, quem
+        recusa a troca e' o `start` seguinte (rc != 0), que ja' faz rollback.
+        """
+        if self.actuator is None:
+            return True
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        while True:
+            if not await self.actuator.run("is-active", backend):
+                return True
+            if time.monotonic() >= deadline:
+                log.warning("units: unit de %s ainda ativa %.0fs depois do stop",
+                            backend, timeout)
+                return False
+            await asyncio.sleep(0.2)
+
+    async def prefetch(self, backend: str) -> bool:
+        """Aquece o GGUF do `backend` no page cache do CT de destino (t2841).
+
+        Medido na t2839 §3: a MESMA carga do Inkling custa 19,9 s com o arquivo frio e
+        4,5-6,3 s com ele em cache; os 11,4 GB cabem nos segundos que a troca ja' passa
+        sem GPU. Dedupe por `_prefetch_ttl_s` para o `switch_setup` poder pedir o prefetch
+        no comeco da troca e o `activate` repetir a chamada sem ler o arquivo duas vezes.
+
+        A TENTATIVA entra no dedupe, nao so' o sucesso (t2844): no aceite da t2841 a
+        leitura falhou (rc 1, 2,5 s) na fase 3 e o `activate` repetiu a mesma leitura
+        2,5 s depois — mesma unit, mesma troca, duas chamadas. Otimizacao que falhou
+        nao fica melhor insistindo dentro da mesma janela; o TTL deixa a proxima troca
+        tentar de novo.
+        """
+        if not self.controls_engines:
+            return False
+        if self.actuator.engine_for(backend) is None:
+            return False
+        key = self._prefetch_key(backend)
+        now = time.monotonic()
+        last = self._prefetched.get(key)
+        if last is not None and now - last <= self._prefetch_ttl_s:
+            return bool(self._prefetch_ok.get(key, False))
+        t0 = time.monotonic()
+        # registra a tentativa ANTES de rodar: o dedupe vale tambem para o que esta' em
+        # voo (duas chamadas simultaneas da mesma unit) e para o que vai falhar.
+        self._prefetched[key] = now
+        self._prefetch_ok[key] = False
+        try:
+            ok = await self.actuator.prefetch(backend)
+        except Exception as exc:          # noqa: BLE001 - prefetch nunca derruba a troca
+            log.warning("units: prefetch de %s falhou (%s); a troca segue",
+                        backend, type(exc).__name__)
+            return False
+        seconds = time.monotonic() - t0
+        self._prefetch_ok[key] = bool(ok)
+        log.info("units: prefetch %s %s em %.1fs", backend, "aquecido" if ok else "nao aquecido",
+                 seconds)
+        return ok
+
+    def _prefetch_key(self, backend: str) -> str:
+        """Chave do dedupe do prefetch: a UNIT (host+unit), nao o backend do pool.
+
+        O custo e' a leitura do arquivo no CT, entao dois backends que apontam para a
+        mesma unit nao podem gerar duas leituras na mesma troca (t2844).
+        """
+        eng = self.actuator.engine_for(backend)
+        return f"{getattr(eng, 'host', '')}|{getattr(eng, 'unit', '')}"
+
+    def forget_prefetch(self, backend: str) -> None:
+        """Esquece o registro de prefetch da unit do `backend` (fim de ciclo de vida).
+
+        O page cache nao "desaquece" por decisao nossa: um 13 GB lido ha 30 s continua
+        em cache depois do stop (t2844). Por isso o `deactivate` NAO invalida — a fase 3
+        da troca corrente prefaz o destino ANTES do stop e uma segunda leitura no
+        `activate` era 2,6 s jogados fora. Quem invalida e' este metodo, no fim do
+        `activate` (engine nova no ar) e no TTL de `_prefetch_ttl_s`.
+        """
+        key = self._prefetch_key(backend)
+        self._prefetched.pop(key, None)
+        self._prefetch_ok.pop(key, None)
 
     async def activate(self, backend: str, model: str = "") -> None:
         st = self.app.pool.states.get(backend)
@@ -1745,11 +2058,18 @@ class PoolParkOps(ParkOps):
             # se o operador drenou durante o nosso fence, o drain dele vale
         if self.controls_engines:
             cfg = self.actuator.cfg
+            # t2841: aquece o GGUF ANTES do start (o `switch_setup` ja' disparou isto no
+            # comeco da troca; aqui e' a rede de seguranca para quem chama `activate`
+            # direto e o dedupe evita a segunda leitura).
+            await self.prefetch(backend)
             if not await self.actuator.run("start", backend):
                 raise BlockUnavailable(f"{backend}: atuador nao subiu a engine "
                                        f"({self.actuator.last_error})")
             if not await self._wait_backend(backend, up=True, timeout=cfg.start_timeout_s):
                 raise BlockUnavailable(f"{backend}: engine nao ficou saudavel")
+            # o backend voltou: o page cache recem-aquecido nao serve de prova para o
+            # proximo ciclo de vida (uma troca futura pode acontecer com o arquivo frio).
+            self.forget_prefetch(backend)
         manager = self.app.modes.get(backend)
         if manager is not None and model:
             target = manager.mode_for(model)
@@ -1770,7 +2090,13 @@ class PoolParkOps(ParkOps):
             if not await self.actuator.run("stop", backend):
                 raise UnitError(f"{backend}: atuador nao parou a engine "
                                 f"({self.actuator.last_error})")
-            await self._wait_backend(backend, up=False, timeout=cfg.stop_timeout_s)
+            # t2841: o stop foi nosso => `absent` na hora + confirmacao no systemd. Antes
+            # disto a troca esperava 2 amostras de `/health` (12,5 s de ocio em TODA troca).
+            # t2844: NAO esquece o prefetch aqui. A fase 3 da troca corrente prefaz o
+            # destino antes deste stop, e quando o MESMO backend troca de produto
+            # (stop + start na mesma troca) o `activate` reaquecia o arquivo recem-lido.
+            await self._announce_stopped(backend)
+            await self._wait_unit_inactive(backend, timeout=cfg.stop_timeout_s)
 
     # -- estado de sessao ----------------------------------------------
     async def save_state(
@@ -1835,6 +2161,66 @@ async def _gguf_sha256(app, path: str) -> str:
     raise RuntimeError("gguf sha256 indisponivel no cache")
 
 
+async def _engine_model_sha(app, engine_path: str, fallback: str) -> tuple[str, str]:
+    """`(sha256, caminho)` do GGUF **que a engine carregou** (t2616/C10).
+
+    `engine_path` = `model_path` que o engine publica em `/props`; `fallback` = o caminho
+    montado read-only no pool (`handoff_gguf_path`). O sha sai do arquivo que o pool CONSEGUE
+    ler: se o path da engine existir localmente (mesmo mount), e' ele que manda; senao o
+    fallback, que a config afirma ser o mesmo arquivo. Devolve `("", fallback)` quando nao
+    houver como provar — quem chama decide entre recusar (`require`) e seguir na config.
+    """
+    for caminho in (engine_path, fallback):
+        if not caminho:
+            continue
+        try:
+            import os
+
+            if not os.path.exists(caminho):
+                continue
+            return await _gguf_sha256(app, caminho), caminho
+        except Exception:                     # noqa: BLE001 - proximo candidato
+            continue
+    return "", fallback
+
+
+def _engine_identity(cfg, props: dict) -> dict | None:
+    """Prova de identidade da ponta lida do `/props` (t2616/C10).
+
+    Devolve `{"model_path", "ctx_slot", "np", "proof"}` com `proof` em `"engine"` (a engine
+    publicou `model_path`), `"partial"` (publicou ctx/slots mas nao o path) ou `None` quando o
+    `/props` nao prova nada. `ctx_slot` real = `n_ctx_slot` do `ik_llama`; senao `n_ctx // n_slots`
+    (o `llama-server` de linha publica `default_generation_settings.n_ctx` por slot).
+    """
+    if not isinstance(props, dict) or not props:
+        return None
+    raw = props.get("model_path")
+    model_path = raw.strip() if isinstance(raw, str) else ""
+    slot = props.get("default_generation_settings")
+    n_ctx_slot = 0
+    for campo in ("n_ctx_slot",):
+        valor = props.get(campo)
+        if type(valor) is int and valor > 0:
+            n_ctx_slot = int(valor)
+    if n_ctx_slot <= 0 and isinstance(slot, dict):
+        n_ctx = slot.get("n_ctx")
+        if type(n_ctx) is int and n_ctx > 0:
+            n_ctx_slot = int(n_ctx)
+    np_real = 0
+    for campo in ("n_slots",):
+        valor = props.get(campo)
+        if type(valor) is int and valor > 0:
+            np_real = int(valor)
+    if n_ctx_slot <= 0 and np_real > 0:
+        total = props.get("n_ctx")
+        if type(total) is int and total > 0:
+            n_ctx_slot = int(total) // max(1, np_real)
+    proof = "engine" if model_path else ("partial" if n_ctx_slot else None)
+    if proof is None:
+        return None
+    return {"model_path": model_path, "ctx_slot": n_ctx_slot, "np": np_real, "proof": proof}
+
+
 async def endpoint_facts(app, backend: str, model: str = "") -> EndpointFacts | None:
     """Identidade de uma ponta para o handoff: nunca vem da config, sempre do engine.
 
@@ -1870,14 +2256,69 @@ async def endpoint_facts(app, backend: str, model: str = "") -> EndpointFacts | 
         observe = auth_observer(backend=cfg.name, key=sent_key,
                                 engine_epoch=lambda: getattr(st, "engine_epoch", None))
         state = await state_contract.discover(request, client, observe=observe)
-        sha = await _gguf_sha256(app, cfg.handoff_gguf_path)
+        # t2616/C10: a identidade sai do ENGINE quando ele a publica, nao so' da config.
+        modo = str(getattr(cfg, "handoff_engine_identity", "off") or "off")
+        prova = _engine_identity(cfg, state.get("props") or {})
+        if modo != "off":
+            recusa = _identity_refusal(modo, cfg, prova)
+            if recusa:
+                log.warning("units: identidade de %s recusada (%s): a engine nao provou o "
+                            "modelo/ctx que a config declara; handoff e migracao ficam "
+                            "recusados (t2616/C10)", backend, recusa)
+                return None
+        engine_path = str((prova or {}).get("model_path") or "")
+        sha = ""
+        if engine_path and engine_path != cfg.handoff_model_path and modo == "off":
+            # sem prova exigida, um path divergente nao muda o comportamento anterior
+            engine_path = ""
+        if modo != "off" and engine_path:
+            sha, _ = await _engine_model_sha(app, engine_path, cfg.handoff_gguf_path)
+        if not sha:
+            sha = await _gguf_sha256(app, cfg.handoff_gguf_path)
+        ctx_slot = cfg.ctx_max or cfg.kv_unified_ctx
+        np_slots = max(1, cfg.np)
+        if modo != "off" and prova:
+            if prova.get("ctx_slot"):
+                ctx_slot = int(prova["ctx_slot"])
+            if prova.get("np"):
+                np_slots = max(1, int(prova["np"]))
     except Exception as exc:          # noqa: BLE001 - sem identidade nao ha handoff
         log.info("units: identidade de %s indisponivel (%s)", backend, type(exc).__name__)
         return None
     return EndpointFacts(
-        model_path=cfg.handoff_model_path, gguf_sha256=sha,
+        model_path=(engine_path or cfg.handoff_model_path), gguf_sha256=sha,
         state_contract=state["state_contract"],
-        ctx_slot=cfg.ctx_max or cfg.kv_unified_ctx, np=max(1, cfg.np),
+        ctx_slot=ctx_slot, np=np_slots,
         cache_type_k=cfg.handoff_preset.get("cache-type-k") or "q8_0",
         cache_type_v=cfg.handoff_preset.get("cache-type-v") or "q4_0",
         engine_epoch=str(state.get("engine_epoch") or ""))
+
+
+def _identity_refusal(modo: str, cfg, prova: dict | None) -> str:
+    """Motivo pelo qual a prova de identidade do engine NAO serve ("" = serve) — t2616/C10.
+
+    `require` e' fail-closed: sem `model_path` da engine igual ao que a config declara (nome do
+    arquivo; o diretorio pode mudar entre CTs, o ARQUIVO nao), ou com ctx/slot real MENOR que o
+    configurado, a ponta nao prova o que promete e o `endpoint_facts` devolve `None`. `prefer`
+    aceita qualquer prova parcial e cai na config no que faltar.
+
+    Por que pelo basename do arquivo: `model_path` e' o caminho DENTRO da engine (`/models/...`)
+    e a config declara o mesmo arquivo no pool; dois quants diferentes do mesmo modelo tem nomes
+    diferentes, dois paths do mesmo arquivo tem o mesmo nome. O sha256 continua sendo o gate
+    entre as duas pontas (`check_v4_compatibility`).
+    """
+    nome_cfg = str(getattr(cfg, "handoff_model_path", "") or "").replace("\\", "/").rsplit("/", 1)[-1]
+    if prova is None:
+        return "props_sem_identidade" if modo == "require" else ""
+    if modo == "prefer":
+        return ""
+    nome_engine = str(prova.get("model_path") or "").replace("\\", "/").rsplit("/", 1)[-1]
+    if not nome_engine:
+        return "engine_sem_model_path"
+    if nome_cfg and nome_engine != nome_cfg:
+        return f"engine_model_path_mismatch:{nome_engine}!={nome_cfg}"
+    raio = int(prova.get("ctx_slot") or 0)
+    esperado = int(getattr(cfg, "ctx_max", 0) or getattr(cfg, "kv_unified_ctx", 0) or 0)
+    if esperado and raio and raio < esperado:
+        return f"engine_ctx_slot_insuficiente:{raio}<{esperado}"
+    return ""

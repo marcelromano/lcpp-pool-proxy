@@ -12,17 +12,24 @@ from . import clock as clockmod
 from . import config as cfgmod
 from . import shutdown
 from . import schemas
+from . import vault_guard
 from .obs import request_log
 from .obs.canary import CanaryExposure, threshold_from_env
 from .obs.counters import CounterStore
 from .hooks import NullSlotProbe, SlotProbe
 from .http.drain import DrainMixin
+from .http.plan import PlanMixin
 from .http.endpoints import EndpointsMixin
 # Reexports de compatibilidade: o `pool_proxy.app` historico era o dono destes nomes,
 # e testes/bench importam deles ali (a superficie publica nao se move num refactor).
-from .http.proxy import DROP_REQ, INFO_KEY, KvCapacity, ProxyMixin, UpstreamDown, _auth  # noqa: F401
+from .engine import EngineClient, Timeouts
+from .engine import auth_headers as _auth  # noqa: F401 - reexport historico do `pool_proxy.app`
+from .http.proxy import DROP_REQ, INFO_KEY, KvCapacity, ProxyMixin, UpstreamDown  # noqa: F401
 from .http.routes import RoutesMixin
 from .http.setup import SetupMixin
+from .http.vault import VaultPurgeEndpointMixin
+# L1/t2877: espera in-band (200 + SSE de posicao) — dono do writer e do fim do stream.
+from .http.wait_stream import WaitStreamMixin
 from .kv.dirty import DirtyMixin, DirtySnapshotUnavailable
 from .kvtier_boot import TiersMixin
 from .modes import ModeManager
@@ -31,10 +38,12 @@ from .postsave import PRIORITY_KEY
 from .routerctl import RouterCtl
 from .routing.admission import AdmissionMixin, slot_payload  # noqa: F401
 from .routing.handoff_chain import HandoffChain
+from .routing.health import HealthSampleMixin
 from .routing.lowband import LowBandMixin
 from .routing.pool import BackendState, Pool
 from .routing.probe import ProbeResult, ServerSlotProbe
 from .routing.request_info import RequestInfo
+from .sidecars import sidecar_fence
 
 log = logging.getLogger("pool_proxy")
 
@@ -49,15 +58,18 @@ def _json_object_to_schema(raw: bytes, body: dict) -> tuple[bytes, dict]:
                                         "json_schema": {"name": "json_object", "schema": {"type": "object"}}}}
     return json.dumps(body, ensure_ascii=False).encode(), body
 
-class App(TiersMixin, ProxyMixin, DirtyMixin, LowBandMixin, AdmissionMixin,
-          SetupMixin, DrainMixin, RoutesMixin, EndpointsMixin):
+class App(TiersMixin, ProxyMixin, DirtyMixin, LowBandMixin, HealthSampleMixin,
+          WaitStreamMixin, AdmissionMixin, SetupMixin, DrainMixin, PlanMixin, RoutesMixin,
+          EndpointsMixin, VaultPurgeEndpointMixin):
     """Composicao do servico (RESTRUCTURE §4 S16): so' o que e' de composicao.
 
     Rotas/endpoints/middlewares: `http/`; repasse ao engine: `http/proxy.py` (S11);
     admissao de primeiro plano: `routing/admission.py` (S13); faixa low:
     `routing/lowband.py` (S14); ordem dos handoffs: `routing/handoff_chain.py` (S15); KV
-    sujo: `kv/dirty.py` (S12); tiers: `kvtier_boot.py` (F-298). Aqui ficam a construcao
-    dos servicos, o ciclo de vida (`_start`/`_stop`), a saude e a fronteira do pedido."""
+    sujo: `kv/dirty.py` (S12); tiers: `kvtier_boot.py` (F-298); carga legitima do `/health`
+    (`503 Loading model`) e progresso de carga: `routing/health.py` (t2869). Aqui ficam a
+    construcao dos servicos, o ciclo de vida (`_start`/`_stop`), a saude e a fronteira do
+    pedido."""
 
     # default no proprio tipo: testes que montam o App sem __init__ continuam vendo o
     # relogio de sistema (comportamento atual) e scheduler=None.
@@ -81,7 +93,7 @@ class App(TiersMixin, ProxyMixin, DirtyMixin, LowBandMixin, AdmissionMixin,
         self.pool = Pool(cfg)
         from .kvprivacy import KVPrivacy
         self.kv_privacy = KVPrivacy()
-        self.metrics = Metrics()
+        self.metrics = Metrics(gpu_gauges=bool(getattr(cfg.settings, "metrics_gpu_gauges", True)))
         # t2401 item 2: retrato dos contadores em `<estado>/counters.json` (sobrevive ao
         # restart). Opt-in: o processo real (`cli.main`) liga; a suite de testes nao, para
         # um teste nunca herdar contador de outro pelo diretorio de estado compartilhado.
@@ -101,6 +113,13 @@ class App(TiersMixin, ProxyMixin, DirtyMixin, LowBandMixin, AdmissionMixin,
         from .nontext import NonText
         self.nontext = NonText(self)
         self.session: aiohttp.ClientSession | None = None
+        # t2513/S19: o UNICO cliente HTTP de engine. Ele nao abre socket (a sessao acima e'
+        # o dono, criada no boot); aqui ficam URL, cabecalhos, prazos por papel e a
+        # classificacao de falha. `probe`, `cold_handoff`, `routerctl` e o repasse usam este.
+        # Nasce no `__init__` e tambem sob demanda (`engine`), porque alguns testes montam o
+        # `App` por `App.__new__` so' com o que exercitam (S19 nao muda esse contrato).
+        self._engine: EngineClient | None = EngineClient(
+            lambda: self.session, timeouts=Timeouts.from_settings(cfg.settings))
         self._health_task: asyncio.Task | None = None
         # t2409 (t2401 sug. 6): placas cujo `/slots` era ilegivel no reconcile do boot
         # (engine subindo junto com o pool). O laco de saude retoma no primeiro sample bom.
@@ -169,8 +188,23 @@ class App(TiersMixin, ProxyMixin, DirtyMixin, LowBandMixin, AdmissionMixin,
                 )
         from .stt import Stt
         self.stt = Stt(self)
-        if self.scheduler is not None and self.stt.actuator is not None:
-            self.scheduler.before_setup_switch = self.stt.fence
+        # t2654: embedder sob demanda (BGE-M3). Inerte sem `settings.embed.on_demand`:
+        # nenhuma task, nenhuma leitura de placa e o `/v1/embeddings` segue no `nontext`.
+        from .embed import Embed
+        self.embed = Embed(self)
+        # F-106: produtos de midia (TTS/STT/ComfyUI). Inerte sem `settings.media.enabled`:
+        # nenhuma rota, nenhum atuador, nenhuma task.
+        self.media = None
+        if cfg.settings.media.enabled:
+            from .media.service import MediaService
+            self.media = MediaService.from_app(self)
+        # Os DOIS sidecars de GPU derrubam a sua unit antes de uma troca de setup
+        # (`before_setup_switch` e' um hook unico: quem soma e' o combinador).
+        if self.scheduler is not None:
+            combinador = sidecar_fence(self.stt, self.embed, *(
+                [self.media] if self.media is not None else []))
+            if combinador is not None:
+                self.scheduler.before_setup_switch = combinador
         # t1762: escalonador de jobs de teste (D5: in-process). Sem `enabled`, nada existe:
         # nem rotas, nem task, nem leitura de chave.
         self.testjobs = None
@@ -181,6 +215,15 @@ class App(TiersMixin, ProxyMixin, DirtyMixin, LowBandMixin, AdmissionMixin,
         for st in self.pool.states.values():
             if st.cfg.router:
                 st.modes = self.modes[st.cfg.name] = self._make_modes(st)
+
+    @property
+    def engine(self) -> EngineClient:
+        """O cliente unico de engine (S19); criado sob demanda em `App.__new__` de teste."""
+        client = self.__dict__.get("_engine")
+        if client is None:
+            client = self.__dict__["_engine"] = EngineClient(
+                lambda: self.session, timeouts=Timeouts.from_settings(self.cfg.settings))
+        return client
 
     def _make_modes(self, st: BackendState) -> ModeManager:
         pol = st.cfg.mode_policy
@@ -305,6 +348,12 @@ class App(TiersMixin, ProxyMixin, DirtyMixin, LowBandMixin, AdmissionMixin,
         `await`, entao etapa que pode ser cancelada nao cria task antes do ultimo await dela.
         """
         return [
+            # F-424/t2523: o guard de dono unico do cofre e' a PRIMEIRA coisa que o boot
+            # precisa declarar. A degradacao dele e' silenciosa por desenho (o pool segue
+            # servindo), entao a linha `guard: ativo (N dirs)|inativo (motivo)` vai para o
+            # journal e para o `/stats.startup` — e o smoke do `predeploy_gate` reprova
+            # `inativo` quando a config exige cofre.
+            ('guard', self._start_step_guard),
             ('counters', self._start_step_counters),
             ('session', self._start_step_session),
             # t2503/F-298: indice duravel do cofre ANTES de a poda de indices rodar (etapa
@@ -347,6 +396,16 @@ class App(TiersMixin, ProxyMixin, DirtyMixin, LowBandMixin, AdmissionMixin,
 
     # -- etapas (uma funcao por nome de `_start_steps`) ----------------------
 
+    async def _start_step_guard(self):
+        """F-424/t2523: publica a linha de boot do guard no journal e no `/stats.startup`."""
+        estado = vault_guard.status()
+        linha = vault_guard.boot_line(estado)
+        self.startup['guard'] = estado
+        self.startup['guard_line'] = linha
+        log.info("%s", linha)
+        if self.metrics is not None:
+            self.metrics._safe(self.metrics.set_vault_guard, estado)
+
     async def _start_step_counters(self):
         """t2401 item 2: contadores do processo anterior ANTES de qualquer incremento novo."""
         self._restore_counters()
@@ -379,7 +438,7 @@ class App(TiersMixin, ProxyMixin, DirtyMixin, LowBandMixin, AdmissionMixin,
             if restored:
                 log.info("scheduler: cofre recuperou %d sessao(oes) do indice duravel",
                          restored)
-        from .scheduler.vaulttier import check_vault_budget
+        from .scheduler.vaultpolicy import check_vault_budget
         check_vault_budget(self)
 
     async def _start_step_tiers(self):
@@ -406,7 +465,7 @@ class App(TiersMixin, ProxyMixin, DirtyMixin, LowBandMixin, AdmissionMixin,
 
     async def _start_step_probe(self):
         if hasattr(self.probe, "attach"):
-            self.probe.attach(self.session, _auth, self.metrics)
+            self.probe.attach(self.engine, self.metrics)
             await self.probe.detect(self._probe_states())   # capability exp24 no start
 
     async def _start_step_modes_sync(self):
@@ -476,8 +535,11 @@ class App(TiersMixin, ProxyMixin, DirtyMixin, LowBandMixin, AdmissionMixin,
         # t2426/F-099: profundidade efetiva do draft (`draft/rodada`) por modelo no
         # `/metrics`, a partir do registro final do request-log (sem `-lv 5`).
         from .obs import request_log as _rlog
+        # t2616/C12: o mesmo registro final alimenta o custo MEDIDO do prefill frio
+        # (`timings.prompt_ms` dos turnos marcados por `request_log.cold`).
         _rlog.set_response_observer(
-            lambda rec: self.metrics._safe(self.metrics.draft_observe, rec))
+            lambda rec: (self.metrics._safe(self.metrics.draft_observe, rec),
+                         self.metrics._safe(self.metrics.cold_paid_observe, rec)))
 
     async def _start_step_testjobs(self):
         if self.testjobs is not None:
@@ -487,6 +549,8 @@ class App(TiersMixin, ProxyMixin, DirtyMixin, LowBandMixin, AdmissionMixin,
             await self.testjobs.start()
 
     async def _start_step_ready(self):
+        if self.media is not None:
+            self.media.start()
         self._started = True
         self._start_counters()
 
@@ -496,7 +560,7 @@ class App(TiersMixin, ProxyMixin, DirtyMixin, LowBandMixin, AdmissionMixin,
         A reconciliacao e' observacao, mas rodava **antes** de o pool ficar pronto e sem teto:
         um `/slots` que aceita a conexao e nao responde (engine carregando de verdade, LXC
         parado sem RST) prendia o `await` para sempre — foi o que a t2441 viu como instancia
-        de staging "sem bind por >40 s" (`work/t2441/evidence/CT-ID-boot-hang.log`).
+        de staging "sem bind por >40 s" (`work/t2441/evidence/control-host-boot-hang.log`).
 
         Dois prazos, os dois em `units.scheduler.virtual_slots`: `reconcile_timeout_s` por
         leitura (no `slot_view`) e `boot_timeout_s` para o total. Estourar o total devolve 0
@@ -560,46 +624,6 @@ class App(TiersMixin, ProxyMixin, DirtyMixin, LowBandMixin, AdmissionMixin,
     # ---- saude -----------------------------------------------------------
     async def check_all(self) -> None:
         await asyncio.gather(*(self._check(st) for st in self.pool.states.values()))
-
-    async def _check(self, st: BackendState) -> None:
-        reason = "ok"
-        try:
-            async with self.session.get(
-                    st.cfg.url.rstrip("/") + "/health", headers=_auth(st),
-                    timeout=aiohttp.ClientTimeout(total=self.cfg.settings.health_timeout_s)) as r:
-                ok = r.status == 200
-                if not ok:
-                    reason = f"http_{r.status}"
-        except asyncio.TimeoutError:
-            ok = False
-            reason = "timeout"
-        except (aiohttp.ClientError, OSError) as exc:
-            ok = False
-            reason = type(exc).__name__
-        if ok and st.modes is not None and st.modes.broken:
-            return      # router responde mas esta sem o modelo do modo: o ModeManager decide a volta
-        if ok:
-            was_down = not st.healthy
-            if was_down:
-                log.info("backend %s voltou", st.cfg.name)
-            self.pool.mark_ok(st)
-            if st.dirty_fenced:
-                # t1856: backend voltou e a engine/epoch provou reinicio: o KV residente sujo morreu
-                # com o processo. Sem prova (mesma epoch) o fence continua (t1628).
-                await self._release_lost_dirty(st)
-            if was_down and st.cfg.name not in self.tier_backends:
-                # backend voltou: tenta o D2 na hora, sem restart do proxy (t1754)
-                self._schedule_tier_retry()
-        else:
-            # t2416/F-088: a histerese (held/absent) e a transicao (com motivo e streak) ficam no
-            # `Pool.mark_failure`, o MESMO caminho de log do `mark_failure` do pedido; aqui so o
-            # motivo real da amostra (`http_503`, `timeout`, ...) e' passado adiante.
-            self.pool.mark_failure(st, reason=reason)
-        if self.scheduler is not None and st.cfg.name in self.scheduler.boards:
-            await self.scheduler.collect_board_health(st.cfg.name, http_ok=st.healthy)
-            # t2154: fence de manutencao (`/pool/drain`) tambem chega ao scheduler, senao a
-            # afinidade continua mandando pedidos para uma placa drenada (503 no acquire).
-            self.scheduler.sync_drain_fence(st.cfg.name, bool(st.paused))
 
     async def _health_loop(self) -> None:
         while True:
@@ -798,12 +822,17 @@ class App(TiersMixin, ProxyMixin, DirtyMixin, LowBandMixin, AdmissionMixin,
         request[PRIORITY_KEY] = ticket
         try:
             await ticket.wait()
-            return await self._chat_ready(request, raw, body, info)
-        except DirtySnapshotUnavailable:
-            return web.json_response({'error': {'message': 'dirty snapshot unavailable; resident KV preserved'}},
-                                     status=503, headers={'Retry-After': '5',
-                                                          'X-Pool-Reason': 'dirty_snapshot'})
+            try:
+                resp = await self._chat_ready(request, raw, body, info)
+            except DirtySnapshotUnavailable:
+                # L1/t2877: a recusa sai como SSE se o 200 da espera in-band ja' foi para o fio
+                # (`_wait_stream_settle`); sem a flag e' o `json_response` de sempre.
+                resp = web.json_response(
+                    {'error': {'message': 'dirty snapshot unavailable; resident KV preserved'}},
+                    status=503, headers={'Retry-After': '5', 'X-Pool-Reason': 'dirty_snapshot'})
+            return await self._wait_stream_settle(request, resp)
         finally:
+            self._wait_stream_abandon(request)
             ticket.release()
 
     def _normalize_schemas(self, request: web.Request, raw: bytes, body: dict):

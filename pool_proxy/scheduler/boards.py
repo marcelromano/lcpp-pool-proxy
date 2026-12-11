@@ -15,6 +15,9 @@ from enum import Enum
 from typing import Any, Protocol
 
 from ..config import PlacementCfg
+# t2689: `_victim_rank` (movido do `queue.py` para caber no teto de 900 linhas) usa o
+# ranking de custo de despejo das sessoes virtuais.
+from ..virtual_slots import eviction_rank
 
 log = logging.getLogger("pool_proxy.scheduler")
 
@@ -135,6 +138,14 @@ class BoardState:
     slot_used_seq: dict[int, int] = field(default_factory=dict)
     inflight: int = 0
     queued: int = 0
+    #: F-416/t2578: despejos de KV que ESTA placa sofreu (monotono). E' o terceiro sinal do
+    #: detector de sobrecarga do `loadswitch`: quando o KV dos vizinhos comeca a ser jogado
+    #: fora, o produto passou do ponto de "ocupado" para "sem espaco". Fica na placa (e nao
+    #: numa metrica agregada) para a janela poder medir o delta por produto.
+    #: t2823/F-516: conta os DOIS caminhos — o unificado (`evict_unified_if_needed`) e o
+    #: REUSO DE SLOT (`mark_slot_used`), que e' o despejo que de fato ocorre na viva: sem
+    #: ele o sinal ficou em 0 por 98,7 h de S-MIX com 44 despejos reais do 27B no periodo.
+    evicted_lru: int = 0
     engine_epoch: str | None = None
     slotops_epoch: str | None = None
     slot_pick: str = "proxy"
@@ -212,7 +223,23 @@ class BoardState:
                 return i
         return None
 
-    def pick_slot_for(self, session_id: str) -> int | None:
+    def pick_slot_for(self, session_id: str, *, victim_rank=None,
+                      prefer_slot: int | None = None) -> int | None:
+        """Slot que esta sessao deve ocupar na placa (None = agora nao da').
+
+        `victim_rank` (t2520 #2a) e' um `callable(slot) -> tuple` do scheduler que ordena as
+        vitimas por **custo de despejo** (vazia/descartavel antes de sessao longa, ver
+        `virtual_slots.eviction_rank`). Sem ele a escolha degenera no LRU de sempre — e'
+        o caminho da flag `virtual_slots` desligada, sem mudanca de comportamento.
+        t2589: `victim_rank(slot) -> None` significa "este slot NAO e' vitima agora" (sessao
+        em voo, imovel ou sem posse conhecida). Slot sem nota sai da disputa; se **nenhum**
+        sobrar, o retorno e' `None` e o pedido espera na fila (`queue_timeout_s`) com
+        backpressure, em vez de escolher uma vitima que a admissao vai recusar.
+
+        `prefer_slot` (t2520 #2b) e' o slot de ORIGEM do snapshot da sessao: entre slots
+        vazios, restaurar ali evita uma troca de slot sem ganho (o KV volta ao mesmo
+        endereco/logical stream, o `slot_sid` e o `/slots` continuam coerentes).
+        """
         # Only proxy-selected slots require stable ownership (t2232). Engine
         # selection retains the historical ability to use another free slot.
         own = self.resident_slot_for(session_id)
@@ -226,12 +253,38 @@ class BoardState:
                 return s
         empty = [s for s in free if self.slot_sessions.get(s) is None]
         if empty:
+            if prefer_slot is not None:
+                try:
+                    if int(prefer_slot) in empty:
+                        return int(prefer_slot)
+                except (TypeError, ValueError):
+                    pass
             return min(empty)
-        # Capacity exhausted: explicitly evict the least recently used IDLE
-        # resident. Never evict an in-flight slot; empty/own slots win above.
+        # Capacity exhausted: explicitly evict an IDLE resident, ordered by the
+        # eviction cost when the caller knows it (t2520), then LRU. Never an
+        # in-flight slot; empty/own slots win above.
+        if victim_rank is not None:
+            # t2589: a vitima tem de ser despejavel AGORA. `None` = nao e' candidata; sem
+            # candidata nenhuma nao ha despejo possivel -> o pedido espera na fila.
+            candidatas: list[tuple[tuple, int, int]] = []
+            for s in free:
+                nota = victim_rank(s)
+                if nota is None:
+                    continue
+                candidatas.append((tuple(nota), self.slot_used_seq.get(s, 0), s))
+            if not candidatas:
+                return None
+            return min(candidatas)[2]
         return min(free, key=lambda s: (self.slot_used_seq.get(s, 0), s))
 
     def mark_slot_used(self, slot: int, session_id: str, tokens: int) -> None:
+        # t2823/F-516: o slot passa a pertencer a outra sessao = o KV do vizinho saiu da
+        # VRAM. E' o despejo que a viva faz (44 vezes em 98,7 h no 27B, journal `idle LRU
+        # eviction`) e que `evict_unified_if_needed` nao ve; sem conta-lo aqui o terceiro
+        # sinal do detector de carga (F-416/t2578) fica zerado por construcao.
+        anterior = self.slot_sessions.get(slot)
+        if anterior is not None and anterior != session_id:
+            self.evicted_lru += 1
         self._seq += 1
         self.slot_sessions[slot] = session_id
         self.slot_tokens[slot] = max(0, int(tokens))
@@ -263,6 +316,7 @@ class BoardState:
             self.clear_slot(k)
             if sid is not None:
                 evicted.append((k, sid, toks))
+        self.evicted_lru += len(evicted)
         return evicted
 
     def est_service_s(self, prompt_tokens: int, max_tokens: int, reuse_tokens: int = 0) -> float:
@@ -314,6 +368,25 @@ class BoardState:
             },
         }
 
+
+
+class CtxUnreachable(RuntimeError):
+    """O setup ativo serve o produto, mas NENHUMA placa dele aceita este contexto (t2689).
+
+    Sem esta recusa o pedido ficava na fila global o prazo inteiro (`interactive_timeout_s`,
+    240 s na viva) e saia como `timeout na fila global` **sem motivo**: nenhuma placa podia
+    adotar um pedido de 17 317 tokens num setup cujo slot tem 16 384 (incidente de 04/12,
+    Inkling nas AMD). Recusar na hora com `X-Pool-Reason: ctx_insufficient` diz ao cliente e
+    ao operador a verdade que o timeout escondia — o pedido NAO vai entrar por esperar.
+
+    Mora aqui (e nao em `queue.py`) porque quem sabe o que cabe numa placa e' o
+    `board_accepts` deste mixin; `queue.py` so' levanta.
+    """
+
+    def __init__(self, message: str, *, retry_after_s: int = 60) -> None:
+        self.retry_after_s = retry_after_s
+        self.reason = "ctx_insufficient"
+        super().__init__(message)
 
 
 class BoardsMixin:
@@ -468,6 +541,11 @@ collector), admissao RAM/CPU e o texto do motivo por placa que o 503 publica."""
                 cold += 1
         if self.virt.enabled:
             self.virt.drop_backend(backend)
+            # t2605: marca de origem (epoch) — toda adocao posterior desta placa publica no
+            # journal a troca que pode ter criado a divergencia.
+            self.virt.note_origin("epoch", backend=backend,
+                                  detail=f"{old_epoch or '-'}->{new_epoch or '-'} ({reason})",
+                                  now=self.clock())
             # t2395 (F-051 sug. 5): o `/slots` da engine nova e' a verdade final. O drop acima
             # ja limpa o que aponta para esta placa; a reconciliacao no worker confere a
             # tabela contra o que o engine publica (sem sessao `vram` fantasma).
@@ -618,7 +696,17 @@ collector), admissao RAM/CPU e o texto do motivo por placa que o 503 publica."""
                 b.backend, b.setup, b.product, b.status.value,
                 b.thermal_ok if b.thermal.required else None,
             )
+            # t2824: o despejo de KV da placa vira CONTADOR acumulado
+            # (`pool_board_kv_evictions_total{backend}`). Era so' delta de janela e o sinal
+            # de despejo do `load_switch` ficou 4 dias zerado sem aparecer em painel.
+            self.metrics._safe(self.metrics.set_board_kv_evictions, b.backend,
+                               int(getattr(b, "evicted_lru", 0) or 0))
         self.metrics._safe(self.metrics.set_scheduler_queue_depth, len(self.queue))
+        # F-423/t2523: o estado do guard de dono unico vem por PUSH (o `obs/` e' folha e
+        # nao pode importar `vault_guard`); o scheduler ja' importa o modulo no pacote.
+        # Publicado a cada passe para a gauge existir desde o boot; `dirs` vazio = sem
+        # cofre, o setter nao publica nada (nada a proteger, sem alarme falso).
+        self._publish_vault_guard()
         if self.virt.enabled:
             snap = self.virt.snapshot(int(self.cfg.vault.max_bytes))
             self.metrics._safe(self.metrics.set_scheduler_virtual,
@@ -655,6 +743,83 @@ collector), admissao RAM/CPU e o texto do motivo por placa que o 503 publica."""
         if cached.load_frac > adm.cpu_load_max:
             return False
         return True
+
+    def _victim_rank(self, board: BoardState):
+        """Ordena as vitimas ociosas por **custo de despejo** (t2520 #2a).
+
+        O defeito que isto corrige: a vitima era so' a LRU, entao um one-shot curto que
+        chegava despejava a sessao longa mais antiga (um save de ~280 MB no 27B / ~1 GiB
+        no 35B) mesmo quando havia na placa uma vitima que custava zero — um slot que a
+        engine ja' largou ou uma sessao one-shot abaixo de `min_park_tokens`. `None` com a
+        flag desligada preserva o LRU puro de antes (rollback sem trocar binario).
+
+        t2589: alem do custo, a nota diz se o slot **pode** ser despejado agora: `None` =
+        nao e' vitima (sessao em voo/imovel). Antes o `inflight` virava `(9, 0)` — um numero
+        que ainda competia no `min()` e, quando todos os slots livres estavam nessa situacao,
+        a admissao escolhia um deles e recusava o pedido (`victim_busy`) com slots ociosos
+        ao lado. Slot cuja posse o cofre desconhece (`absent`) e' candidato: o `BoardState`
+        e' a autoridade de quem esta no slot e o despejo adota essa posse.
+        """
+        if not self.virt.enabled:
+            return None
+        min_park = int(getattr(self.cfg.virtual_slots, "min_park_tokens", 0) or 0)
+
+        def rank(slot: int) -> tuple | None:
+            sid = board.slot_sessions.get(slot)
+            if sid is None:
+                return (0, 0)          # slot vazio/desconhecido: nada a salvar
+            if self._inflight_sessions.get(sid):
+                return None            # em voo: nunca
+            rec = self.vault.get(sid)
+            vrec = self.virt.get(sid)
+            tokens = max(int(getattr(rec, "tokens", 0) or 0),
+                         int(getattr(vrec, "tokens", 0) or 0),
+                         int(board.slot_tokens.get(slot, 0) or 0))
+            nbytes = int(getattr(rec, "v4_bytes", 0) or 0)
+            empty = (rec is None and vrec is None
+                     and int(board.slot_tokens.get(slot, 0) or 0) <= 0)
+            if vrec is not None and not vrec.movable:
+                return None            # no_kv_persist: nao sai da VRAM
+            return eviction_rank(tokens, empty=empty, min_park=min_park, nbytes=nbytes)
+
+        return rank
+
+    def _ctx_unreachable(self, product: str, prompt_tokens: int, max_tokens: int) -> str:
+        """O setup ativo serve o produto e AINDA ASSIM nenhuma placa aceita este ctx (t2689).
+
+        Devolve a frase da recusa (vazia = nao e' o caso). Tres condicoes, todas necessarias:
+
+        * o produto tem placa no setup ativo (senao a espera tem sentido: e' a vez do
+          `on_demand`/`gpu_windows` trocar o arranjo, e o prazo da fila e' o `wait_s`);
+        * nenhuma placa aceita o pedido (`board_accepts`: produto, ctx, saude, folga de host);
+        * todas as placas `available` do produto recusam POR CTX — se alguma recusa por
+          outro motivo (ou nao ha' placa saudavel agora), a fila e' o caminho de sempre.
+          E' isto que separa "nao cabe" de "a placa esta' subindo".
+
+        `switching` desarma a recusa: durante uma troca o `boards` esta' no meio do caminho e
+        a placa de destino (que ainda nao existe) pode aceitar o pedido.
+        """
+        if self.switching is not None:
+            return ""
+        placas = [b for b in self.boards.values() if b.product == product]
+        if not placas:
+            return ""
+        if any(self.board_accepts(b, product, prompt_tokens, max_tokens) for b in placas):
+            return ""
+        vivas = [b for b in placas if b.status == BoardStatus.AVAILABLE]
+        if not vivas:
+            return ""
+        apertadas = [b for b in vivas if b.ctx_max
+                     and prompt_tokens + max_tokens > int(b.ctx_max)]
+        if len(apertadas) != len(vivas):
+            return ""            # ha' placa saudavel que recusa por outro motivo: fila
+        maior = max(int(b.ctx_max) for b in apertadas)
+        return (
+            f"ctx insuficiente: pedido de {prompt_tokens + max_tokens} tokens "
+            f"(prompt {prompt_tokens} + max_tokens {max_tokens}) nao cabe em nenhuma placa "
+            f"do setup {getattr(self, 'setup', '?')} para {product} "
+            f"(maior ctx/slot: {maior}); repetir neste setup nao resolve"
+        )
 
     def board_accepts(self, board: BoardState, product: str, prompt_tokens: int, max_tokens: int) -> bool:
         if board.status != BoardStatus.AVAILABLE:

@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import re
 import time
 import urllib.error
@@ -24,6 +25,17 @@ from ..config.schema import DEFAULT_BRIDGE_ABSENT_AFTER, DEFAULT_BRIDGE_ABSENT_H
 from .boards import BoardHealthCollector, BoardHealthSample, BoardState, ThermalState
 
 log = logging.getLogger("pool_proxy.scheduler")
+
+
+def _num(valor) -> float | None:
+    """Numero FINITO do payload (`None` para ausente/lixo) — o expositor nunca ve `NaN`."""
+    if valor is None:
+        return None
+    try:
+        numero = float(valor)
+    except (TypeError, ValueError):
+        return None
+    return numero if math.isfinite(numero) else None
 
 
 _GPU_LOG_OK_RE = re.compile(
@@ -367,6 +379,11 @@ class HttpHealthCollector:
                       ("failed", "journal_failed_total"),
                       ("bytes_last", "journal_bytes_last"))
 
+    #: L5/t2875: campos de POTENCIA que as pontes publicam (`power_avg_w` na da RX, medida
+    #: por `power1_average`; `power_draw_w` na da 3090, por `nvidia-smi`). Ausentes = o gauge
+    #: `pool_gpu_power_watts` nao sai para aquele backend (nunca 0 inventado).
+    POWER_FIELDS = ("power_avg_w", "power_draw_w")
+
     def __init__(
         self,
         url: str,
@@ -556,6 +573,48 @@ class HttpHealthCollector:
                 return
         metrics._safe(lambda: metrics.set_health_bridge_journal(backend, **vals))
 
+    @staticmethod
+    def _temp_max_from(gpu: Mapping[str, Any]) -> float | None:
+        """Maior sensor do payload: `temp_max_c` (o que a ponte ja' calcula) ou o maximo.
+
+        E' o numero conservador para alerta — na RX inclui `mem` (98 °C no incidente da
+        t2422/F-097); na 3090 o payload so' tem `gpu`. Sem leitura = `None` (sem gauge).
+        """
+        direto = _num(gpu.get("temp_max_c"))
+        if direto is not None:
+            return direto
+        temps = gpu.get("temps_c") if isinstance(gpu.get("temps_c"), dict) else {}
+        valores = [v for v in (_num(t) for t in temps.values()) if v is not None]
+        return max(valores) if valores else None
+
+    @classmethod
+    def _power_from(cls, gpu: Mapping[str, Any]) -> float | None:
+        """Potencia da placa no payload (primeiro campo presente em `POWER_FIELDS`)."""
+        for campo in cls.POWER_FIELDS:
+            valor = _num(gpu.get(campo))
+            if valor is not None:
+                return valor
+        return None
+
+    def _publish_gpu_gauges(self, backend: str, unit: str, *, on_gpu: bool,
+                            vram_used_gib: float, vram_total_gib: float,
+                            gpu: Mapping[str, Any]) -> None:
+        """L5/t2875: espelha a amostra de PLACA no `/metrics` (mesma leitura do gate/board).
+
+        So' e' chamado com payload VALIDO (schema/ts/UUID conferidos) — amostra sem leitura
+        nao vira numero: o retrato anterior envelhece e o `render()` o omite quando passa do
+        `absent_hold_s` desta ponte. Nenhuma coleta nova acontece no caminho do scrap.
+        """
+        metrics = self.metrics
+        if metrics is None:
+            return
+        metrics._safe(lambda: metrics.set_gpu_sample(
+            backend, unit=unit, at=self.clock(), engine_on_gpu=on_gpu,
+            vram_used_gib=vram_used_gib, vram_total_gib=vram_total_gib,
+            temp_c=self._temp_max_from(gpu), power_w=self._power_from(gpu),
+            max_age_s=self.absent_hold_s,
+        ))
+
     def _thermal_from(self, gpu: Mapping[str, Any], board: "BoardState") -> ThermalState:
         temps = gpu.get("temps_c") if isinstance(gpu.get("temps_c"), dict) else {}
         try:
@@ -651,6 +710,12 @@ class HttpHealthCollector:
             thermal=thermal,
             engine_epoch=engine_epoch,
         )
+        # L5/t2875: a mesma leitura vira gauge de placa (VRAM livre/total, temperatura,
+        # potencia, engine na GPU). Vale tambem para a amostra com `on_gpu=false`: ali a
+        # leitura da placa e' valida e `engine_on_gpu=0` e' o sinal, nao a ausencia dele.
+        self._publish_gpu_gauges(board.backend, unit, on_gpu=on_gpu,
+                                 vram_used_gib=vram_used_gib,
+                                 vram_total_gib=vram_total_gib, gpu=gpu)
         # t2413: prova positiva derruba/renova na hora; sem prova, histerese em `_no_proof`.
         if on_gpu:
             self._proven(board.backend, sample)

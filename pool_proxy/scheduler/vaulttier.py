@@ -19,9 +19,10 @@ import asyncio
 import logging
 
 from ..kv import snapshot as snaps
+from ..kvtier_api import DEFERRED
 from ..obs.metrics import SAVE_REFUSED_REASONS
-from ..virtual_slots import slot_tokens
-from ..vaultcold import DEFERRED
+from ..virtual_slots import ABSENT, VirtualSlotRefused, slot_tokens, victim_block
+from . import vaultsize
 from .vault import SessionRecord
 
 log = logging.getLogger("pool_proxy.scheduler")
@@ -30,7 +31,10 @@ log = logging.getLogger("pool_proxy.scheduler")
 #: A forma do `/stats` e' contrato (`tests/fixtures/contract/stats-tree*.json`): um mapa
 #: com chave dinamica reescreveria o snapshot a cada motivo novo.
 HISTORY_REASONS = ("ttl", "lru_bytes", "lru_admission", "unlink_failed", "orphan",
-                   "min_park_tokens")
+                   "min_park_tokens",
+                   # t2653/F-523: o descarte pedido a mao (`POST /pool/vault/purge`) tem
+                   # motivo proprio no historico duravel e no `/stats.evictions_history`.
+                   "purge", "purge_contract")   # t2921: automatico (troca de contrato)
 
 
 def history_bucket(totals: dict, reason: str) -> dict:
@@ -51,7 +55,9 @@ class VaultTierMixin:
         if index is not None:
             index.record_eviction(sid, reason, dest, nbytes)
         metrics = self.metrics
-        if metrics is not None and dest != "hot":
+        if metrics is not None and dest == "cold":
+            # t2653/F-523: so' um DEMOTE de verdade conta transferencia (o `dest` e' so'
+            # informativo no historico; tirar uma copia fria no descarte nao demove nada).
             self.metrics._safe(metrics.scheduler_vault_transfer, "demote", "ok")
 
     def _vault_apply_demotion(self, rec: SessionRecord, ref: dict, reason: str) -> bool:
@@ -83,6 +89,7 @@ class VaultTierMixin:
         rec.v4_snapshot = None
         rec.v4_owner = ""
         rec.v4_facts = None
+        rec.v4_layout = ""
         rec.v4_bytes = 0
         self._vault_index_put(rec)
         self._vault_record_eviction(sid, reason, "cold", size)
@@ -107,6 +114,11 @@ class VaultTierMixin:
             if rec is None:
                 cold.drop(ref)
                 continue
+            if item.get("keep_hot"):
+                # t2716: `write_through` — o quente FICA e o registro aponta para as duas.
+                if self._vault_apply_copy(rec, ref, str(item.get("reason") or "write_through")):
+                    applied += 1
+                continue
             if self._vault_apply_demotion(rec, ref, str(item.get("reason") or "lru")):
                 applied += 1
         if applied:
@@ -116,7 +128,16 @@ class VaultTierMixin:
     def _vault_index_put(self, rec: SessionRecord) -> None:
         index = getattr(self, "vault_index", None)
         if index is not None:
-            index.put(rec, now=self.clock())
+            # t2728 (sugestao #2 da t2724): o ritmo medido da sessao vai junto — o boot nao
+            # zera a cadencia de quem volta depois de um restart.
+            politica = getattr(self, "vault_value", None)
+            ritmo = None
+            if politica is not None:
+                try:
+                    ritmo = politica.rhythm_of(rec.session_id)
+                except Exception:             # noqa: BLE001 - indice e' otimizacao
+                    ritmo = None
+            index.put(rec, now=self.clock(), rhythm_s=ritmo)
 
     def _vault_index_del(self, session_id: str) -> None:
         index = getattr(self, "vault_index", None)
@@ -157,10 +178,17 @@ class VaultTierMixin:
         rec.v4_snapshot = handle
         rec.v4_owner = rec.session_id
         rec.v4_bytes = int(handle.get("bytes") or 0)
+        # t2741/t2738 #1: o quente herda as voltas de codec da geracao (o proximo `demote`
+        # soma 1 so' se o codec rodar de novo).
+        rec.v4_codec_laps = int(handle.get("codec_laps") or 0)
         self._vault_index_put(rec)
         self._publish_vault_metrics()
         if self.metrics is not None:
             self.metrics._safe(self.metrics.scheduler_vault_transfer, "promote", "ok")
+            # t2716 #5: o prefetch do enfileiramento valeu? (`hit` = `os.replace` de uma
+            # copia ja' pronta; `miss` = a copia foi paga no despacho).
+            self.metrics._safe(self.metrics.scheduler_vault_transfer, "prefetch",
+                               str(handle.get("prefetch") or "miss"))
         log.info("scheduler: %s promovida do frio (%d bytes)", rec.session_id, rec.v4_bytes)
         return True
 
@@ -195,6 +223,7 @@ class VaultTierMixin:
                        "file": "state.bin", "hot": filename,
                        "size": int(cold_ref.get("size") or 0),
                        "sha256": str(cold_ref.get("sha256") or ""), "sid": sid,
+                       "codec_laps": int(cold_ref.get("codec_laps") or 0),  # t2741
                        "state": "ready"}
                 if not ref["generation"]:
                     continue
@@ -213,13 +242,33 @@ class VaultTierMixin:
                                 or self.clock())
             rec.tokens = int(meta.get("tokens") or 0)
             rec.v4_owner = str(meta.get("owner") or sid)
+            # t2597: a identidade do layout sobrevive ao restart (o restore compara o blob
+            # com o destino antes do POST); linha antiga sem o campo fica com "" e o
+            # cabecalho do arquivo decide.
+            rec.v4_layout = str(meta.get("state_layout") or "")
+            # t2653/F-523: a procedencia tambem (o filtro por backend/familia do
+            # `/pool/vault/purge` nao pode depender de o processo ter visto o save).
+            origin = meta.get("origin")
+            if isinstance(origin, dict):
+                rec.v4_origin = {str(k): origin[k] for k in
+                                 ("backend", "product", "family", "state_version")
+                                 if k in origin}
             if in_cold:
                 rec.v4_cold = ref
+                rec.v4_codec_laps = int(ref.get("codec_laps") or 0)
                 rec.v4_bytes = 0
             else:
                 rec.v4_snapshot = ref
                 rec.v4_bytes = int(ref.get("bytes") or 0)
             self.vault.records[sid] = rec
+            # t2728: o ritmo persistido volta para a politica de valor (a sessao recuperada
+            # nao e' "primeiro turno": a meia-vida rapida dela ja' foi medida antes).
+            politica = getattr(self, "vault_value", None)
+            if politica is not None and meta.get("rhythm_s"):
+                try:
+                    politica.adopt(sid, meta.get("rhythm_s"))
+                except Exception:             # noqa: BLE001 - ritmo e' ganho, nao requisito
+                    pass
             restored += 1
         self._vault_index_restored = restored
         # Linhas que nao voltaram (arquivo e copia fria sumiram) saem do indice: sao lixo
@@ -241,12 +290,29 @@ class VaultTierMixin:
         t2511 #4: inclui a **folga viva** do save (`vault_floor()`), o numero que o
         `_vault_space_ok` exige antes de chamar a engine. Sem ela o relatorio prometia
         "cabe" para um teto que o primeiro save grande recusava.
+
+        t2716 #2: inclui o teto das sessoes virtuais (G4b). Ele mora DENTRO do cofre (mesmo
+        tmpfs), entao o relatorio publica o numero efetivo (`min`) e a violacao
+        (`host_cap_ok`) — um `host_cap_bytes` maior que o cofre prometia espaco inexistente.
+
+        t2720: inclui o `units.scheduler.checkpoint_limits` (teto do save completo por
+        turno, t2616/C8) — `checkpoint_bytes` e `checkpoint_ok` na mesma leitura. Sem
+        somar ao `budget_bytes`: o blob do turno mora DENTRO de `vault.max_bytes`.
+
+        t2724 #1: com `vault.pool.enabled` o relatorio ganha o bloco `pool` (classes, pisos,
+        tetos moles, area elastica e violacoes). `None` com a flag desligada: nesse caso a
+        conta acima continua sendo a unica e nada muda para quem nao declarou o pool.
         """
         floor = self.vault_floor()
+        virt = getattr(self, "virt", None)
+        host_cap = int(virt.host_cap_bytes(int(self.cfg.vault.max_bytes))) if virt else 0
         return self.cfg.vault.budget_report(
             int(getattr(self, "_low_session_max_bytes", 0) or 0),
             floor_bytes=int(floor["bytes"]),
-            floor_source=str(floor["source"]))
+            floor_source=str(floor["source"]),
+            host_cap_bytes=host_cap,
+            checkpoint_limits=getattr(self.cfg, "checkpoint_limits", None),
+            pool=self.vault_pool_report())
 
     #: Carencia da poda de orfaos do cofre, em segundos (t2509 #4).
     ORPHAN_GRACE_S = 60.0
@@ -492,8 +558,24 @@ class VaultTierMixin:
             tokens, origem = slot_tokens(item)
             if origem in ("task", "kv_capacity"):
                 return tokens, origem
+            if origem == "kv_vazio":
+                # t2520: o engine AFIRMA que o KV deste slot esta vazio (`used_cells` 0) —
+                # isso e' dado, nao duvida. Antes caia no `return None` de "nao sei" e o
+                # piso/park usava o `tokens` ESTIMADO do registro, tentando salvar um slot
+                # vazio: `sem_tokens (kv_vazio)` e, no despejo, `park_failed` -> 503.
+                return 0, origem
             return None
         return None
+
+    async def _victim_real_tokens(self, board, slot: int, victim) -> tuple[int, str]:
+        """Tokens REAIS da vitima: `/slots` manda, registro do cofre e' o fallback (t2509 #2).
+
+        t2520 #1: devolve `(0, "kv_vazio")` quando o engine AFIRMA que o slot esta vazio —
+        e' dado, nao duvida, e quem chama libera o slot sem save.
+        """
+        tokens, origem = int(getattr(victim, "tokens", 0) or 0), "registro"
+        medido = await self._slot_real_tokens(board.backend, board.model, slot)
+        return medido if medido is not None else (tokens, origem)
 
     def _discard_small_victim(self, board, slot: int, previous: str, victim, min_park: int,
                               *, tokens: int | None = None, origem: str = "registro") -> None:
@@ -509,6 +591,31 @@ class VaultTierMixin:
         log.info("scheduler: sessoes virtuais: %s tem %d tokens (%s) < min_park_tokens=%d; "
                  "descartada sem save (slot %s/%s liberado)", previous, medido, origem,
                  min_park, board.backend, slot)
+        self._release_victim_vram(board, slot, previous, "min_park_tokens")
+
+    def _discard_empty_victim(self, board, slot: int, previous: str, victim=None,
+                              *, origem: str = "kv_vazio") -> None:
+        """t2520: a vitima nao tem KV nenhum no slot — libera o slot **sem** save.
+
+        O pool registrou a posse do slot (`board.slot_sessions`/`slot_tokens`) no ultimo
+        turno e a engine perdeu/largou esse KV depois (eviccao do `--cache-ram` do
+        llama-server, restore que nao restaurou, restart sem troca de epoch). O `/slots`
+        afirma `kv_vazio`; tentar salvar isso virava `sem_tokens (kv_vazio)` e, com
+        `refuse_on_save_failure`, `VirtualSlotRefused(park_failed)` -> o pedido que estava
+        ENTRANDO tomava 503 (e no caminho de migracao, 500) por um KV que nao existe.
+
+        Antes de corrigir: journal do control-host de 01/12, `rtx3090-27b slot 1` a cada troca de
+        slot, com um 500 de 3,5 min no meio. Depois: linha unica em INFO, slot liberado e
+        o pedido segue frio.
+        """
+        self.virt.note_discarded_empty()
+        log.info("scheduler: sessoes virtuais: %s sem KV no slot %s/%s (%s; o engine ja' "
+                 "tinha largado); slot liberado sem save e a sessao segue fria",
+                 previous, board.backend, slot, origem)
+        self._release_victim_vram(board, slot, previous, "empty")
+
+    def _release_victim_vram(self, board, slot: int, previous: str, reason: str) -> None:
+        """Tira a vitima da VRAM sem save: board, indice do cofre e tabela virtual."""
         # O slot sai primeiro: `_session_resident` consulta o board, e o registro da
         # sessao descartada nao pode ser confundido com residente.
         if board.slot_sessions.get(slot) == previous:
@@ -517,13 +624,13 @@ class VaultTierMixin:
         deferred = False
         if rec is not None:
             if rec.v4_snapshot is not None:
-                deferred = self._evict_snapshot(rec, "min_park_tokens") == -2
+                deferred = self._evict_snapshot(rec, reason) == -2
             if not deferred and not self._session_resident(rec):
                 self._vault_forget(previous)
         self.virt.forget(previous)
         if self.metrics is not None:
             self.metrics._safe(self.metrics.scheduler_virtual_eviction,
-                               board.backend, "min_park_tokens", "discarded")
+                               board.backend, reason, "discarded")
 
     def _vault_need_bytes(self, rec) -> int:
         """Bytes que o save/park da sessao deve ocupar (medido ou modelo do produto)."""
@@ -579,48 +686,215 @@ class VaultTierMixin:
         return True
 
 
-def check_vault_budget(app) -> dict | None:
-    """Confere o orcamento do tmpfs contra o mount real na subida (t2503/F-298).
+    def _adopt_board_owner(self, board, slot: int, session_id: str, *, origem: str = "admission",
+                           tokens: int | None = None):
+        """Adota no cofre a posse que o `BoardState` ja' exerce (t2589).
 
-    Com `vault.tmpfs_bytes` declarado a soma ja' foi validada na config
-    (`config.validate._vault_budget`); aqui ela e' conferida contra o **mount real** do
-    diretorio do cofre e/ou apenas reportada (0 declarado = o mount manda). Nunca derruba
-    o boot: o sintoma que este check evita (ENOSPC no save, t2154) e' caro demais para
-    depender de alguem lembrar da conta. O relatorio sai no `/stats` (`vault.budget`).
-    """
-    scheduler = getattr(app, "scheduler", None)
-    if scheduler is None or not hasattr(scheduler, "vault_budget"):
-        return None
-    try:
-        report = scheduler.vault_budget()
-    except Exception:                     # noqa: BLE001 - observacao nunca derruba o boot
-        return None
-    settings = getattr(getattr(app, "cfg", None), "settings", None)
-    directory = str(getattr(settings, "handoff_target_dir", "") or "")
-    if directory:
-        try:
-            import shutil
+        O board e' quem escreve `slot -> sessao` no despacho (`_bind_slot_owner`); quando o
+        cofre nao tem a sessao como `vram` — registro nunca criado, reconciliacao que marcou
+        `absent` (`slot_de_outra_sessao`/`sem_kv_no_engine`) ou despejo seguido de restore —
+        as duas visoes divergem e o slot fica **nao-despejavel para sempre**: a admissao
+        recusava `victim_busy` a cada pedido novo com os outros slots ociosos (198 recusas
+        em 3 h em 03/12). Adotar usa os tokens que o proprio board ja' contabiliza (e, para
+        a estimativa de bytes, o `v4_bytes` medido do cofre quando existe).
 
-            usage = shutil.disk_usage(directory)
-            report["mount_bytes"] = int(usage.total)
-            report["mount_free_bytes"] = int(usage.free)
-            report["mount_fits"] = bool(report["budget_bytes"] <= int(usage.total))
-        except OSError as exc:
-            report["mount_error"] = type(exc).__name__
-    app.vault_budget = report
-    if report.get("mount_fits") is not None:
-        fits = report["mount_fits"]
-    else:
-        fits = report.get("fits")
-    if fits is False:
-        log.error("cofre: orcamento do tmpfs estourado (cofre %d + low_session %d + folga do "
-                  "handoff %d + folga do save %d = %d > %s); o save pode cair em ENOSPC "
-                  "(t2154)",
-                  report["vault_max_bytes"], report["low_session_max_bytes"],
-                  report["handoff_slack_bytes"], report.get("min_free_bytes", 0),
-                  report["budget_bytes"],
-                  report.get("mount_bytes") or report.get("tmpfs_bytes"))
-    elif fits is None:
-        log.warning("cofre: orcamento do tmpfs sem tamanho de mount conhecido "
-                    "(handoff_target_dir vazio); declare `units.scheduler.vault.tmpfs_bytes`")
-    return report
+        Nao e' licenca para despejar sessao em voo: quem chama so' chega aqui depois de
+        `victim_block` dizer `absent` — `busy`/`inflight`/`immovable` continuam recusando.
+
+        t2605: a linha de log diz **de onde veio** a adocao (`origem=admission|reconcile`)
+        e as marcas recentes da placa (epoch, ultima troca de setup/migracao/reconciliacao).
+        Sem isso o journal mostrava a adocao e escondia o produtor da divergencia.
+        """
+        rec = self.vault.get(session_id)
+        if tokens is None:
+            tokens = int(board.slot_tokens.get(slot, 0) or 0)
+            if int(tokens) <= 0 and rec is not None:
+                tokens = int(getattr(rec, "tokens", 0) or 0)
+        victim = self.virt.mark_resident(
+            session_id, board.backend, slot, tokens,
+            nbytes=int(getattr(rec, "v4_bytes", 0) or 0) if rec is not None else 0,
+            movable=not bool(getattr(rec, "no_kv_persist", False) if rec is not None else False),
+        )
+        self.virt.note_adopted()
+        if self.metrics is not None:
+            self.metrics._safe(self.metrics.scheduler_virtual_eviction,
+                               board.backend, origem, "adopt")
+        marcas = self.virt.origin_marks(board.backend, session_id)
+        log.info("scheduler: sessoes virtuais: posse de %s em %s/%s adotada do board "
+                 "(%d tokens; origem=%s; epoch=%s; marcas: %s)",
+                 session_id, board.backend, slot, int(tokens or 0), origem,
+                 board.slotops_epoch or board.engine_epoch or "-", marcas or "nenhuma")
+        return victim
+
+    def _adopt_board_owners(self, board, occupied: dict[int, int]) -> list[str]:
+        """Adota no cofre as posses que o board exerce e o `/slots` confirma (t2605).
+
+        Chamado pela reconciliacao (`_reconcile_virtual_board`) **antes** do `reconcile`:
+        quem o engine confirma com `tokens > 0` vira `vram` em vez de ser rebaixado, e a
+        sessao que estava naquele slot com registro velho e' rebaixada logo depois pelo
+        proprio `reconcile` (`slot_de_outra_sessao`). Assim a divergencia morre na
+        reconciliacao, sem depender de um pedido novo chegar para "adotar" na admissao.
+        """
+        if not self.virt.applies(board.backend, board.product):
+            return []
+        owners = {int(k): v for k, v in board.slot_sessions.items() if v}
+        adotadas = self.virt.adoption_candidates(
+            board.backend, slots_total=board.slots_total, occupied=occupied, owners=owners)
+        for slot, sid, tokens in adotadas:
+            self._adopt_board_owner(board, slot, sid, origem="reconcile", tokens=tokens)
+        if adotadas:
+            log.warning("scheduler: reconciliacao das sessoes virtuais em %s adotou %d "
+                        "posse(s) do board que o /slots confirmou (%s)", board.backend,
+                        len(adotadas), ",".join(f"{s[:8]}@{sl}" for sl, s, _t in adotadas))
+        return [sid for _slot, sid, _tokens in adotadas]
+
+    def _settle_evicted_slot(self, board, slot: int, session_id: str, *, parked: bool) -> None:
+        """Fecha a posse de um slot despejado por `evict_unified_if_needed` (t2605).
+
+        O `BoardState.evict_unified_if_needed` limpa o slot **antes** do save (o KV
+        unificado precisa sair agora) e quem despeja e' o `_finalize_dispatch`. Quando o
+        save falha — ou a sessao e' `no_kv_persist` — o cofre ficava dizendo `vram` num
+        slot que o board ja' nao reconhecia: a producao disso e' exatamente o
+        `slot_de_outra_sessao` que a reconciliacao rebaixava depois (9 linhas no journal do
+        control-host, 8 delas desse tipo). Aqui a visao do cofre acompanha o board: snapshot vivo
+        => `host`; sem snapshot => a sessao nao esta' em lugar nenhum (`absent`).
+        """
+        rec = self.virt.get(session_id)
+        if rec is None or parked:
+            return                    # `_park_session` ja' marcou `host`
+        if board.slot_sessions.get(slot) == session_id:
+            return                    # o board nao soltou o slot: nada divergiu
+        vault_rec = self.vault.get(session_id)
+        tem_snapshot = (vault_rec is not None
+                        and self._snapshot_belongs_to(vault_rec, session_id))
+        if tem_snapshot:
+            self.virt.mark_parked(session_id, int(vault_rec.v4_bytes or 0),
+                                  int(vault_rec.tokens or 0), now=self.clock())
+        else:
+            self.virt.forget(session_id)
+        log.info("scheduler: sessoes virtuais: posse de %s em %s/%s fechada apos despejo "
+                 "unificado sem save (%s)", session_id, board.backend, slot,
+                 "snapshot no cofre" if tem_snapshot else "sem snapshot")
+
+    def _slots_diag(self, board) -> str:
+        """Radiografia dos slots desta placa para o journal (t2589).
+
+        `slot0=ociosa,slot1=em_voo,slot2=ociosa` — sem isso o journal dizia apenas
+        `victim_busy` e escondia que havia vitima ociosa na mesma placa.
+        """
+        rotulo = {"": "ociosa", ABSENT: "sem_posse", "busy": "em_uso",
+                  "inflight": "em_voo", "immovable": "imovel"}
+        saida = []
+        inflight = set(self._inflight_sessions)
+        for slot in range(board.slots_total):
+            sid = board.slot_sessions.get(slot)
+            if sid is None:
+                saida.append(f"slot{slot}=vazio")
+                continue
+            if slot in board.slot_busy:
+                saida.append(f"slot{slot}=em_uso")
+                continue
+            motivo = victim_block(self.virt.get(sid), set(), inflight)
+            saida.append(f"slot{slot}={rotulo.get(motivo, motivo)}")
+        return ",".join(saida)
+
+    async def _park_slot_for(self, board, slot: int, session_id: str) -> None:
+        """Antes de ligar `session_id` ao slot, tira de la a sessao residente (se houver).
+
+        O despejo so cai sobre sessao **ociosa** (nunca em voo/fila/migracao) e respeita o
+        teto do cofre; sem vitima possivel a admissao recusa em vez de sobrescrever.
+
+        t2589 (03/12, 198 recusas `victim_busy` em ~3 h com slots ociosos ao lado):
+        (1) a vitima era escolhida **antes** de saber se podia sair, entao o desempate por
+        custo podia apontar um slot nao-despejavel (`_victim_rank` agora devolve `None`
+        para esses e o pedido espera na fila); (2) a posse que o `BoardState` ja' exerce
+        (slot -> sessao, escrito no despacho) nao era adotada quando o cofre nao a tinha
+        como **residente** — reconciliacao/migracao/troca de setup deixam o slot com dono no
+        board e o registro `absent` no cofre, e aí todo pedido novo tomava 503 para sempre.
+        Adotar e' ler a autoridade certa, nao inventar: sem esta linha o slot nao tem como
+        ser liberado por ninguem.
+
+        Ownership do metodo: mora aqui (nao no `vault.py`) porque o `vault.py` tem teto de
+        900 linhas (`tests/test_t2497_scheduler_package.py`) e este mixin ja' e' o dono das
+        vitimas (`_discard_*`, `_release_victim_vram`).
+        """
+        if not self.virt.applies(board.backend, board.product):
+            return
+        previous = board.slot_sessions.get(slot)
+        if previous is None or previous == session_id:
+            return
+        busy, inflight = self._virt_busy_sessions(board, exclude_slot=slot)
+        victim = self.virt.get(previous)
+        block = victim_block(victim, busy, inflight)
+        if block == ABSENT:
+            victim = self._adopt_board_owner(board, slot, previous)
+            block = victim_block(victim, busy, inflight)
+        if block:
+            # t2589: o motivo da recusa continua `victim_busy` para `busy`/`inflight` (as
+            # series/alertas do canario t2314 e o 503 do cliente dependem desse rótulo); o
+            # motivo PRECISO vai na metrica (`skip_busy`/`skip_inflight`) e no log abaixo.
+            motivo = "victim_immovable" if block == "immovable" else "victim_busy"
+            self.virt.note_refused(motivo)
+            if self.metrics is not None:
+                self.metrics._safe(self.metrics.scheduler_virtual_eviction,
+                                   board.backend, "admission", f"skip_{block}")
+            log.info("scheduler: sessoes virtuais: slot %s de %s nao pode ser despejado "
+                     "(%s; dono %s); da placa: %s", slot, board.backend, block, previous,
+                     self._slots_diag(board))
+            raise VirtualSlotRefused(motivo)
+        # t2503 passo 0 (a): sessao one-shot nao estaciona. O overhead fixo do snapshot do
+        # 35B e' 188,5 MiB (t2311): ~100 chamadas de ~560 tokens do Hermes por 2 h
+        # estacionavam 13,6 GiB de nada. A vitima abaixo do piso e' **descartada** — o slot e'
+        # liberado sem save e sem chamar a engine. Tokens 0 = desconhecido: nao descarta.
+        # t2520: a mesma leitura decide o `kv_vazio` (engine AFIRMA slot vazio): libera sem
+        # save e segue frio, em vez de tentar salvar vazio e devolver 503.
+        min_park = int(getattr(self.cfg.virtual_slots, "min_park_tokens", 0) or 0)
+        if min_park > 0:
+            # t2509 #2: o piso compara o KV **real** do slot (nao so' o estimado do
+            # pedido). Sem leitura confiavel de `/slots` vale o registro do cofre, como
+            # antes — a regra nunca descarta por duvida.
+            tokens, origem = await self._victim_real_tokens(board, slot, victim)
+            if tokens <= 0 and origem == "kv_vazio":
+                # t2520 #1: o engine largou o KV depois do ultimo turno; sem isso o park
+                # tentava salvar vazio -> `sem_tokens (kv_vazio)` -> 503 no pedido.
+                self._discard_empty_victim(board, slot, previous, victim, origem=origem)
+                self._invalidate_park_slots(board.backend, slot)
+                return
+            if 0 < tokens < min_park:
+                self._discard_small_victim(board, slot, previous, victim, min_park,
+                                           tokens=tokens, origem=origem)
+                # t2511 #2: o slot acabou de ser liberado; a leitura que sustentou a
+                # decisao deixa de descrever a placa.
+                self._invalidate_park_slots(board.backend, slot)
+                return
+        # F-258/t2514: medido quando existe; senao o modelo COM FOLGA. Subestimar aqui e'
+        # o que fazia o cofre passar do teto (a estimativa liberava espaco que o arquivo
+        # real, com sidecars, nao cabia).
+        reclaim = self.virt.reclaim_bytes(victim.nbytes, victim.tokens,
+                                          victim.product)
+        # t2616/C7: teto do park **por produto** (o global e' o pior caso do 35B, 3,5 GiB);
+        # um slot cheio de outro produto (Inkling 131k = 4,63 GiB) nao cabe nele e virava
+        # `too_large` — a sessao caia em prefill frio por dimensionamento, em silencio.
+        park_teto = self.virt.park_ceiling(victim.product)
+        if park_teto > 0 and reclaim > park_teto:
+            self.virt.note_refused("too_large")
+            raise VirtualSlotRefused("too_large")
+        cap = self.virt.host_cap_bytes(int(self.cfg.vault.max_bytes))
+        if cap > 0 and self.vault_bytes() + reclaim > cap:
+            # t2491: abrir espaco despejando snapshots ociosos (LRU) antes de recusar; sem
+            # isso o cofre entre (cap - reclaim) e cap nunca era varrido e toda sessao nova
+            # tomava 503 (30/11, cofre cheio de 27B ocioso recusando o 35B do Hermes).
+            self._vault_make_room(cap - reclaim, exclude={previous})
+        if cap > 0 and self.vault_bytes() + reclaim > cap:
+            self.virt.note_refused("host_cap")
+            raise VirtualSlotRefused("host_cap")
+        await self._park_session(board.backend, slot, previous, board.model,
+                                 reason="eviction", need_bytes=reclaim)
+        # F-258/t2514: o tamanho REAL (bin + sidecars) pode passar a estimativa usada acima;
+        # o teto e' medido em bytes de arquivo, entao o excedente sai agora (LRU).
+        vaultsize.close_ceiling(self, cap, exclude={previous})
+        if board.slot_sessions.get(slot) == previous:
+            board.clear_slot(slot)
+        # t2511 #2: o save/restore mudou o conteudo do slot (e do cofre); o cache curto do
+        # `/slots` do piso de park nao vale mais para esta placa.
+        self._invalidate_park_slots(board.backend, slot)

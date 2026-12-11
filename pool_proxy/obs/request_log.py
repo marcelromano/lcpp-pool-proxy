@@ -388,6 +388,38 @@ def prefix(request, *, backend=None, best_other=None, product=None, prompt_token
         pass
 
 
+def cold(request, reason, backend=None, product=None):
+    """t2616/C12: marca o request como o turno que PAGOU o prefill frio de uma sessao.
+
+    O pool perdeu o KV da sessao (migracao `cold_fallback`) e este turno reprefila do zero. A
+    marca vai no registro final; o observador do expositor converte `timings.prompt_ms` em
+    `pool_scheduler_cold_s_paid_seconds_total{backend,product,reason}`. So' rotulos — nenhum
+    texto de prompt. Chamar uma vez por request (a primeira marca vence).
+    """
+    try:
+        rec = request[REQLOG_KEY]
+        if rec.get("cold_kv") is not None:
+            return
+        entry = {"reason": _label(reason) or "cold"}
+        label_b, label_p = _label(backend), _label(product)
+        if label_b:
+            entry["backend"] = label_b
+        if label_p:
+            entry["product"] = label_p
+        rec["cold_kv"] = entry
+    except Exception:
+        pass
+
+
+def get_cold(request) -> dict | None:
+    """Marca de prefill frio gravada por `cold()` (`None` = o turno nao pagou prefill frio)."""
+    try:
+        entry = request[REQLOG_KEY].get("cold_kv")
+        return entry if isinstance(entry, dict) else None
+    except Exception:
+        return None
+
+
 def backend(request, name, reason=None, handoff=None):
     try:
         rec = request[REQLOG_KEY]
@@ -435,6 +467,30 @@ def get_cold_prefill(request) -> str:
         return ','.join(sorted(str(k) for k in cold))
     except Exception:
         return ''
+
+
+# t2827: o motivo REAL da recusa vive no cabecalho `X-Pool-Reason` desde a t2395/t2523, mas
+# nunca entrava no request-log: classificar 503 (55% dos pedidos de 03-07/12) exigia cruzar
+# journal x codigo a mao. Aqui ele vira campo do registro, com o MESMO alfabeto de `_label`
+# (sem espaco/parentese) e truncado em 64: e rotulo de politica, nunca conteudo de prompt.
+_REASON_SUB = re.compile(r'[^A-Za-z0-9._/:+-]+')
+
+
+def refusal(request, reason):
+    """Motivo da recusa (`X-Pool-Reason`, ex. `window`, `setup_unavailable`, `host_cap`).
+
+    Chamado pela borda HTTP quando a resposta sai com status >= 400 e o cabecalho existe;
+    cobre todos os sitios de recusa (admissao, janela, setup, fila) sem repetir a chamada em
+    cada um. Valor invalido/ausente nao cria o campo.
+    """
+    try:
+        if not isinstance(reason, str):
+            return
+        slug = _REASON_SUB.sub('_', reason.strip()).strip('_')[:64]
+        if slug and _LABEL.match(slug):
+            request[REQLOG_KEY]['refusal'] = slug
+    except Exception:
+        pass
 
 
 def schema(request, events):

@@ -14,6 +14,7 @@ import os
 from aiohttp import web
 
 from ..obs import request_log
+from ..poolplan import PLAN_PATH
 from ..stt import OPENAI as STT_OPENAI, LEGACY as STT_LEGACY
 
 
@@ -28,11 +29,13 @@ class EndpointsMixin:
             return await handler(request)
         started = self.clock.now()
         status = "500"
+        refusal = None
         if not stt:
             request_log.begin(request)
         try:
             response = await handler(request)
             status = str(response.status)
+            refusal = response.headers.get("X-Pool-Reason")
             return response
         except BaseException as exc:
             status = str(getattr(exc, "status", 500))
@@ -41,6 +44,10 @@ class EndpointsMixin:
             # SSE headers may be sent long before the handler returns (session-save
             # can still await/cancel after EOF). Cleanup cannot change the wire status.
             status = str(request.get(request_log.RESPONSE_STATUS_KEY, status))
+            # t2827: motivo real da recusa no request-log (o cabecalho `X-Pool-Reason` era
+            # escrito e descartado; sem ele, 503 so era classificavel cruzando o journal).
+            if refusal and not stt and status[:1] in ("4", "5"):
+                request_log.refusal(request, refusal)
             self.metrics._safe(self.metrics.http_request, route, status)
             self.metrics._safe(self.metrics.duration, route, self.clock.now() - started)
             if not stt:
@@ -52,7 +59,9 @@ class EndpointsMixin:
         env = self.cfg.settings.client_key_env
         # t1762/D7: o endpoint de jobs de teste tem chave PROPRIA (header x-pool-test-token);
         # nao aceita a chave do pool e nao e liberado por ela.
-        if request.path.startswith("/pool/"):
+        # t2876/L3: `/pool/plan` e' LEITURA e nasce com a MESMA auth do `/stats` (a chave do
+        # pool) — e' a excecao declarada ao prefixo `/pool/`, que tem uma chave por verbo.
+        if request.path.startswith("/pool/") and request.path != PLAN_PATH:
             return await handler(request)
         if env and request.path != "/health":
             want = os.environ.get(env, "")
@@ -96,6 +105,10 @@ class EndpointsMixin:
         # t1784: as flags do P2 sao do Settings, entao aparecem SEMPRE (o D2 pode estar
         # inerte e as flags continuam auditaveis). Nenhuma delas liga nada aqui.
         body['flags'] = {'handoff_tier': bool(getattr(self.cfg.settings, 'kv_tiers_handoff', False)),
+                         # t2761: o modo exato por `prefix_hash` e' auditavel aqui (o engine pode
+                         # publicar o hash e o pool continuar sem usar — default desligado).
+                         'prefix_hash_exact': bool(getattr(self.cfg.settings,
+                                                           'probe_prefix_hash_exact', False)),
                          'prefetch': bool(getattr(self.cfg.settings, 'kv_tiers_prefetch', False)),
                          'prefetch_mode': getattr(self.cfg.settings, 'kv_tiers_prefetch_mode', None),
                          'prefetch_wait_s': getattr(self.cfg.settings, 'kv_tiers_prefetch_wait_s', 0.0),
@@ -148,6 +161,25 @@ class EndpointsMixin:
                 body['stt'] = stt.snapshot()
             except Exception as exc:      # noqa: BLE001 - /stats nunca derruba o pool
                 body['stt'] = {'error': type(exc).__name__}
+        # t2654: bloco `embed` — o produto de embedding sob demanda (BGE-M3, 3090) na mesma
+        # leitura: config em vigor, `warm`/`loading`, motivo da recusa vigente, portao da
+        # placa e contadores por tipo/desfecho. `refusal: null` = aceitaria um pedido agora.
+        embed = getattr(self, 'embed', None)
+        if embed is not None:
+            try:
+                body['embed'] = embed.snapshot()
+            except Exception as exc:      # noqa: BLE001 - /stats nunca derruba o pool
+                body['embed'] = {'error': type(exc).__name__}
+        # t2720/F-591: admissao por assento (P3). Bloco SEMPRE presente (a flag e' auditavel
+        # desligada tambem): assentos/uso/livres por backend, recusas por capacidade (assento
+        # perdido) e o ultimo teto derivado do custo real. Ver `routing/seats.py`.
+        seats = getattr(self, '_seat_book', None)
+        seats = seats() if callable(seats) else None
+        if seats is not None:
+            try:
+                body['seats'] = seats.snapshot(self.pool.states, getattr(self, 'scheduler', None))
+            except Exception as exc:      # noqa: BLE001 - /stats nunca derruba o pool
+                body['seats'] = {'error': type(exc).__name__}
         # t2471/F-199: watchdog do `App._start`. `timed_out: true` = a subida abortou a etapa
         # `cause` no prazo `timeout_s` e o pool seguiu SEM `_started` (503 `starting`):
         # a causa do "sem bind" da t2446 numa leitura, em vez de so' no journal.
@@ -187,6 +219,11 @@ class EndpointsMixin:
         return web.json_response(body)
 
     async def metrics_ep(self, _r):
+        # t2638: `quiet_s` dos shadows e' um RELOGIO — refeito a cada leitura, senao o
+        # `pp_alert` (que le este endpoint a cada 2 min) veria sempre o valor da subida.
+        sched = getattr(self, 'scheduler', None)
+        if sched is not None:
+            sched.publish_shadow_metrics()
         tier_metrics = (f'pool_kv_tier_enabled {int(self.tiers is not None)}\n'
                         f'pool_kv_tier_activation_blocked {int(self.kv_tiers_blocker is not None)}\n'
                         f'pool_kv_tier_backends {len(self.tier_backends)}\n')
@@ -194,8 +231,22 @@ class EndpointsMixin:
             tier_metrics += await asyncio.to_thread(self.tiers.prometheus)
             tier_metrics += f'pool_kv_tier_worker_error {int(self.tier_worker.last_error is not None)}\n'
         text = self.metrics.render(self.pool.states.values()) + tier_metrics
+        # t2720/F-591: as series do assento (`pool_seats_total/used/free`, `pool_seat_lost_total`
+        # e `pool_seat_waits_total`), publicadas tambem com a flag desligada — gauge em zero e'
+        # a prova de que a serie existe antes do primeiro caso.
+        seats = getattr(self, '_seat_book', None)
+        seats = seats() if callable(seats) else None
+        if seats is not None:
+            text += seats.prometheus(self.pool.states, getattr(self, 'scheduler', None))
         if self.stt.cfg.cpu_url:
             text += self.stt.metrics()
+        # t2654: metricas do embedder sob demanda (`pool_embed_up` e' o sinal do alerta).
+        embed = getattr(self, 'embed', None)
+        if embed is not None and embed.enabled:
+            text += embed.metrics()
         if self.testjobs is not None:
             text += self.testjobs.metrics.render()
+        media = getattr(self, 'media', None)
+        if media is not None:
+            text += "\n".join(media.metrics_lines()) + "\n"
         return web.Response(text=text, content_type="text/plain", charset="utf-8")

@@ -5,4 +5,4 @@ recente do `CHANGELOG.md` e ela tem que bater (guarda: `tests/test_release_hygie
 """
 
 #: Versao do release (semver). Atualize junto com a secao do topo do `CHANGELOG.md`.
-__version__ = "0.2.0"
+__version__ = "0.3.0"

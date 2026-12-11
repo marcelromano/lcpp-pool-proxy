@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import closing
-import json
 import time
 import hashlib
 import sqlite3
@@ -12,7 +11,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Iterable
 
 
-import aiohttp
+from .engine import MODELS, PROPS, SLOTS, EngineClient, EngineFail, Target, Timeouts
 from .obs.paths import state_path
 from .slotops import SlotOperations
 
@@ -64,6 +63,9 @@ class RouterCtl:
         self.base = base_url.rstrip("/")
         self._headers = headers_fn or (lambda: {})
         self.op_timeout_s = op_timeout_s
+        # t2513/S19: mesmo cliente de engine do resto do pool (a sessao e' a do `App`).
+        self._engine = EngineClient(session_getter, timeouts=Timeouts(op=op_timeout_s),
+                                    auth=lambda _st: self._headers())
         self.poll_s = poll_s
         self.ledger_dir = Path(ledger_dir if ledger_dir is not None else state_path("slot-operations"))
         self.engine_ids = dict(engine_ids or {})
@@ -124,21 +126,26 @@ class RouterCtl:
 
     async def _req(self, method: str, path: str, *, params: dict | None = None, body: dict | None = None,
                    timeout: float | None = None) -> Any:
+        """A gerencia do router tambem passa pelo cliente unico (S19): aqui so' `RouterError`.
+
+        O transporte, o prazo e a classificacao da falha sao do `EngineClient`; o router
+        mantem o que e' dele — o vocabulario de erro (`RouterError` com `status`) e a leitura
+        do texto para a mensagem.
+        """
         try:
-            async with self._session().request(
-                    method, self.base + path, params=params, json=body, headers=self._headers(),
-                    timeout=aiohttp.ClientTimeout(total=timeout or self.op_timeout_s)) as r:
-                txt = await r.text()
-                if r.status >= 300:
-                    raise RouterError(f"{method} {path} -> {r.status}: {txt[:300]}", r.status)
-                if not txt:
-                    return {}
-                try:
-                    return json.loads(txt)
-                except ValueError:
-                    raise RouterError(f"{method} {path}: resposta nao e JSON", r.status) from None
-        except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as e:
-            raise RouterError(f"{method} {path}: {type(e).__name__}") from None
+            reply = await self._engine.request(
+                Target(url=self.base, headers=self._headers()), method, path,
+                json_body=body, params=params, timeout=timeout or self.op_timeout_s,
+                parse="maybe")
+        except EngineFail as exc:
+            raise RouterError(f"{method} {path}: {exc.failure.as_reason()}") from None
+        if reply.status >= 300:
+            raise RouterError(f"{method} {path} -> {reply.status}: {reply.text[:300]}", reply.status)
+        if not reply.text:
+            return {}
+        if reply.data is None:
+            raise RouterError(f"{method} {path}: resposta nao e JSON", reply.status)
+        return reply.data
 
     # ---- estado ------------------------------------------------------------
     def sent_key(self) -> str:
@@ -151,11 +158,11 @@ class RouterCtl:
 
     async def props(self) -> dict:
         """GET /props sem `model`: {role:"router", max_instances, models_autoload}."""
-        return await self._req("GET", "/props")
+        return await self._req("GET", PROPS)
 
     async def list_models(self) -> dict[str, ModelState]:
         """GET /models: data[].id, data[].status.{value,failed,exit_code,progress}."""
-        data = (await self._req("GET", "/models")).get("data") or []
+        data = (await self._req("GET", MODELS)).get("data") or []
         out: dict[str, ModelState] = {}
         for m in data:
             st = m.get("status") or {}
@@ -200,7 +207,7 @@ class RouterCtl:
     async def slots(self, model: str) -> list[dict]:
         """GET /slots?model=X&autoload=false. SEM autoload=false o router carrega X. Chamar so com
         o modelo ja carregado (descarregado devolve 400 'model is not loaded')."""
-        r = await self._req("GET", "/slots", params={"model": model, "autoload": "false"})
+        r = await self._req("GET", SLOTS, params={"model": model, "autoload": "false"})
         return r if isinstance(r, list) else []
 
     async def slot_save(self, model: str, slot: int, filename: str, *, publish=None, metadata=None) -> dict:

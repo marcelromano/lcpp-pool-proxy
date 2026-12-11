@@ -1,7 +1,10 @@
-"""Ponto unico de extensao do KV em tiers dentro do `app.py` (F-298, pre-onda 4).
+"""Adaptador do KV em tiers dentro do `app.py` — a **interface** do plugin (F-274).
 
-O dono decidiu isolar o D2 como plugin na proxima onda. Nesta, tudo o que o `App` faz com
-tiers saiu de `app.py` e mora **so' aqui**, com o mesmo comportamento:
+O dono decidiu isolar o D2 como plugin (30/11). Este modulo e' o adaptador do nucleo: e' ele
+que o `App` conhece, e ele so' fala com `pool_proxy.kvtier_api` — nunca com `kvtiers`,
+`kvtier_ledger` ou `kvtier_worker`. Com `settings.kv_tiers_enabled: false` nada do plugin e'
+importado (o teste `tests/test_t2518_plugin_isolation.py` cobra isso estaticamente e por
+`sys.modules`).
 
 * `TiersMixin.init_tiers()` — estado do D2 no construtor (`tiers`, `tier_worker`,
   `tier_backends`, `_tier_lock`, `_tier_retry_task`, `_tier_retried_at`,
@@ -12,8 +15,8 @@ tiers saiu de `app.py` e mora **so' aqui**, com o mesmo comportamento:
   `_schedule_tier_retry`/`_tier_retry`, `tiers_for`.
 
 Nenhuma linha de politica mudou: os passos do boot continuam chamando `_start_tiers` e
-`_reconcile_tiers` pelo mesmo nome. Quando o plugin chegar, este mixin vira o adaptador —
-o resto do `app.py` nao conhece `kvtiers`/`kvtier_worker`/`kvtier_ledger` diretamente.
+`_reconcile_tiers` pelo mesmo nome. A montagem do store/adapter/worker saiu daqui para
+`kvtier_plugin.build` (o mapa `Settings -> construtor` e' detalhe do plugin).
 Logger `pool_proxy` (literal), preservado.
 """
 from __future__ import annotations
@@ -23,6 +26,8 @@ import logging
 import os
 import time
 
+from . import kvtier_api as api
+
 log = logging.getLogger("pool_proxy")
 
 
@@ -31,8 +36,8 @@ class TiersMixin:
     def init_tiers(self) -> None:
         """Estado do D2 no construtor do `App` (as linhas do `__init__` historico).
 
-        F-298: este e' o ponto unico de extensao do KV em tiers dentro do `app.py`. A onda
-        do plugin troca este mixin pelo adaptador; nada mais no `App` conhece o store.
+        F-274: este e' o ponto unico de extensao do KV em tiers dentro do `app.py`, e o
+        unico que fala com `kvtier_api`. Nada aqui importa o plugin.
         """
         self.kv_tiers_blocker = None
         self.tiers = None
@@ -84,7 +89,6 @@ class TiersMixin:
 
     async def _tier_clients(self, st):
         """Clientes de slot de UM backend. Levanta se o backend nao responde (RouterError/...)."""
-        from .kvtiers import Refused
         if st.cfg.router:
             ctl = self.modes[st.cfg.name].ctl
             loaded = await ctl.list_models()
@@ -98,7 +102,7 @@ class TiersMixin:
             clients = [(client, req)]
         if not clients:
             # Router sem filho `loaded` (janela de GPU, troca de modo em curso): dormante.
-            raise Refused('no loaded engine contract')
+            raise api.Refused('no loaded engine contract')
         return clients
 
     async def _tier_handshake(self, st):
@@ -113,7 +117,6 @@ class TiersMixin:
                                       s.kv_tiers_handshake_timeout_s)
 
     async def _tier_handshake_probe(self, st):
-        from .kvtier_ledger import LedgerTierAdapter
         s = self.cfg.settings
         clients = await self._tier_clients(st)
         for client, request in clients:
@@ -121,7 +124,7 @@ class TiersMixin:
             if self.tiers is not None:
                 self.tiers.require_contract(capability)  # raizes reais do store ja criado
             else:
-                LedgerTierAdapter.contract_bound(capability, s.kv_tiers_hot, s.kv_tiers_cold)
+                api.contract_bound(capability, s.kv_tiers_hot, s.kv_tiers_cold)
         return clients
 
     def _adopt_tier_backend(self, st, clients) -> None:
@@ -152,9 +155,6 @@ class TiersMixin:
 
     async def _start_tiers(self):
         from pathlib import Path
-        from .kvtiers import TierStore, Refused
-        from .kvtier_ledger import LedgerTierAdapter
-        from .kvtier_worker import TierWorker
         s = self.cfg.settings
         self.kv_tiers_blocker = 'save_budget_v1_unverified'
         self.tier_backends = set()
@@ -177,38 +177,18 @@ class TiersMixin:
             # Never silently create a cold root on the thinpool when its bind is absent.
             if (not Path(s.kv_tiers_cold).is_dir()
                     or (s.kv_tiers_require_mounts and not os.path.ismount(s.kv_tiers_cold))):
-                raise Refused('cold bind missing')
-            store = await asyncio.to_thread(TierStore, s.kv_tiers_hot, s.kv_tiers_cold,
-                cap=s.kv_tiers_hot_bytes, cold_cap=s.kv_tiers_cold_bytes,
-                margin=s.kv_tiers_margin_bytes, optional_members=True,
-                migrate_policy=getattr(s, 'kv_tiers_migrate_policy', False),
-                low_water=s.kv_tiers_low_water_bytes,
-                hot_ttl_s=getattr(s, 'hot_ttl_s', 7200),
-                cold_ttl_s=getattr(s, 'cold_ttl_s', 172800),
-                privacy=getattr(self, 'kv_privacy', None),
-                inflight_accounting=getattr(s, 'kv_tiers_inflight_accounting', False),
-                prefix_protect=getattr(s, 'kv_tiers_prefix_protect', False),
-                prefix_spare_age_s=getattr(s, 'kv_tiers_prefix_spare_age_s', 3600),
-                stat_verify=getattr(s, 'kv_tiers_stat_verify', False),
-                demote_outside_lock=getattr(s, 'kv_tiers_demote_outside_lock', False),
-                audit_queue=getattr(s, 'kv_tiers_audit_queue', 64),
-                audit_retry_s=getattr(s, 'kv_tiers_audit_retry_s', 30.0),
-                audit_sweep_s=getattr(s, 'kv_tiers_audit_sweep_s', 3600.0),
-                prefetch=getattr(s, 'kv_tiers_prefetch', False),
-                prefetch_mode=getattr(s, 'kv_tiers_prefetch_mode', 'pagecache'),
-                prefetch_chunk_bytes=getattr(s, 'kv_tiers_prefetch_chunk_bytes', 4 * 1024**2),
-                prefetch_max_bytes=getattr(s, 'kv_tiers_prefetch_max_bytes', 4 * 1024**3),
-                prefetch_queue=getattr(s, 'kv_tiers_prefetch_queue', 8),
-                prefetch_tmpfs=getattr(s, 'kv_tiers_prefetch_tmpfs', '') or None)
+                raise api.Refused('cold bind missing')
+            # F-274: o mapa `Settings -> TierStore/LedgerTierAdapter/TierWorker` mora no
+            # plugin (`kvtier_plugin.build`); aqui so' se pede a caixa pronta.
+            box = await asyncio.to_thread(api.build_tiers, s,
+                                          privacy=getattr(self, 'kv_privacy', None))
+            store, adapter, worker = box.store, box.adapter, box.worker
             if s.kv_tiers_require_mounts:
                 fs = os.statvfs(store.hot)
                 if fs.f_bavail * fs.f_frsize < s.kv_tiers_hot_bytes + 2 * 1024**3:
                     raise Refused('physical hot free space below hot limit plus 2 GiB')
-            self.tiers = LedgerTierAdapter(store, max_save_bytes=s.kv_tiers_save_bytes,
-                phase_log=getattr(s, 'kv_tiers_phase_log', True),
-                phase_samples=getattr(s, 'kv_tiers_phase_samples', 400))
-            self.tier_worker = TierWorker(store, s.kv_tiers_low_water_bytes, collector=self.tiers.collect,
-                                          recorder=self.tiers.phases)
+            self.tiers = adapter
+            self.tier_worker = worker
             self.tiers.worker = self.tier_worker
             # Reconfere o gate com o adapter definitivo (raizes REAIS do store) antes de
             # adotar o backend. Dormant children cannot answer capability without loading:

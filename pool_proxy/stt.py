@@ -39,6 +39,7 @@ import aiohttp
 from aiohttp import web
 
 from .config.schema import ActuatorEngineCfg
+from .obs.histogram import WaitHistogram
 from .units import EngineActuator
 
 log = logging.getLogger(__name__)
@@ -164,79 +165,9 @@ def gate_values(payload):
     return free, junction, watchdog_bad
 
 
-class WaitHistogram:
-    """Histograma da espera pela GPU do STT por MOTIVO e por RESULTADO (t2480/F-217).
-
-    Fecha a ressalva declarada na t2471 (§1.1/§10) e a sugestao 1 dela: `wait/gpu` era um
-    contador **sem duracao** — dava para ver que a espera comprou GPU, nunca QUANTO se
-    esperou. E' exatamente esse numero que decide se o `wait_s` (3 s na D-01) esta' no ponto.
-
-    Series `(reason, result)`:
-
-    * `reason` = o motivo que ABRIU a espera (`window` = janela `gpu-run`/fila; `busy` = um
-      turno do 27B em voo; `unknown` = nenhum motivo esperavel, so' observacao);
-    * `result` = quem fechou a espera, exclusivo: `gpu` (uma placa liberou dentro do prazo),
-      `cpu` (a CPU entregou sem o prazo esgotar: recusa que nao volta sozinha, freio de ETA
-      ou CPU pronta) ou `timeout` (o orcamento do motivo acabou).
-
-    Baldes fixos (segundos), grosseiros de proposito: a decisao do `wait_s` compara
-    0,5 x 1 x 3 x 10 s, e baldes fixos sao o que o `/metrics` expoe sem custo por pedido.
-    `+Inf` fecha a contagem, entao `pool_stt_wait_seconds_count{...}` = pedidos que passaram
-    pela espera (a soma dos tres resultados nao conta o mesmo pedido duas vezes).
-
-    O retrato e' do PROCESSO (como `pool_stt_total` e os contadores de recusa): o
-    `counters.json` da t2401 leva so' o bloco do hedge (`discarded_cpu_s`/`hedges_total`).
-    """
-
-    #: Limites superiores dos baldes (s). `le` sai igual ao numero do balde.
-    BUCKETS = (0.1, 0.25, 0.5, 1.0, 2.0, 3.0, 5.0, 10.0, 30.0)
-
-    def __init__(self):
-        #: (reason, result) -> {'buckets': [int] (nao cumulativo), 'count': int, 'sum': float}
-        self.series: dict[tuple[str, str], dict] = {}
-
-    def observe(self, reason, result, seconds) -> None:
-        """Uma espera: motivo que a abriu, quem a fechou e quanto durou (nunca levanta)."""
-        try:
-            valor = max(0.0, float(seconds))
-        except (TypeError, ValueError):
-            return
-        serie = self.series.setdefault(
-            (str(reason or 'unknown'), str(result or 'unknown')),
-            {'buckets': [0] * len(self.BUCKETS), 'count': 0, 'sum': 0.0})
-        for pos, limite in enumerate(self.BUCKETS):
-            if valor <= limite:
-                serie['buckets'][pos] += 1
-                break
-        serie['count'] += 1
-        serie['sum'] += valor
-
-    def lines(self, prefix: str = 'pool_stt_wait_seconds') -> list[str]:
-        """Linhas no formato do Prometheus (vazio = nenhum pedido passou pela espera)."""
-        if not self.series:
-            return []
-        out = [f'# TYPE {prefix} histogram']
-        for (reason, result), serie in sorted(self.series.items()):
-            labels = f'reason="{reason}",result="{result}"'
-            acumulado = 0
-            for limite, contagem in zip(self.BUCKETS, serie['buckets']):
-                acumulado += contagem
-                out.append(f'{prefix}_bucket{{{labels},le="{limite:g}"}} {acumulado}')
-            out.append(f'{prefix}_bucket{{{labels},le="+Inf"}} {serie["count"]}')
-            out.append(f'{prefix}_sum{{{labels}}} {serie["sum"]:.3f}')
-            out.append(f'{prefix}_count{{{labels}}} {serie["count"]}')
-        return out
-
-    def series_payload(self) -> list[dict]:
-        """Visao por serie para o `/stats` (contagem e media; o `/metrics` tem os baldes)."""
-        out = []
-        for (reason, result), serie in sorted(self.series.items()):
-            contagem = int(serie['count'])
-            total = float(serie['sum'])
-            out.append({'reason': reason, 'result': result, 'count': contagem,
-                        'sum_s': round(total, 3),
-                        'mean_s': round(total / contagem, 3) if contagem else 0.0})
-        return out
+# t2654: o histograma da espera (`WaitHistogram`, t2480/F-217) mora em `obs/histogram.py`
+# desde que o embedder sob demanda passou a usar o MESMO instrumento. O nome continua
+# importado aqui (e portanto `from pool_proxy.stt import WaitHistogram` segue valendo).
 
 
 class GpuLeg:
