@@ -29,6 +29,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parents[1]          # containers/pool-proxy
 AMD = HERE.parent / "amd"
+#: os pacotes `hip-35b`/`hip-27b` vivem no monorepo (`containers/amd`), fora do export publico.
+#: Sem eles, os testes que dependem de unit/env/preset reais pulam com motivo (ver t2529).
+AMD_DISPONIVEL = (AMD / "hip-35b").is_dir() and (AMD / "hip-27b").is_dir()
 
 RX_UUID = "GPU-2d4056c3af2f7817"
 MI50_UUID = "GPU-13e83841732c730c"

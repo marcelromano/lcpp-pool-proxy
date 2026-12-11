@@ -87,7 +87,7 @@ Checks:
 ```bash
 curl -s localhost:8100/health   # 200 {"status":"ok","backends_up":[...]}; 503 = no backend
 curl -s localhost:8100/stats    # one JSON: queue, boards, setups, health, sessions, STT
-python -m pytest -q             # ~1400 tests; 4 ledger files need POSIX (fcntl)
+python -m pytest -q             # ~2.667 tests; 4 ledger files need POSIX (fcntl)
 python -m pytest -q -m fast     # the step gate (RESTRUCTURE N2)
 ```
 
