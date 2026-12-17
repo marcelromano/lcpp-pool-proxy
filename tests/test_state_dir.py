@@ -1,4 +1,3 @@
-import os
 import pytest
 
 from pool_proxy import config as cfgmod, routerctl
@@ -13,7 +12,7 @@ def no_state_env(monkeypatch):
 
 def test_default_state_dir_is_var_lib(no_state_env):
     assert paths.state_dir() == '/var/lib/pool-proxy'
-    assert paths.state_path('slot-operations') == os.path.join('/var/lib/pool-proxy', 'slot-operations')
+    assert paths.state_path('slot-operations') == '/var/lib/pool-proxy/slot-operations'
 
 
 def test_env_overrides_state_dir_for_all_defaults(no_state_env, tmp_path):

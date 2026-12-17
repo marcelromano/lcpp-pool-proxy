@@ -827,6 +827,7 @@ class TestJobsRuntime:
     # -- endpoints ---------------------------------------------------------
     def add_routes(self, app: web.Application) -> None:
         app.router.add_post("/pool/gpu-window", self.ep_gpu_window)
+        app.router.add_post("/pool/gpu-window/evacuate", self.ep_gpu_window_evacuate)
         # t2318 (t2298 sug. 6): leitura autenticada pelo MESMO token de executor/testjob,
         # para o `gpu-run status --pool` do CT da placa nao precisar da chave de cliente.
         app.router.add_get("/pool/stats", self.ep_pool_stats)
@@ -857,6 +858,26 @@ class TestJobsRuntime:
             body["drain"] = {name: drain_status(st)
                              for name, st in pool.states.items()}
         return web.json_response(body)
+
+    async def ep_gpu_window_evacuate(self, request: web.Request) -> web.Response:
+        """Optional pre-stop save; never changes the mandatory fence's result."""
+        if not self.auth_ok(request):
+            return self._unauthorized()
+        deadline = asyncio.get_running_loop().time() + 8.0
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        if (not isinstance(body, dict) or not isinstance(body.get('unit'), str)
+                or not isinstance(body.get('ticket'), str)):
+            return web.json_response({'error': 'unit and ticket required'}, status=400)
+        scheduler = getattr(self.app, 'scheduler', None)
+        if scheduler is None or scheduler.transport is None:
+            return web.json_response({'parked': 0, 'reason': 'disabled'})
+        from .scheduler.window_evacuation import evacuate_gpu_window
+
+        return web.json_response(await evacuate_gpu_window(
+            scheduler, body['unit'], body['ticket'], deadline))
 
     async def ep_gpu_window(self, request: web.Request) -> web.Response:
         """Synchronous pre-command fence for a native running gpu-run ticket.

@@ -16,7 +16,7 @@
       "antes": false,
       "depois": true,
       "bases": [
-        "live-control-host"
+        "live-CT-ID"
       ]
     },
     {
@@ -24,7 +24,7 @@
       "antes": 900,
       "depois": 360,
       "bases": [
-        "live-control-host"
+        "live-CT-ID"
       ]
     }
   ]

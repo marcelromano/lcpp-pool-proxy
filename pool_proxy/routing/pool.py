@@ -39,6 +39,8 @@ class BackendState:
         self.drain_until = 0.0  # monotonic lease; independent of health/writer fences
         self.operation_blocked = False  # unresolved asynchronous slot writer
         self.dirty_fenced = False  # resident dirty identity lost; explicit recovery only
+        self.slotops_fenced = False  # F-944: unresolved same-epoch 404 slotop; explicit recovery only
+        self.slotops_fence_reason: str | None = None
         self.snapshot_done = None  # post-response writer; all new admissions wait at most this job
         self.idle_since = 0.0             # monotonic do fim do ultimo pedido de primeiro plano (faixa low)
         self.low_inflight = 0             # pedidos low em curso ou aguardando slot (contidos em inflight ao rodar)
@@ -66,6 +68,13 @@ class BackendState:
     @property
     def paused(self) -> bool:
         return self.drain_until > time.monotonic()
+
+    def sync_operation_blocked(self) -> bool:
+        """Recompute operation_blocked from all active fencing/busy owners."""
+        self.operation_blocked = bool(
+            self.handoff_busy or self.dirty_fenced or self.slotops_fenced
+        )
+        return self.operation_blocked
 
     def wait_est(self) -> float:
         ahead = max(0, self.inflight + self.queued - self.cfg.np + 1)
@@ -144,8 +153,8 @@ class Pool:
         out = []
         for st in self.states.values():
             c = st.cfg
-            if c.overflow != overflow or not st.healthy or st.paused or (st.operation_blocked and not blocked_ok) \
-                    or c.name in exclude:
+            if c.overflow != overflow or not st.healthy or st.paused or getattr(st, "slotops_fenced", False) \
+                    or (st.operation_blocked and not blocked_ok) or c.name in exclude:
                 continue
             if self.unit_filter is not None and not self.unit_filter(c.name):
                 continue
@@ -371,13 +380,15 @@ class Pool:
         if st.slot_dirty:
             # A health timeout is not a persisted snapshot or epoch proof.
             st.dirty_fenced = True
-            st.operation_blocked = True
+            st.sync_operation_blocked()
         st.slot_tokens.clear()
         if hard:
             self.last_ok_at.pop(name, None)   # evidencia invalida a prova antiga
         return self._health_transition(st, "absent", reason, st.fails)
 
     def mark_ok(self, st: BackendState, reason: str = "ok") -> None:
+        if getattr(st, "slotops_fenced", False):
+            return
         name = st.cfg.name
         was_down = not st.healthy
         st.fails = 0
@@ -413,5 +424,8 @@ class Pool:
             # continua `held`/`ok` — carga nao e' falha —, mas o guard precisa ver o tempo.
             since = getattr(st, "loading_since", None)
             tr["loading_s"] = None if since is None else round(max(0.0, now - since), 1)
+            tr["slotops_fenced"] = bool(getattr(st, "slotops_fenced", False))
+            if getattr(st, "slotops_fence_reason", None):
+                tr["slotops_fence_reason"] = st.slotops_fence_reason
             out[name] = tr
         return out

@@ -407,7 +407,7 @@ def test_config_viva_reduz_o_cofre_e_fixa_o_teto_de_parks():
     assert sched.vault.max_bytes == 8589934592 == 8 * GIB
     # t2724: 0 = a fatia `parks` mora DENTRO do cofre (nao ha' mais teto de 20 GiB por fora)
     assert sched.virtual_slots.host_cap_bytes == 0
-    assert sched.virtual_slots.enabled is False        # canario G4b desligado pela mesma decisao
+    assert sched.virtual_slots.enabled is True         # F-964: virtual_slots ativo para qwen4
     # o teto por park NÃO acompanha a redução (3,5 GiB cobre o pior caso medido)
     assert sched.virtual_slots.max_park_bytes == 3_758_096_384
     plan = bp.plan_from_cfg(sched.vault, cfg.settings,

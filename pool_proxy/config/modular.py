@@ -76,6 +76,9 @@ class Weights:
 @dataclass
 class ModularCfg:
     mode: str = "off"
+    modular_slots: bool = False
+    base: str = ""
+    excluded: list[dict[str, str]] = field(default_factory=list)
     slots: dict[str, SlotCfg] = field(default_factory=dict)
     presets: dict[str, Preset] = field(default_factory=dict)
     named: dict[str, dict[str, str]] = field(default_factory=dict)   # setup -> {slot: preset}
@@ -116,6 +119,8 @@ def build_cfg(units_cfg: Any) -> ModularCfg:
     mode = str(getattr(sched, "modular", "off") or "off")
     if mode not in MODES:
         raise ValueError("units.scheduler.modular deve ser off|shadow|active")
+    modular_slots = bool(getattr(sched, "modular_slots", False))
+    base_mode = str(raw.pop("base", None) or getattr(units_cfg, "default_mode", "") or "")
     raw_slots = dict(raw.pop("slots", None) or {})
     raw_presets = dict(raw.pop("presets", None) or {})
     raw_excl = raw.pop("exclusions", None) or []
@@ -140,6 +145,7 @@ def build_cfg(units_cfg: Any) -> ModularCfg:
     engines = getattr(getattr(units_cfg, "actuator", None), "engines", None) or {}
     presets: dict[str, Preset] = {}
     named: dict[str, dict[str, str]] = {}
+    excluded: list[dict[str, str]] = []
     for mname, mode_cfg in (getattr(units_cfg, "modes", None) or {}).items():
         combo: dict[str, str] = {}
         for p in mode_cfg.placements:
@@ -158,6 +164,8 @@ def build_cfg(units_cfg: Any) -> ModularCfg:
             combo[slot] = p.backend
         if mname not in exclude_named:
             named[mname] = combo
+        else:
+            excluded.append(combo)
 
     for name, body in {**DEFAULT_EXTRA_PRESETS, **raw_presets}.items():
         body = dict(body or {})
@@ -196,7 +204,12 @@ def build_cfg(units_cfg: Any) -> ModularCfg:
             raise ValueError(f"units.modular.weights.{f.name}: deve ser >= 0 e finito")
     if weights.starvation_s <= 0:
         raise ValueError("units.modular.weights.starvation_s deve ser > 0")
-    return ModularCfg(mode=mode, slots=slots, presets=presets, named=named,
+    if modular_slots and (not named.get(base_mode) or any(
+            presets[p].declared_only or presets[p].kind != "engine"
+            for p in named[base_mode].values())):
+        raise ValueError("units.modular.base deve ser setup de engines elegivel")
+    return ModularCfg(mode=mode, modular_slots=modular_slots, base=base_mode,
+                      excluded=excluded, slots=slots, presets=presets, named=named,
                       exclusions=exclusions, weights=weights, eval_interval_s=eval_interval_s)
 
 

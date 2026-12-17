@@ -103,7 +103,7 @@ settings:
   # t2447). Este bloco é a cópia fiel da viva: se divergir, é drift (`pool-proxy.sh apply`
   # recusa sobrescrever a viva por causa disso — ver `docs/operations.md`).
   stt:
-    cpu_url: http://192.0.2.201:8098
+    cpu_url: http://192.0.2.1:8098
     ffmpeg_path: /usr/bin/ffmpeg
     # t2474: UMA engine whisper por vez. A perna que vai subir derruba (`stop`) as outras
     # antes; se a outra estiver com pedido em voo ela RECUSA (`exclusive`) em vez de matar a
@@ -114,7 +114,7 @@ settings:
       enabled: true  # 29/11 coordenador: nota de voz esporádica (RTF 0,01); custo no 27B <1 s/nota; fallback CPU
       # t2474: nome do backend no header `X-Pool-STT-Backend` (contrato da t2437).
       name: whisper-turbo
-      url: http://192.0.2.66:8097
+      url: http://192.0.2.1:8097
       host: root@rtx3090-host
       # t2474: unit/serviço que o pool sobe/derruba pelo atuador (`engine-ctl unit start|stop`).
       unit: u-3090
@@ -154,7 +154,7 @@ settings:
     backup:
     - name: whisper-turbo-mi50
       enabled: true
-      url: http://192.0.2.65:8097
+      url: http://192.0.2.1:8097
       host: root@mi50-host
       unit: u-mi50
       service: whisper-turbo-mi50  # unit própria no mi50-host (sem [Install]: só o pool sobe)
@@ -166,7 +166,7 @@ settings:
       inference_s: 90              # RTF 0,032 (t2467); headroom para áudio longo
       wait_s: 0                    # não espera pela MI50: se ela recusa, o CPU é o piso
       hedge: false                 # o hedge já correu na 1ª perna (3090)
-      probe_url: http://192.0.2.167:8010/snapshot  # ponte read-only do rx-host (bloco `mi50`)
+      probe_url: http://192.0.2.1:8010/snapshot  # ponte read-only do rx-host (bloco `mi50`)
       min_free_mib: 2600           # t2474: piso de SUBIDA (livre ANTES de carregar; o exec repete)
       min_free_inflight_mib: 600   # t2474: piso EM VOO = reserva que tem de sobrar para o 35B
       max_junction_c: 92           # t2474: veto térmico (o vigia alerta em 95 °C, para em 100 °C)
@@ -199,7 +199,7 @@ settings:
     on_demand:
       enabled: true
       name: bge-m3
-      url: http://192.0.2.66:8199
+      url: http://192.0.2.1:8199
       host: root@rtx3090-host
       unit: u-3090
       service: bge-m3-embed-nvidia
@@ -217,7 +217,7 @@ settings:
       idle_s: 300
       idle_policy: idle
       idle_max_s: 1800
-      probe_url: http://192.0.2.66:8011/health
+      probe_url: http://192.0.2.1:8011/health
       min_free_mib: 1600
       min_free_inflight_mib: 600
       max_junction_c: 0
@@ -226,7 +226,7 @@ settings:
       fallback:
         enabled: true
         name: bge-m3-cpu
-        url: http://192.0.2.66:8198
+        url: http://192.0.2.1:8198
         host: root@rtx3090-host
         unit: cpu-221
         service: bge-m3-embed-cpu
@@ -281,7 +281,7 @@ settings:
         kind: tts
         host: root@estudio-host
         unit: estudio-voz-lease@kokoro
-        url: http://192.0.2.226:8095
+        url: http://192.0.2.1:8095
         health_path: /health/backend/kokoro
         card: u-3090
         vram_mib: 1024
@@ -293,7 +293,7 @@ settings:
         kind: tts
         host: root@estudio-host
         unit: estudio-voz-lease@chatterbox
-        url: http://192.0.2.226:8095
+        url: http://192.0.2.1:8095
         health_path: /health/backend/chatterbox
         card: u-3090
         vram_mib: 3072
@@ -304,7 +304,7 @@ settings:
       tts-piper:
         kind: tts
         always_on: true
-        url: http://192.0.2.226:8095
+        url: http://192.0.2.1:8095
         health_path: /health/backend/piper
         # o degrau de baixo do ladder repassa o MESMO corpo: sem `model`, o estudio receberia
         # `tts/kokoro-ptbr` e recusaria (nao existe voz kokoro sem janela) em vez de falar
@@ -316,7 +316,7 @@ settings:
         kind: stt
         host: root@estudio-host
         unit: estudio-voz-lease@whisper_fw
-        url: http://192.0.2.226:8095
+        url: http://192.0.2.1:8095
         health_path: /health/backend/whisper_fw
         card: u-3090
         vram_mib: 3993
@@ -329,7 +329,7 @@ settings:
         kind: comfy
         host: root@estudio-host
         unit: comfyui-pool@3090
-        url: http://192.0.2.226:8188
+        url: http://192.0.2.1:8188
         health_path: /system_stats
         card: u-3090
         vram_mib: 24000
@@ -417,7 +417,7 @@ settings:
   # ROLLBACK DE UMA LINHA: `wait_stream_s: 0` (nenhum cabecalho, chunk ou metrica da familia).
   wait_stream_s: 900
   wait_stream_after_s: 2
-  wait_stream_every_s: 1.5
+  wait_stream_every_s: 10.0
   contention_handoff: true
   affinity_max_wait_s: 30
   low_max_inflight: 2
@@ -1134,6 +1134,7 @@ settings:
       # sozinho: `declared_only` tira o preset dos candidatos e a exclusao tira o modo das
       # combinacoes nomeadas. Troca de 3090 para ComfyUI so' por pedido explicito (gpu-window
       # da midia), nunca pelo planner.
+      base: S-Q4  # F-936: repouso modular; nao muda units.default_mode
       exclude_named: [S-INK-3, S-COMFY-3090]
       presets:
         rtx3090-35b: {gguf: qwen3.6-35b-iq3s}
@@ -1146,6 +1147,14 @@ settings:
       # on_demand/load_switch ficam desativados para manter modular como dono unico; traffic
       # permanece shadow. Alvo sem nome fica held. Rollback: modular: shadow e reativar os donos.
       modular: active
+      # F-937 (dono, 12/12): despacho do Qwen4 por pressão entre par AMD e 3090.
+      # Rollback: false (ou remover a chave).
+      qwen4_pressure_balance: true
+      # F-943 (12/12): espera pelo decode observado por sessão e retenção agêntica na fila.
+      # Rollback: qwen4_observed_decode: false / qwen4_agentic_queue_s: 0
+      qwen4_observed_decode: true
+      qwen4_agentic_queue_s: 300
+      modular_slots: true  # F-936: ativado 12/12 (dono). Rollback: false + deploy
       # t2942: DONO da troca automatica. `mode` (default) = `units.on_demand` +
       # `units.load_switch`, como desde a t2198/t2578. `traffic` = `units.traffic`
       # escolhe o perfil pela mistura de demanda; em `units.traffic.mode: shadow` ele
@@ -1255,14 +1264,16 @@ settings:
       # (A forma antiga `health_bridge_url`+`health_bridge_engines` continua valendo para
       # uma unica ponte, mas as duas formas juntas sao recusadas na validacao.)
       health_bridges:
-      - url: http://192.0.2.167:8010/health
+      - url: http://192.0.2.1:8010/health
         engines: {rx-27b: u-rx-27b, amd-block-27b: u-hip-35b, amd-block-35b: u-hip-35b,
                   rx-flashnext: u-rx-flashnext, rx-inkling: u-rx-inkling,
                   mi50-inkling: u-mi50-inkling, amd-block-q4: u-hip-q4}
-        timeout_s: 2.0
+        # 12/12: sob carga o /health do llama-server HIP leva ~7 s e a ponte ~13 s;
+        # 2 s marcava o par absent a cada 1-2 min (queue_timeout aos clientes). Rollback: 2.0
+        timeout_s: 15.0
         max_age_s: 10.0
         expected_uuid: GPU-2d4056c3af2f7817
-      - url: http://192.0.2.66:8011/health
+      - url: http://192.0.2.1:8011/health
         # t2317: a ponte do rtx3090-host passou a publicar tambem a `nvidia-ik-inkling`
         # (`DEFAULT_ENGINES`/`--engine` do pacote health-bridge); sem isso o board
         # `rtx3090-inkling` nasceria ABSENT com `require_engine_on_gpu: true`.
@@ -1356,47 +1367,20 @@ settings:
               cap_bytes: 103079215104
               min_free_bytes: 0
 
-      # CANARIO do G4b (sessoes virtuais acima de `np`) — **diff minimo da config VIVA**.
-      # Este bloco e' a UNICA diferenca semantica para `config-t2275-gpu-window.yaml` (a
-      # config apontada pelo drop-in `pool-proxy.service.d/t2275-config.conf`; sha256 do
-      # arquivo vivo em 26/11 = 126cf11b8f2367086cfec90b5a3bbf1fd6c865a9b80b1414dcca650f3b635814,
-      # identico a copia do repo). `gpu_window*` (failover t2275/t2293: o 35B com
-      # `allow_displace: true` DESLOCA o 27B da 3090 durante a janela), `vault` 20 GiB/6 h,
-      # `health_bridges`, `testjobs`, `per_product` e os backends ficam como na viva.
-      # Teste: `tests/test_t2314_canario_g4b.py::test_canario_e_a_config_viva_mais_o_virtual_slots`
-      # carrega as duas com o parser real e prova que a unica diferenca e' `virtual_slots`.
-      #
-      # Escopo: a flag vale **so** para o produto `35b` no `amd-block-35b`; o 27B (3090 e
-      # bloco AMD) segue no caminho anterior a t2299. Ancoras medidas no J1/J2 da t2311 (par
-      # RX+MI50): snapshot v4 = 188,5 MiB + 12 980 B/token (inclui o KV do draft MTP),
-      # save ~1 030 MB/s, restore ~950 MB/s; teto do slot = 3,35 GiB => `max_park_bytes`
-      # 3,5 GiB. Plano (metricas/alertas, aceitacao de 6 sessoes sobre np3 com identidade
-      # greedy pos-restore e rollback) em `ai_docs/reports/data-diag/t2314-canario-g4b.md`.
-      #
-      # ROLLBACK: apontar o `-c` do drop-in de volta para `config-t2275-gpu-window.yaml`
-      # (`systemctl daemon-reload` + restart do pool) ou, sem trocar arquivo, `enabled: false`
-      # aqui. Nenhuma engine e' reiniciada em nenhum dos dois casos.
+      # F-964: sessoes virtuais somente no par Qwen4 de S-Q4 (dois slots fisicos).
+      # Rollback: enabled: false. 35b/inkling continuam fora do escopo do park.
       virtual_slots:
-        # t2724 (dono, 05/12): canario G4b DESLIGADO — o teto de 20 GiB nao cabe no cofre de
-        # 8 GiB (recusava por host_cap). Rollback: enabled: true + host_cap_bytes de volta.
-        enabled: false
-        # 0 = `scheduler.vault.max_bytes`. t2638: com o cofre em 8 GiB o teto de parks de
-        # sessao virtual passaria a ser 8 GiB e os contadores mostram que esse caminho JA'
-        # recusa (`virtual_refused.host_cap = 159` na janela da t2637) — reduzir sem fixar
-        # pioraria justamente o caminho que produz os 503. Fica FIXADO nos 20 GiB antigos
-        # (5 sessoes no teto de 3,5 GiB) e deixa de herdar o teto do cofre.
-        host_cap_bytes: 0            # t2724: 0 = fatia `parks` dentro do cofre (era 20 GiB)
-        max_park_bytes: 3758096384   # 3,5 GiB: cobre o pior caso medido (3,35 GiB no teto)
-        restore_mbps: 950.0          # medido no par AMD (J1/t2311)
-        save_mbps: 1030.0            # medido no par AMD (J1/t2311)
-        profile: "amd_pair"          # modelo medido do par; 3090|mi50|cross = caso do 27B
-        backends: [amd-block-35b]    # escopo: so esta placa
-        products: ["35b"]            # escopo: so este produto
-        # ------------------------------------------------------------- t2616/C7 ---
-        # Forma do snapshot v4 e teto do park POR PRODUTO. O escopo acima (`35b` na
-        # `amd-block-35b`) continua valendo: nada disto muda o comportamento do canario; sao os
-        # numeros que valem no dia em que o escopo incluir o Inkling (o desenho mede antes,
-        # `C15`). Fontes medidas: blob 328 535 884 B (313,32 MiB) por slot de 1 845 tokens com
+        enabled: true
+        host_cap_bytes: 0            # fatia quente `parks` do cofre; excedente demove na cascata
+        min_park_tokens: 1           # salvar tambem sessoes curtas; KV comprovadamente vazio nao salva
+        max_park_bytes: 3758096384   # fallback legado (35b)
+        restore_mbps: 1350.0         # F-963/t3045, Qwen4 v4
+        save_mbps: 1200.0
+        profile: ""                 # usar taxas declaradas, nao o perfil cross legado do 27b
+        backends: [amd-block-q4, rtx3090-q4]
+        products: [qwen4]
+        # t2616/C7: preservar o modelo Inkling mesmo fora do escopo atual.
+        # Fontes medidas: blob 328 535 884 B (313,32 MiB) por slot de 1 845 tokens com
         # draft (t2604 §C), 311 079 412 B sem draft (t2601 §B); KV nao-SWA q8_0 17 KiB/celula
         # (t2592 §A.4/t2603 §D.5) => 17 408 B/token; fixos ~265 MiB (SWA 127,5 + recorrente 3,7
         # + metadados) e +16,65 MiB do draft (t2604 §F).
@@ -1404,11 +1388,16 @@ settings:
         # nao-SWA): estimar por baixo e' o que libera espaco que o arquivo real nao cabe (ENOSPC
         # do `/kvslots`). 131 072 tokens => 265 + 4 352 = 4 617 MiB (+16,65) = 4,63 GiB.
         kv_bytes_products:
+          qwen4:
+            base_bytes: 230686720      # 220 MiB
+            draft_bytes: 0            # draft incluido no coeficiente marginal
+            bytes_per_token: 14336    # 14 KiB/token
           inkling:
             base_bytes: 277872640      # 265 MiB: SWA 127,5 + recorrente 3,7 + metadados
             draft_bytes: 17458790      # 16,65 MiB: estado do DSpark que viaja no blob
             bytes_per_token: 34816     # limite superior (o inferior medido e' 17 408)
         max_park_bytes_products:
+          qwen4: 4294967296          # 4 GiB
           # O teto global (3,5 GiB) e' a forma do 35B e recusava este park com `too_large`.
           inkling: 5368709120        # 5 GiB cobre 4,63 GiB com folga
       # --------------------------------------------------------------- t2616/C8 ---
@@ -1498,7 +1487,7 @@ settings:
         holds: file
         holds_dir: /var/lib/pool-proxy/testjobs/holds
         allow_gpu_jobs: false          # observacao apenas; nada e' submetido
-        executor_url: http://192.0.2.167:8110
+        executor_url: http://192.0.2.1:8110
         executor_job_root: /var/lib/gpu-executor/jobs
         executor_timeout_s: 10
         executor_probe_s: 3
@@ -1507,7 +1496,7 @@ settings:
         holds: file
         holds_dir: /var/lib/pool-proxy/testjobs/holds
         allow_gpu_jobs: false
-        executor_url: http://192.0.2.66:8110
+        executor_url: http://192.0.2.1:8110
         executor_job_root: /var/lib/gpu-executor/jobs
         executor_timeout_s: 10
         executor_probe_s: 3
@@ -1516,7 +1505,7 @@ settings:
         holds: file
         holds_dir: /var/lib/pool-proxy/testjobs/holds
         allow_gpu_jobs: false
-        executor_url: http://192.0.2.65:8110
+        executor_url: http://192.0.2.1:8110
         executor_job_root: /var/lib/gpu-executor/jobs
         executor_timeout_s: 10
         executor_probe_s: 3
@@ -1547,7 +1536,7 @@ settings:
         holds: file
         holds_dir: /var/lib/pool-proxy/testjobs/holds
         allow_gpu_jobs: false          # observacao apenas; nada e' submetido
-        executor_url: http://192.0.2.167:8110
+        executor_url: http://192.0.2.1:8110
         executor_job_root: /var/lib/gpu-executor/jobs
         executor_timeout_s: 10
         executor_probe_s: 3
@@ -1556,7 +1545,7 @@ settings:
         holds: file
         holds_dir: /var/lib/pool-proxy/testjobs/holds
         allow_gpu_jobs: false
-        executor_url: http://192.0.2.66:8110
+        executor_url: http://192.0.2.1:8110
         executor_job_root: /var/lib/gpu-executor/jobs
         executor_timeout_s: 10
         executor_probe_s: 3
@@ -1565,7 +1554,7 @@ settings:
         holds: file
         holds_dir: /var/lib/pool-proxy/testjobs/holds
         allow_gpu_jobs: false
-        executor_url: http://192.0.2.65:8110
+        executor_url: http://192.0.2.1:8110
         executor_job_root: /var/lib/gpu-executor/jobs
         executor_timeout_s: 10
         executor_probe_s: 3
@@ -1587,7 +1576,7 @@ backends:
   # sessoes pelo pool (t2213 §4.4). Com np 2 e `U_FN_CTX=98304` o ctx/KV POR SLOT nao muda
   # (49 152) e o KV total cai de 4 735 para ~2 397 MiB; `--cache-ram` 4096 e margem de arena
   # 22 528 MiB fecham o orcamento de RAM (ver containers/amd/rx-flashnext/flashnext.env).
-  url: http://192.0.2.167:8003
+  url: http://192.0.2.1:8003
   key_env: POOL_KEY_RX
   vision: false
   ctx_max: 49152
@@ -1613,7 +1602,7 @@ backends:
   slot_pick: proxy
   permit_wait: deadline
 - name: rtx3090-27b
-  url: http://192.0.2.66:8001
+  url: http://192.0.2.1:8001
   key_env: POOL_KEY_RTX3090
   vision: true
   ctx_max: 131072
@@ -1635,7 +1624,7 @@ backends:
   # t2160/S-35N: o MESMO processo :8001 do rtx3090-host, com a unit `nvidia-ik-35b`
   # (Qwen3.6-35B-A3B IQ3_S 3.06, sem offload — gate t2158 confirmado na t2159). As duas
   # units se excluem (`Conflicts=`), entao o atuador nunca as tem de pe ao mesmo tempo.
-  url: http://192.0.2.66:8001
+  url: http://192.0.2.1:8001
   key_env: POOL_KEY_RTX3090
   vision: true
   ctx_max: 262144  # t2269: ctx por slot, total efetivo 524288 / np 2
@@ -1661,7 +1650,7 @@ backends:
   # draft DSpark (aceitacao 96/162), **pp32k 1 282,2 t/s**, VRAM pico 18 741 MiB (-2 728 MiB
   # contra o IQ4_XS). Historico (t2310, IQ4_XS+f095): pp32k 1 140, decode 99,7. Sao estes dois
   # numeros que o `est_service_s` usa para ranquear placas.
-  url: http://192.0.2.66:8001
+  url: http://192.0.2.1:8001
   key_env: POOL_KEY_RTX3090
   # Sem visao: o mmproj BF16 existe em /models, mas visao NAO foi medida no preset (t2310)
   # — anunciar `supports_vision` sem medicao seria prometer o que nao foi provado.
@@ -1706,7 +1695,7 @@ backends:
   # pp/tg de 32k medidos nesta placa: 911 t/s e 72,8 t/s (evidência em `work/t2693/`).
   # O alvo do dono (4x65 536 nas DUAS placas) não cabe na MI50 de 16 GB: por isso a MI50 declara
   # outro ctx/slot e a migração fica limitada ao slot menor (ver `mi50-inkling`).
-  url: http://192.0.2.167:8006
+  url: http://192.0.2.1:8006
   key_env: POOL_KEY_RX
   vision: false
   ctx_max: 65536
@@ -1745,7 +1734,7 @@ backends:
   # (b) cabe com folga >=1,5 GiB e (c) preserva a migração v4 com sessão de 32k nos dois sentidos
   # (o slot menor manda: acima de 32 768 só a RX aceita, com `ctx_insufficient`).
   # pp/tg de 32k medidos aqui: 362 t/s e 53,5 t/s (pico 14 543 MiB).
-  url: http://192.0.2.167:8007
+  url: http://192.0.2.1:8007
   key_env: POOL_KEY_AMD_BLOCK
   vision: false
   ctx_max: 32768
@@ -1767,7 +1756,7 @@ backends:
   handoff_preset: {cache-type-k: q8_0, cache-type-v: q8_0, kv-unified: 'false'}
   handoff_engine_identity: require
 - name: rx-27b
-  url: http://192.0.2.167:8002
+  url: http://192.0.2.1:8002
   key_env: POOL_KEY_RX
   vision: true
   ctx_max: 131072
@@ -1788,7 +1777,7 @@ backends:
   handoff_preset: {cache-type-k: q8_0, cache-type-v: q4_0, kv-unified: 'true'}
   slotops_ledger_dir: /var/lib/pool-proxy/slot-operations
 - name: amd-block-27b
-  url: http://192.0.2.167:8005
+  url: http://192.0.2.1:8005
   key_env: POOL_KEY_AMD_BLOCK
   vision: true
   ctx_max: 131072
@@ -1812,7 +1801,7 @@ backends:
   # `amd-block-35b`). O `engine_id` abaixo tem de ser o MESMO
   # `--slot-operation-engine-id` da engine, e o `handoff_preset` abaixo (q8_0/q8_0,
   # `kv-unified: false`) e o contrato que o pool cobra dos dois lados.
-  url: http://192.0.2.167:8005
+  url: http://192.0.2.1:8005
   key_env: POOL_KEY_AMD_BLOCK
   vision: true
   # t2240: `ctx_max` e o ctx POR SLOT (o mesmo numero do placement acima): com
@@ -1845,7 +1834,7 @@ backends:
   # 21 609 MiB de 24 576 (folga 2,9 GiB); prefill 533 t/s (250 s para 133k); KL 64k
   # 0,00673 (documento 1) e 0,01393 (documento 2) na regua de 200 posicoes (alvo <= 0,015);
   # `rep` de 2 slots com DSpark 1,000 / |dlogp| 0,00000 em 20 rodadas.
-  url: http://192.0.2.66:8001
+  url: http://192.0.2.1:8001
   key_env: POOL_KEY_RTX3090
   # Sem visao: o preset do perfil longo nao carrega `--mmproj` (texto puro, como o `inkling`).
   vision: false
@@ -1902,7 +1891,7 @@ backends:
   # dec512 112,5 tok/s e dec8k 105,2 tok/s com lambda 4,00 (aceitacao 100 % do draft);
   # 20q v3 15/20 (igual ao 35B e a base RCO), cadeia gulosa identica a base, `rep2` sem
   # degeneracao. Contra a producao na MESMA janela: 81,5 % (512) e 84,1 % (8k) do 35B.
-  url: http://192.0.2.167:8006
+  url: http://192.0.2.1:8006
   key_env: POOL_KEY_AMD_BLOCK
   # VISAO: SIM — medida na janela `t2851-w1` (07/12) no CORPO do RCO, com o projetor oficial
   # (`mmproj-F16.gguf`, 899 MB, `projection_dim 2048`, `image_size 768`): `img_cor` -> "Vermelho"
@@ -1918,14 +1907,10 @@ backends:
   # ctx POR SLOT: `-c 524288 -np 2 --no-kv-unified` = 262 144/slot (o que o `q4.env` declara e
   # o que a cerimonia da t2848 mediu). O pool compara prompt+max_tokens com este numero.
   ctx_max: 262144
-  np: 2
-  # `decode_tps` MEDIDO (112,5 em 512 / 105,2 em 8k — t2848 §3; a visita quente, nao a fria).
-  # `prefill_tps` **nao medido** nesta engine: a cerimonia da t2848 nao rodou `pf8k` e o
-  # pacote nao declara prefill. 700 e' o mesmo numero do 27B de producao no par (`rx-27b`) e
-  # fica do lado CONSERVADOR (o custo estimado so' superestima o TTFT, nunca promete rapido
-  # demais). Remedir com `pf8k` na janela F6 e corrigir aqui — e' folha de roteamento.
-  prefill_tps: 700
-  decode_tps: 112
+  np: 1
+  # Calibração de serviço F-961: fase-1 com geometria de um slot.
+  prefill_tps: 1310
+  decode_tps: 80
   models: [qwen4-35b]
   model_aliases:
     # IDENTIDADE de proposito, como no `inkling-2-mini-long`: o pool atribui o PRODUTO pelo
@@ -1942,13 +1927,13 @@ backends:
   # serve o longo denso, entao o blob atravessa sem conversao de tipo nem FWHT.
   #
   # O que foi MEDIDO em CPU nesta tarefa (`work/t2896/evidencia/`, `probe-state.sh`): o binario
-  # do par (`/opt/llama-server-qwen4`, `-ngl 0`, ESTE GGUF, ESTE preset) publica em `/props`
+  # do par (`/opt/fork-unif-g6-t2856`, `-ngl 0`, ESTE GGUF, ESTE preset) publica em `/props`
   #   `state_contract = {contract: mainline-v1.0.0+fork-unknown, family: mainline-v1.0.0+fork,
   #                     state_version: 4, read_versions: [4], write_versions: [4],
   #                     kv_layout: upstream-v1.0.0-rotation}`
   # — v4 e **sem identidade de layout** (`state_layout`/`ss-<16 hex>` ausente); o `+fork-unknown`
   # e' o mesmo rotulo do resto do parque. A ponta CUDA da 3090 que existe hoje
-  # (`/opt/llama-server-27b`, b241-2fc2733ca) NAO carrega Qwen4 (`unknown pre-tokenizer
+  # (`/opt/fork-state-layout-t2443`, b241-2fc2733ca) NAO carrega Qwen4 (`unknown pre-tokenizer
   # type: 'qwen4'`), entao a igualdade de `state_layout` do brief fica BLOQUEADA do lado CUDA —
   # ver `work/t2896/RESULTADO-fase0.md` §1. Por isso o `handoff_state_format` abaixo declara a
   # familia DENSA v4 de rotacao, e nao uma identidade `ss-...` que hoje ninguem publica:
@@ -1986,12 +1971,12 @@ backends:
   # (placement `qwen4/rtx3090-q4`). O fase-0 da t2896 deixou-o como DECLARACAO porque a unit
   # `nvidia-ik-q4` e a build CUDA do `unif/g6` nao existiam; a t2916 entrega as duas (pacote
   # `qwen4-cuda-t2916` do fork `5cf585920` + unit/env `nvidia-ik-q4`) e o roteamento.
-  # O binario CUDA antigo da 3090 (`/opt/llama-server-27b`) continua sem carregar este
+  # O binario CUDA antigo da 3090 (`/opt/fork-state-layout-t2443`) continua sem carregar este
   # GGUF (`unknown pre-tokenizer type: 'qwen4'`) — nada nesta tarefa depende dele.
   #
   # F-792: 262 144 tokens por slot no payload vivo t2945, com 4 528 MiB livres no pico
   # e prefill de 250 000 tokens medido. O teto do handoff deixa folga para o próximo turno.
-  url: http://192.0.2.66:8001
+  url: http://192.0.2.1:8001
   key_env: POOL_KEY_RTX3090
   # Sem visao: o `mmproj` do Qwen4 existe em /models, mas NAO foi medido nesta placa e o orcamento
   # de VRAM do curto (KV do ctx longo + draft) nao foi medido COM projetor. A visao do Qwen4 fica
@@ -2001,13 +1986,9 @@ backends:
   np: 1
   # MEDIDO na janela da t2916 (ticket `t2916-w1d`, rtx3090-host, pacote `qwen4-cuda-t2916`, preset de
   # producao com `--spec-type draft-mtp --spec-draft-n-max 3`):
-  #   prefill 129 990 tokens em 50 929 ms = **2 552 tok/s** (a 256k: 259 996 em 116 262 ms =
-  #   2 236 tok/s); decode 2 visitas curtas com draft 130k: 68,9 tok/s (16 tokens) e 66,0
-  #   (32 tokens a 260k). `prefill_tps: 2500` fica ABAIXO do medido (o `est_service_s` so'
-  #   superestima o TTFT, nunca promete rapido demais) e o decode e' o do lado conservador
-  #   das duas visitas.
-  prefill_tps: 2500
-  decode_tps: 65
+  # Calibração F-961 baseada nos request logs: p50 decode 116 tok/s e prefill conservador 1600.
+  prefill_tps: 1600
+  decode_tps: 116
   models: [qwen4-35b]
   model_aliases:
     # MESMA identidade do `amd-block-q4`: o pool atribui o PRODUTO pelo nome pedido (`qwen4-35b`)

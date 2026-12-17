@@ -28,7 +28,7 @@
       "antes": 100,
       "depois": 90,
       "bases": [
-        "live-control-host"
+        "live-CT-ID"
       ]
     },
     {
@@ -36,7 +36,7 @@
       "antes": 1140,
       "depois": 1282,
       "bases": [
-        "live-control-host"
+        "live-CT-ID"
       ]
     }
   ],
@@ -44,7 +44,7 @@
     {
       "caminho": "settings.units.products.inkling.prefer.0",
       "bases": [
-        "live-control-host"
+        "live-CT-ID"
       ]
     }
   ]

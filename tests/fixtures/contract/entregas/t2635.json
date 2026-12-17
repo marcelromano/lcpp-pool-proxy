@@ -88,8 +88,8 @@
     "settings.units.modes.S-INK-MI50-AUX.placements.inkling.product",
     "settings.units.modes.S-INK-MI50-AUX.placements.inkling.units.0",
     "settings.units.products.inkling.ctx_presets.1",
-    "settings.units.scheduler.health_bridges.http://192.0.2.167:8010/health.engines.mi50-inkling",
-    "settings.units.scheduler.health_bridges.http://192.0.2.167:8010/health.engines.rx-inkling"
+    "settings.units.scheduler.health_bridges.http://192.0.2.1:8010/health.engines.mi50-inkling",
+    "settings.units.scheduler.health_bridges.http://192.0.2.1:8010/health.engines.rx-inkling"
   ],
   "changed": [
     {
@@ -97,7 +97,7 @@
       "antes": 131072,
       "depois": 32768,
       "bases": [
-        "live-control-host"
+        "live-CT-ID"
       ]
     }
   ]

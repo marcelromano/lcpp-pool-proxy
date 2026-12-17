@@ -24,6 +24,15 @@ no Settings. Default `false`: mesmo com o engine publicando `prefix_hash` (patch
 `LLAMA_EXP24_PREFIX_HASH=1`), a placa entra no probe como "sem exp24" — a contagem exata de tokens
 continua (t1393), a afinidade por hash nao. Publicar o hash no engine nunca troca o modo do pool
 sozinho; a troca e' uma decisao explicita (t2718 §5, t2761).
+
+F-1015: quando o engine exp24 tambem roda com `--prefix-share`, cada linha do `/slots` traz
+`n_prefix_shared` — os tokens do ULTIMO pedido daquele slot obtidos por compartilhamento (t2774),
+nao uma medida do pedido que o pool esta admitindo agora. O probe guarda esse contador APENAS
+do slot que `pick_prefix_slot` escolheu e o request-log o publica como `prefix_share_tokens`
+com a mesma origem: e' um snapshot do `/slots` (inclusive do cache de TTL), nao um efeito do
+turno corrente. Sem modo exato, sem campo ou sem slot escolhido o valor fica `None`; `0` so'
+entra quando a engine publicou zero. O contador NAO participa da escolha de rota/slot nem e'
+derivado de `kv_capacity`, `cache_n`, `prefix_reusable_tokens` ou tamanho do prompt.
 """
 from __future__ import annotations
 
@@ -53,6 +62,11 @@ class Affinity:
     # com outro slot (prefixo compartilhado no KV unificado, custo zero). 0/0 = engine sem o campo.
     exclusive_cells: int = 0
     shared_cells: int = 0
+    # F-1015: `n_prefix_shared` do MESMO slot escolhido, lido do `/slots` (t2774: tokens do ULTIMO
+    # pedido obtidos por compartilhamento). Nao e' o pedido atual nem e' inferido das celulas
+    # compartilhadas: e' o contador publicado, com o mesmo rigor de `_set_count` do request-log.
+    # None = campo ausente/invalido ou nenhum slot escolhido; 0 = zero medido naquele slot.
+    prefix_share_tokens: int | None = None
 
 
 @dataclass
@@ -77,6 +91,20 @@ def usable_prefix(slot: dict, req_hash: list[str], n_prompt: int, block: int = 2
         if int(slot.get("n_checkpoints") or 0) > 0:
             usable = min(base, max(0, int(slot.get("ckpt_pos_max", -1)) + 1))
     return max(0, min(usable, n_prompt - 1))
+
+
+def prefix_share_count(value) -> int | None:
+    """Contador `n_prefix_shared` de UMA linha do `/slots`, sem inferencia.
+
+    O fork exp24 com `--prefix-share` publica por slot os tokens do ULTIMO pedido obtidos
+    por compartilhamento (t2774). Aqui so' o inteiro nao negativo publicado e' aceito:
+    bool, texto (mesmo numerico), float, negativo, valor acima do teto do request-log e
+    campo ausente viram `None` — nunca um zero inventado. O pool nao transforma
+    `kv_capacity`, `cache_n`, `prefix_reusable_tokens` ou tamanho do prompt neste numero.
+    """
+    if type(value) is int and 0 <= value <= 2**31 - 1:
+        return value
+    return None
 
 
 def slot_cells(slot: dict) -> tuple[int, int]:
@@ -263,10 +291,14 @@ class ServerSlotProbe:
                     "busy": bool(sl.get("is_processing")),
                     "exclusive_cells": exc,
                     "shared_cells": shared,
+                    # F-1015: so' o contador da linha; a escolha de slot continua sendo a de
+                    # `pick_prefix_slot`, que NAO le este campo (nenhuma rota e' alterada).
+                    "prefix_share_tokens": prefix_share_count(sl.get("n_prefix_shared")),
                 })
             pick = pick_prefix_slot(rows)
             out.backends[st.cfg.name] = (Affinity(pick["reuse"], pick["slot"],
-                                                  pick["exclusive_cells"], pick["shared_cells"])
+                                                  pick["exclusive_cells"], pick["shared_cells"],
+                                                  pick["prefix_share_tokens"])
                                          if pick else Affinity())
         return out
 

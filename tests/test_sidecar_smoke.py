@@ -23,16 +23,16 @@ def test_f876b_inventory_stt_backup_cpu_e_media():
                   stt=NS(on_demand=profile('rtx3090', 'whisper'), backup=[profile('mi50', 'whisper')]),
                   embed=NS(on_demand=profile('rtx3090', 'embed', fallback=profile('rtx3090', 'embed-cpu'))),
                   media=NS(enabled=True, action_timeout_s=90, command=COMMAND, backends={
-                      'stt': NS(host='media-host', unit='stt', always_on=False),
+                      'stt': NS(host='CT-ID', unit='stt', always_on=False),
                       'tts': NS(host='', unit='', always_on=True),
                   }))
     targets = sm['inventory'](settings)
     assert {(t.host, t.unit) for t in targets} == {
-        ('rtx3090', 'whisper'), ('mi50', 'whisper'), ('rtx3090', 'embed'), ('rtx3090', 'embed-cpu'), ('media-host', 'stt')}
+        ('rtx3090', 'whisper'), ('mi50', 'whisper'), ('rtx3090', 'embed'), ('rtx3090', 'embed-cpu'), ('CT-ID', 'stt')}
     for t in targets:
         sm['verify_transport'](t)
     with pytest.raises(ValueError, match='chave'):
-        sm['verify_transport'](sm['Target']('media-host', 'stt', ('ssh',), 5))
+        sm['verify_transport'](sm['Target']('CT-ID', 'stt', ('ssh',), 5))
 
 
 def fake(states, denied=None, fails=None):
@@ -56,38 +56,38 @@ def fake(states, denied=None, fails=None):
 
 
 def test_f876b_confirma_stop_start_e_restauracao_em_todos_os_hosts():
-    a, b = target('rtx3090', 'whisper'), target('media-host', 'stt')
+    a, b = target('rtx3090', 'whisper'), target('CT-ID', 'stt')
     states = {a: True, b: False}
     actions, run = fake(states)
     sm['smoke']([a, b], run)
-    assert actions == [('rtx3090', 'stop'), ('rtx3090', 'start'), ('media-host', 'start'), ('media-host', 'stop')]
+    assert actions == [('rtx3090', 'stop'), ('rtx3090', 'start'), ('CT-ID', 'start'), ('CT-ID', 'stop')]
     assert states == {a: True, b: False}
 
 
 def test_f876b_rc255_bloqueia_todas_as_mutacoes():
-    a, b = target('rtx3090', 'whisper'), target('media-host', 'stt')
+    a, b = target('rtx3090', 'whisper'), target('CT-ID', 'stt')
     actions, run = fake({a: True, b: False}, denied=b)
-    with pytest.raises(RuntimeError, match='media-host/stt.*rc=255'):
+    with pytest.raises(RuntimeError, match='CT-ID/stt.*rc=255'):
         sm['smoke']([a, b], run)
     assert not actions
 
 
 def test_f876b_tenta_restaurar_mesmo_com_falha_apos_mudar_estado():
-    a = target('media-host', 'stt')
+    a = target('CT-ID', 'stt')
     states = {a: False}
     actions, run = fake(states, fails=(a, 'start'))
     with pytest.raises(RuntimeError, match='start: rc=1'):
         sm['smoke']([a], run)
-    assert actions == [('media-host', 'start'), ('media-host', 'stop')]
+    assert actions == [('CT-ID', 'start'), ('CT-ID', 'stop')]
     assert not states[a]
 
 
 def test_f876b_rejeita_identidade_adicional_e_nao_reusa_socket(monkeypatch):
-    t = target('media-host', 'stt')
+    t = target('CT-ID', 'stt')
 
     def ssh_config(argv, **kwargs):
         assert argv[:6] == ['ssh', '-G', '-S', 'none', '-o', 'PreferredAuthentications=publickey']
-        assert argv[-1] == 'media-host'
+        assert argv[-1] == 'CT-ID'
         return CompletedProcess(argv, 0, f'identityfile {sm["KEY"]}\nidentityfile /other\n', '')
 
     monkeypatch.setattr('subprocess.run', ssh_config)

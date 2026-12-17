@@ -32,6 +32,12 @@ class EndpointsMixin:
         refusal = None
         if not stt:
             request_log.begin(request)
+            # F-999: id opaco do cliente, lido no ponto real da borda HTTP. Nao e' prompt,
+            # nao e' hash de conteudo e nao e' reescrito por nenhum caminho interno.
+            # Alguns testes de middleware usam um Request-fake sem `.headers`: ausencia
+            # de cabecalho e' `None`, nunca uma excecao na borda.
+            headers = getattr(request, 'headers', None)
+            request_log.request_id(request, headers.get('x-request-id') if headers else None)
         try:
             response = await handler(request)
             status = str(response.status)
@@ -48,6 +54,9 @@ class EndpointsMixin:
             # escrito e descartado; sem ele, 503 so era classificavel cruzando o journal).
             if refusal and not stt and status[:1] in ("4", "5"):
                 request_log.refusal(request, refusal)
+                # F-999: classificacao da falha, derivada do MESMO rotulo de politica;
+                # nao e' texto livre nem copia de mensagem de erro da engine.
+                request_log.failed_reason(request, refusal)
             self.metrics._safe(self.metrics.http_request, route, status)
             self.metrics._safe(self.metrics.duration, route, self.clock.now() - started)
             if not stt:

@@ -123,7 +123,7 @@ class Handoff35:
     max_cached_tokens: int = 8192        # cache util no MI50: acima disto nao vale a troca
     source: str = "rtx3090-27b"          # backend que cede a placa (parado com dreno)
     target: str = "mi50-router"          # backend que decodifica
-    ctl_url: str = "http://192.0.2.66:8017"    # prefill35-ctl no LXC rtx3090-host
+    ctl_url: str = "http://192.0.2.1:8017"    # prefill35-ctl no LXC rtx3090-host
     ctl_key_env: str = "POOL_KEY_PREFILL35"
     ctl_timeout_s: float = 120.0
     open_timeout_s: float = 300.0        # stop 27B + load 35B (~13 s medidos; folga p/ VRAM fria)
@@ -193,7 +193,7 @@ class TestJobsBoard:
     # t1767: executor co-localizado com a placa (mi50-host/rtx3090-host). Sem ele o pool no control-host nao tem
     # como rodar um job de GPU (t1762 §5.1): `allow_gpu_jobs` so pode ser true com executor.
     allow_gpu_jobs: bool = False
-    executor_url: str = ""              # ex.: http://192.0.2.65:8110 (so IP interno)
+    executor_url: str = ""              # ex.: http://192.0.2.1:8110 (so IP interno)
     executor_job_root: str = ""         # allowlist do comando NO CT da placa (mesma regra do job_root)
     executor_timeout_s: float = 10.0    # teto por chamada HTTP ao executor
     executor_probe_s: float = 3.0       # cache do /health do executor (sinal de admissao)
@@ -818,10 +818,11 @@ class VirtSlotsCfg:
     sem vitima ociosa a admissao recusa com motivo (`host_cap`/`no_victim`), nunca descarta
     a sessao em silencio. Politica em `pool_proxy/virtual_slots.py`.
 
-    `host_cap_bytes=0` herda `units.scheduler.vault.max_bytes`; `restore_mbps`/`save_mbps`
-    sao apenas o modelo de latencia (nao gateiam nada). Os defaults sao as **medidas do 35B
-    no par AMD** (J1 da t2311): restore 950 MB/s, save 1 030 MB/s; `profile` vazio usa o
-    mesmo par medido, e os perfis `3090`/`mi50`/`cross` sao o caso medido do 27B.
+    `host_cap_bytes=0` herda o orcamento do cofre (fatia `parks` com pool ativo).
+    Com tier frio ativo, o teto herdado e' alvo quente: o excedente pode demover e
+    a admissao continua sujeita ao espaco fisico de staging. Um teto explicito continua duro.
+    `restore_mbps`/`save_mbps` sao estimativas de latencia; `profile` vazio usa essas taxas.
+    Os defaults (950 MB/s restore, 1 030 MB/s save) sao do 35B no par AMD (J1/t2311).
 
     `backends`/`products` (t2314) restringem a politica a um escopo: o canario do G4b liga
     a flag **so** para o produto `35b` no `amd-block-35b`. Lista vazia = todos.
@@ -934,12 +935,22 @@ class SchedulerCfg:
     #: instanciado; `shadow` = decide e loga divergencia; `active` = executa so' alvos que sao
     #: uma combinacao nomeada (setup de `units.modes`). Bloco de dados: `units.modular`.
     modular: str = "off"
+    #: F-936: enable guarded slot actuation and exact boot adoption. Off by default.
+    modular_slots: bool = False
     max_queue_depth: int = 128
     interactive_timeout_s: float = 120.0
     batch_timeout_s: float = 1800.0
     batch_max_wait_boost_s: float = 30.0
     max_consecutive_interactive: int = 4
     migration_saturation_wait_s: float = 5.0
+    qwen4_pressure_balance: bool = False
+    # F-943: use observed output size for pressure only, never for context admission.
+    qwen4_observed_decode: bool = False
+    # F-943: opt-in bounded queue budget for Qwen4 AGENTIC_BATCH (0 = legacy).
+    qwen4_agentic_queue_s: float = 0.0
+    qwen4_spillover_wait_s: float = 5.0
+    qwen4_affinity_idle_s: float = 120.0
+    qwen4_affinity_hysteresis_s: float = 0.5
     allow_cold_fallback: bool = True
     checkpoint_on_turn: bool = True
     #: t2616/C8: teto/intervalo do checkpoint pos-turno **por produto** —

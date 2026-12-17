@@ -138,14 +138,50 @@ class TiersMixin:
             client.tier_adapter = self.tiers
         self.tier_backends.add(st.cfg.name)
 
+    def _isolated_tier_identities(self) -> set[tuple[str, str, str]]:
+        """Authenticated (engine_id, owner, endpoint) tuples for slotops-fenced backends."""
+        identities: set[tuple[str, str, str]] = set()
+        swap35 = getattr(self, 'swap35', None)
+        swap_cfg = getattr(swap35, 's', None) if swap35 is not None else None
+        for st in self.pool.states.values():
+            if not getattr(st, 'slotops_fenced', False):
+                continue
+            url = (getattr(st.cfg, 'url', '') or '').rstrip('/')
+            if getattr(st.cfg, 'router', False):
+                owners = getattr(st.cfg, 'model_engine_owners', {}) or {}
+                for model, engine_id in (getattr(st.cfg, 'model_engine_ids', {}) or {}).items():
+                    owner = owners.get(model, '')
+                    if engine_id and owner and url:
+                        identities.add((engine_id, owner, url))
+            else:
+                engine_id = getattr(st.cfg, 'engine_id', '') or ''
+                owner = getattr(st.cfg, 'engine_owner', '') or f'backend:{st.cfg.name}'
+                if engine_id and owner and url:
+                    identities.add((engine_id, owner, url))
+            if swap_cfg is not None and getattr(swap_cfg, 'source', None) == st.cfg.name:
+                eid = getattr(swap_cfg, 'engine_id', '') or ''
+                eowner = getattr(swap_cfg, 'engine_owner', '') or ''
+                eurl = (getattr(swap_cfg, 'ctl_url', '') or '').rstrip('/')
+                if eid and eowner and eurl:
+                    identities.add((eid, eowner, eurl))
+        return identities
+
     async def _finish_tier_activation(self) -> bool:
         """Fecha a ativacao D2 (ledger/readiness/worker). False = o pool ainda nao pode servir."""
         if self.tiers is None:
             return True
-        await self.swap35.reconcile()  # publish/ACK prefill35 before closing an orphan window
+        if getattr(self, 'swap35', None) is not None:
+            await self.swap35.reconcile()  # publish/ACK prefill35 before closing an orphan window
         issues = await asyncio.to_thread(self.tiers.store.recover)
         await asyncio.to_thread(self.tiers.collect)
-        if issues or not (await asyncio.to_thread(self.tiers.readiness))[0]:
+        isolated = self._isolated_tier_identities()
+        unisolated_issues = await asyncio.to_thread(
+            self.tiers.filter_unisolated_issues, issues, isolated_identities=isolated
+        )
+        ready, _stats = await asyncio.to_thread(
+            self.tiers.readiness, isolated_identities=isolated
+        )
+        if unisolated_issues or not ready:
             self.kv_tiers_blocker = 'tier_reconcile_required'
             return False
         if self.tier_worker.task is None:

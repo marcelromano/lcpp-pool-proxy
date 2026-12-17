@@ -61,3 +61,4 @@ def build(settings: Any, *, privacy: Any = None) -> api.TierBox:
 def contract_bound(capability: Any, hot: str, cold: str) -> None:
     """Gate `save_budget_v1` antes do store existir (mesma regra de sempre)."""
     LedgerTierAdapter.contract_bound(capability, hot, cold)
+

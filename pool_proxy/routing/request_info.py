@@ -27,6 +27,10 @@ class RequestInfo:
     exact_tokens: bool = False
     hint: str | None = None          # probe legado (find_owner): backend dono do prefixo
     model: str = ""                  # campo `model` do pedido (usado por backends router)
+    # F-1015: `n_prefix_shared` publicado no `/slots` do SLOT ESCOLHIDO pelo probe, por backend.
+    # Snapshot do ultimo pedido lido naquele slot (t2774), nunca inferido de outro campo.
+    # `None` = sem fonte/sem escolha; `0` = zero publicado. Nao altera selecao de rota.
+    prefix_share: dict[str, int | None] = field(default_factory=dict)
 
     @classmethod
     def from_body(cls, body: dict, s: Settings) -> "RequestInfo":

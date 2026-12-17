@@ -399,7 +399,7 @@ class OnDemandSetup:
             self._record_decision(self.clock(), decision[0], decision[1])
         return decision
 
-    def _decide(self) -> tuple[str, str] | None:
+    def _decide(self, *, entry_blocked=None, prefetch=True) -> tuple[str, str] | None:
         sch = self.scheduler
         if not self.enabled or sch is None or sch.switching is not None:
             return None
@@ -461,8 +461,9 @@ class OnDemandSetup:
         # gpu-run: o `switch_setup` recusa o start do `S-INK-35` e o pedido do Inkling levava
         # 503 com a MI50 livre). Sem `fallback_setup` o comportamento e' o anterior.
         target, motivo = self.cfg.setup, "on-demand"
-        if self._entry_blocked(self.cfg.setup):
-            if not self.fallback or self._entry_blocked(self.fallback):
+        blocked = self._entry_blocked if entry_blocked is None else entry_blocked
+        if blocked(self.cfg.setup):
+            if not self.fallback or blocked(self.fallback):
                 return None
             target, motivo = self.fallback, "on-demand-fallback"
         want = [q for q in self.waiting(self.cfg.product)
@@ -472,14 +473,16 @@ class OnDemandSetup:
             return None
         first = min([q.enqueued_at for q in want] + ([demand] if demand is not None else []))
         if not self._switch_floor_ok(now, entry=True):
-            self._prefetch_early(target, first)
+            if prefetch:
+                self._prefetch_early(target, first)
             return None
         if now - first < self.cfg.dwell_s:
             return None
         # nao corta trabalho do setup atual nos produtos que ele perde (ex.: prefill de 35B
         # em voo) — mas so ate `defer_max_s`, senao o pedido de Flash-Next morre de fome.
         if now - first < self.cfg.defer_max_s and self._losing_busy(cur):
-            self._prefetch_early(target, first)
+            if prefetch:
+                self._prefetch_early(target, first)
             return None
         return target, motivo
 

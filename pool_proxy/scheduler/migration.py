@@ -13,13 +13,14 @@ import time
 
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Callable, Protocol
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Callable, Protocol
 
 from .. import state_contract
 from ..config import ProductContractCfg
 from ..units import EndpointFacts, ParkOps
+from ..virtual_slots import VirtualSlotRefused
 from .layout import blob_provenance, layout_of_facts
+from .vaultsize import retire_previous
 
 if TYPE_CHECKING:
     from .queue import AdmissionLease
@@ -229,8 +230,6 @@ class StateTransport(Protocol):
     async def erase_slot(self, backend: str, slot: int, model: str = "") -> None:
         ...
 
-
-
 class ParkStateTransport:
     """Adaptador de ``StateTransport`` sobre ``ParkOps`` (ou ``UnitRouter.ops``)."""
 
@@ -267,13 +266,14 @@ class ParkStateTransport:
             handle.setdefault("session_id", session_id)
             handle.setdefault("slot", slot)
             handle.setdefault("origin", backend)
-            # t2311: `bytes` e o tamanho REAL do arquivo v4 (stat/`n_written` no
-            # `SlotStateStore`); a heuristica de 1 KiB/token fica so como ultimo recurso
-            # para transportes antigos — no 35B ela errava por ~10x (10 880 B/token).
             nbytes = int(handle.get("bytes") or 0)
             if nbytes <= 0:
                 nbytes = int(handle.get("tokens", 0) * 1024)
         return handle, nbytes, dt
+
+    def last_save_refusal(self, backend: str, slot: int | None = None) -> str:
+        fn = getattr(self.ops, "last_save_refusal", None)
+        return fn(backend, slot) if callable(fn) else ""
 
     async def restore_v4(
         self, backend: str, slot: int, session_id: str, state: Any, model: str = ""
@@ -301,6 +301,7 @@ class ParkStateTransport:
 
 class MigrationTrigger(str, Enum):
     SATURATION = "saturation"
+    PRESSURE = "pressure"
     DRAIN = "drain"
     BOARD_DOWN = "board_down"
     SETUP_SWITCH = "setup_switch"
@@ -421,6 +422,7 @@ Contrato v4 por produto, veredito de compatibilidade entre forks, escolha do mod
                 elif facts.engine_epoch != b.slotops_epoch:
                     old_epoch = b.slotops_epoch
                     b.slotops_epoch = facts.engine_epoch
+                    await self.park_resident_for_window_epoch(backend, reason="slotops_epoch_changed")  # F-995
                     self.invalidate_board_sessions(
                         backend, reason="slotops_epoch_changed",
                         old_epoch=old_epoch, new_epoch=facts.engine_epoch,
@@ -636,13 +638,7 @@ Contrato v4 por produto, veredito de compatibilidade entre forks, escolha do mod
     async def _execute_migration(
         self, plan: MigrationPlan, rec: SessionRecord, t0: float, *, record_now: bool = True,
     ) -> MigrationResult:
-        # t2605: o slot de DESTINO tem dono em todos os caminhos (cold_fallback, warm_v4, a
-        # excecao com rollback frio e a readmissao da troca de setup). Antes so' o warm_v4
-        # despejava o dono antes de restaurar; no cold/exception o `_bind_slot_owner`
-        # sobrescrevia a posse e o cofre ficava com DOIS donos no mesmo slot — o
-        # `slot_de_outra_sessao` que a reconciliacao rebaixava depois (8 das 9 linhas do
-        # journal do control-host). Despejar aqui e' a mesma trava do warm: nunca por cima de
-        # sessao em voo/imovel (VirtualSlotRefused sobe e a migracao falha/segue fria).
+        # t2605: park the destination owner even on a cold fallback; never overwrite it.
         if self.virt.enabled and plan.target_board and plan.target_slot is not None:
             dst_board = self.boards.get(plan.target_board)
             if dst_board is not None:
@@ -661,9 +657,6 @@ Contrato v4 por produto, veredito de compatibilidade entre forks, escolha do mod
             if plan.target_board and plan.target_board in self.boards and plan.target_slot is not None:
                 self._bind_slot_owner(self.boards[plan.target_board], plan.target_slot, plan.session_id, 0)
             elif self.virt.applies(plan.source_board or "", plan.product):
-                # t2605: queda fria SEM destino (o KV da origem morreu, nao ha' snapshot) — o
-                # board ja' soltou o slot e a tabela virtual tem de acompanhar. Antes ficava
-                # `vram` num slot vazio: produtor do `slot_de_outra_sessao` posterior.
                 self.virt.forget(plan.session_id)
             res = MigrationResult(
                 plan=plan, outcome=MigrationOutcome.COLD_FALLBACK,
@@ -698,9 +691,18 @@ Contrato v4 por produto, veredito de compatibilidade entre forks, escolha do mod
 
         save_s, transfer_s, restore_s = 0.0, 0.0, 0.0
         has_own = self._snapshot_belongs_to(rec, plan.session_id)
+        source = self.boards.get(plan.source_board)
+        virtual_source = source and self.virt.applies(source.backend, plan.product)
+        if (virtual_source and source.healthy and plan.trigger != MigrationTrigger.BOARD_DOWN
+                and source.slot_sessions.get(plan.source_slot) == plan.session_id):
+            # The live source may have advanced since the last park/restore.
+            has_own = False
         nbytes = rec.v4_bytes if has_own else 0
         state_handle = rec.v4_snapshot if has_own else None
         src_facts = rec.v4_facts if has_own else None
+        if virtual_source and not has_own and not self._vault_space_ok(
+                self.virt.reclaim_bytes(0, plan.tokens, plan.product)):
+            raise VirtualSlotRefused("no_space")
 
         try:
             # Precisa salvar da origem se nao veio pronto do cofre (ou se e park_v4)
@@ -724,6 +726,9 @@ Contrato v4 por produto, veredito de compatibilidade entre forks, escolha do mod
                     if snap_owner and snap_owner != plan.session_id:
                         raise RuntimeError("vault_owner_mismatch")
                 src_facts = await self._facts_for(plan.source_board, src_model) or src_facts
+                if virtual_source:
+                    retire_previous(self, rec, state_handle)
+                    self._vault_note_origin(rec, plan.source_board, plan.product, src_facts)
                 rec.v4_snapshot = state_handle
                 rec.v4_owner = plan.session_id
                 rec.v4_facts = src_facts
@@ -739,9 +744,6 @@ Contrato v4 por produto, veredito de compatibilidade entre forks, escolha do mod
                         sb.clear_slot(plan.source_slot)
                 rec.board = None
                 rec.slot = None
-                # t2605: o KV foi para o cofre e o board soltou o slot — a tabela virtual
-                # tem de dizer `host` (antes ficava `vram` num slot vazio, o produtor mais
-                # frequente do `slot_de_outra_sessao` depois da troca de setup).
                 if self.virt.applies(plan.source_board or "", plan.product):
                     self.virt.mark_parked(plan.session_id, int(nbytes or 0),
                                           int(plan.tokens or 0), now=self.clock())
@@ -762,9 +764,8 @@ Contrato v4 por produto, veredito de compatibilidade entre forks, escolha do mod
             )
             if state_handle is None:
                 raise RuntimeError("missing_state_handle")
-            # G4b/t2299 (flag OFF = no-op): o slot de destino tambem tem dono — despeja a
-            # sessao residente ociosa dele antes de restaurar por cima.
-            if self.virt.enabled:
+            # Explicit targets were parked before the source save above.
+            if plan.target_slot is None and self.virt.enabled:
                 await self._park_slot_for(dst_b, dst_slot, plan.session_id)
             t_tr = self.clock()
             ok, restore_s = await self.transport.restore_v4(
@@ -779,7 +780,7 @@ Contrato v4 por produto, veredito de compatibilidade entre forks, escolha do mod
                 sb = self.boards[plan.source_board]
                 if (plan.source_board != dst_b.backend or plan.source_slot != dst_slot) and sb.slot_sessions.get(plan.source_slot) == plan.session_id:
                     sb.clear_slot(plan.source_slot)
-            if self.virt.enabled:
+            if self.virt.applies(dst_b.backend, plan.product):
                 self.virt.note_restore(plan.session_id, nbytes, restore_s)
                 if self.metrics is not None:
                     self.metrics._safe(self.metrics.scheduler_virtual_restore,

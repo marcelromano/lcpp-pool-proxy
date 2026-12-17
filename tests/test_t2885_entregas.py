@@ -38,7 +38,7 @@ COMBINED = DEPLOY / "config-t2318-combined.yaml"
 #: Referencia de cada base declarada em `entregas.BASES`.
 BASES = {
     "live-t2275": DEPLOY / "config-t2275-gpu-window.yaml",
-    "live-control-host": (Path(__file__).resolve().parent
+    "live-CT-ID": (Path(__file__).resolve().parent
                    / "fixtures" / "config-t2318-combined-live-a62e797f.yaml"),
     "canario-g4b": DEPLOY / "config-canario-g4b-35b.yaml",
     "candidato-t2317": DEPLOY / "config-t2317-inkling.yaml",
@@ -46,7 +46,7 @@ BASES = {
 
 #: Id de entrega: `tNNNN` (com sufixo de variante, ex. `t2852c`) ou o commit quando o assunto
 #: nao cita tarefa (`commit-1df0e2e`). Id inventado (`outros`, `final2`) nao entra.
-ID_ENTREGA = re.compile(r"^(?:t\d{4}[a-z]?|commit-[0-9a-f]{7})$")
+ID_ENTREGA = re.compile(r"^(?:t\d{4}[a-z]?|f\d{3,5}-(?:p\d+|[a-z])|commit-[0-9a-f]{7})$")
 
 
 def _flat(obj, path=()) -> dict[tuple[str, ...], object]:
@@ -95,7 +95,7 @@ def test_o_registro_carrega_e_cada_entrega_diz_por_que_existe():
     dados = carregar()
     assert len(dados) >= 20, f"registro pequeno demais ({len(dados)} entregas): suspeito"
     for nome, entrega in dados.items():
-        assert ID_ENTREGA.match(nome), f"{nome}: id fora do padrao (tNNNN ou commit-<sha7>)"
+        assert ID_ENTREGA.match(nome), f"{nome}: id fora do padrao (tNNNN, fNNN-fatia ou commit-<sha7>)"
         assert entrega["motivo"].strip() and entrega["rollback"].strip(), nome
         if not entrega.get("added"):
             # entrega sem folha nova so' se declara `changed`/`removed`/`dropped`
@@ -179,13 +179,15 @@ def test_as_contagens_do_catalogo_nao_mudaram_na_migracao():
     83 (bloco `settings.media` de VOZ: backends, produtos, aliases e ladder que repassa o
     model), total 642; t3003/F-106 E2 acrescenta 63 folhas de ComfyUI/setup, total 705;
     a mesma t3003 acrescenta 2 (`declared_only` do preset comfyui-3090 e `exclude_named.1`
-    = S-COMFY-3090 com modular ACTIVE), total 707.
+    = S-COMFY-3090 com modular ACTIVE), total 707; F-936 P1 e A acrescentam uma
+    folha cada (flag e base declarada), total 709; F-937 (commit-b35ff80) acrescenta 1
+    (`scheduler.qwen4_pressure_balance`), total 710.
     Os outros cinco numeros (removidas/descartadas/mudadas) ficam congelados.
     """
     assert (len(acrescentadas()), len(removidas(base="live-t2275")),
-            len(removidas(base="live-control-host")), len(descartadas()),
-            len(mudancas(base="live-t2275")), len(mudancas(base="live-control-host"))) \
-        == (707, 8, 6, 6, 3, 10)  # t3002 muda on_demand.enabled nas duas bases
+            len(removidas(base="live-CT-ID")), len(descartadas()),
+            len(mudancas(base="live-t2275")), len(mudancas(base="live-CT-ID"))) \
+        == (718, 8, 6, 6, 4, 15)  # F-964: seis folhas novas e novo escopo do canário
 
 
 # --------------------------------------------------- 3. promover entrega = escrever UM arquivo

@@ -37,9 +37,9 @@ from pool_proxy.scheduler import BoardState, ThermalState
 ROOT = Path(__file__).resolve().parents[1]
 GIB = 1024 ** 3
 
-URL_RX = "http://192.0.2.167:8010/health"
-URL_3090 = "http://192.0.2.66:8011/health"
-URL_35B = "http://192.0.2.167:8012/health"
+URL_RX = "http://192.0.2.1:8010/health"
+URL_3090 = "http://192.0.2.1:8011/health"
+URL_35B = "http://192.0.2.1:8012/health"
 
 RX_27B, RTX_27B, BLOCK_35B = "rx-27b", "rtx3090-27b", "amd-block-35b"
 

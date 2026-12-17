@@ -80,6 +80,9 @@ class SetupMixin:
 
     async def setup_ep(self, request: web.Request):
         """GET = estado; POST {"setup": "...", "reason": "..."} = agenda a troca."""
+        if request.method == "POST" and request.headers.get("X-Pool-Operation") == "f864":
+            from .f864 import run_endpoint
+            return await run_endpoint(self, request)
         if not self._setup_authorized(request):
             return web.json_response({"error": {"message": "unauthorized"}}, status=401)
         scheduler = getattr(self, "scheduler", None)

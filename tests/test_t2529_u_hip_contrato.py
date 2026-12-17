@@ -33,15 +33,9 @@ from __future__ import annotations
 
 import pytest
 
-from hip_pacotes import (AMD, AMD_DISPONIVEL, PACOTE_PARAMS, RX_UUID, argv_do_run,
-                         argv_esperado, base_env, fake_drm, fake_engine, pacote_env, pin_env,
-                         preset_expect, run_thermal_gate, run_wrapper, thermal_env)
-
-#: no export publico nao ha `containers/amd` (hip-35b/hip-27b): o contrato inteiro depende das
-#: units, envs e presets reais, entao o modulo pula em bloco com o motivo, sem copiar dados.
-pytestmark = pytest.mark.skipif(
-    not AMD_DISPONIVEL,
-    reason=f"pacotes HIP ausentes em {AMD} (containers/amd so' existe no monorepo)")
+from hip_pacotes import (PACOTE_PARAMS, RX_UUID, argv_do_run, argv_esperado, base_env,
+                         fake_drm, fake_engine, pacote_env, pin_env, preset_expect,
+                         run_thermal_gate, run_wrapper, thermal_env)
 
 #: (produto, pacote, sufixo da variavel, valor injetado, agulha) — uma linha por mutacao
 #: declarada em `Pacote.recusas`. Nada de produto cartesiano entre produtos: cada mutacao

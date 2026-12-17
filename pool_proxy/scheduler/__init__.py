@@ -69,6 +69,7 @@ from .vault import SessionRecord, SessionVault, VaultMixin
 from .vaultpolicy import VaultPolicyMixin
 from .vaultpurge import VaultPurgeMixin
 from .vaulttier import HISTORY_REASONS, VaultTierMixin, history_bucket
+from .window_epoch_park import WindowEpochParkMixin
 
 log = logging.getLogger("pool_proxy.scheduler")
 
@@ -81,7 +82,7 @@ def _modular_attach(units_cfg, scheduler, clock):
     from ..modular import ModularShadow, build_cfg
     return ModularShadow(build_cfg(units_cfg), scheduler, clock=clock)
 
-class GlobalScheduler(BoardsMixin, MigrationMixin, VaultMixin, VaultTierMixin,
+class GlobalScheduler(BoardsMixin, MigrationMixin, VaultMixin, VaultTierMixin, WindowEpochParkMixin,
                       VaultPolicyMixin, VaultPurgeMixin, QueueMixin, PoliciesMixin,
                       SetupMixin, ShadowMixin, ShadowObsMixin, KvValueShadowMixin,
                       CheckpointLimitMixin):
@@ -146,6 +147,8 @@ class GlobalScheduler(BoardsMixin, MigrationMixin, VaultMixin, VaultTierMixin,
         # t2155/R1d: cofre de snapshots v4 — quem esta em uso (lease em voo, migracao em
         # curso/pendente) nunca e despejado por TTL/LRU; o gauge anda junto da varredura.
         self._inflight_sessions: dict[str, int] = {}
+        self._window_evacuating: set[str] = set()
+        self.init_window_epoch_park()
         self._migrating_session: str | None = None
         self._vault_bytes = 0
         self._vault_next_sweep = 0.0
@@ -240,7 +243,7 @@ class GlobalScheduler(BoardsMixin, MigrationMixin, VaultMixin, VaultTierMixin,
         # F-719: setup DECLARADO que o parque deve voltar a montar (divida de uma troca
         # recusada); o worker reconcilia quando a placa desocupar.
         self.declared_pending: str | None = None
-        self._reconcile_next_at = 0.0
+        self._reconcile_next_at = self._phys_reconcile_next_at = 0.0  # F-984: backoff da sonda fisica
         self._switch_tasks: set[asyncio.Task] = set()
         # t2198/P1: troca automatica de setup por demanda (`units.on_demand`, opt-in).
         # Nasce depois das placas: `decide()` le fila + `boards` do scheduler.
@@ -363,6 +366,7 @@ class GlobalScheduler(BoardsMixin, MigrationMixin, VaultMixin, VaultTierMixin,
             except (asyncio.CancelledError, Exception):
                 pass
             self._task = None
+        await self._drain_window_epoch_parks()
         # t2503/F-298: a thread do tier frio fecha no desligamento (copias em voo terminam
         # o ledger; o quente de cada uma so' e' liberado quando a copia publica).
         cold = getattr(self, "vault_cold", None)

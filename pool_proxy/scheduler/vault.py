@@ -58,8 +58,8 @@ class SessionRecord:
     v4_codec_laps: int = 0        # t2741: voltas de codec que o estado ja' pagou
     cold_fallback_reason: str = ""
     dispatch_count: int = 0
+    expected_decode_tokens: float | None = None  # runtime only; never stored in the vault index
     no_kv_persist: bool = False
-
 
 
 class SessionVault:
@@ -467,7 +467,7 @@ politica de slots virtuais (G4b)."""
                                    backend, reason, "no_space")
                 # t2509 #1: recusa do pool (sem POST) no contador de saves do cofre.
                 self.metrics._safe(self.metrics.scheduler_vault_save, "refused", "no_space")
-            if bool(getattr(self.cfg.virtual_slots, "refuse_on_save_failure", True)):
+            if reason == "gpu_window" or bool(getattr(self.cfg.virtual_slots, "refuse_on_save_failure", True)):
                 self.virt.note_refused("no_space")
                 raise VirtualSlotRefused("no_space")
             if rec is not None:
@@ -492,13 +492,12 @@ politica de slots virtuais (G4b)."""
             if state:
                 if rec is None:
                     rec = self.vault.ensure(session_id, "", now=self.clock())
+                facts = await self._facts_for(backend, model)
+                vaultsize.retire_previous(self, rec, state)
                 rec.v4_snapshot = state
                 rec.v4_owner = session_id
-                rec.v4_facts = await self._facts_for(backend, model)
-                # t2597: o layout do blob vem do engine que SALVOU (proveniencia)
-                rec.v4_layout = layout_of_facts(rec.v4_facts)
-                # t2653/F-523: a placa/produto/familia que salvaram, para o filtro do
-                # `/pool/vault/purge` (o `board` do registro e' zerado logo abaixo).
+                rec.v4_facts = facts
+                rec.v4_layout = layout_of_facts(facts)
                 self._vault_note_origin(rec, backend, rec.product, rec.v4_facts)
                 real = self._snapshot_size_of(rec)
                 rec.v4_bytes = real or int(nbytes or 0)
@@ -514,20 +513,20 @@ politica de slots virtuais (G4b)."""
                 log.info("scheduler: sessoes virtuais: %s despejada de %s/%s para o cofre "
                          "(%s, %d bytes)", session_id, backend, slot, reason, rec.v4_bytes)
                 return True
+        refusal_fn = getattr(self.transport, "last_save_refusal", None)
+        if callable(refusal_fn) and refusal_fn(backend, slot) == "slot_com_tarefa_em_voo":
+            self.virt.note_refused("victim_busy")
+            raise VirtualSlotRefused("victim_busy")
         self.virt.note_park_failure()
         if self.metrics is not None:
             self.metrics._safe(self.metrics.scheduler_virtual_eviction, backend, reason, "failed")
-        if bool(getattr(self.cfg.virtual_slots, "refuse_on_save_failure", True)):
+        if reason == "gpu_window" or bool(getattr(self.cfg.virtual_slots, "refuse_on_save_failure", True)):
             self.virt.note_refused("park_failed")
             raise VirtualSlotRefused("park_failed")
         # comportamento anterior: a sessao perde o KV residente e volta fria
         if rec is not None:
             rec.board = None
             rec.slot = None
-        # F-415/t2519#8: sem `refuse_on_save_failure` a recusa nao vira `refused` na
-        # `VirtualSlots` (ninguem levanta), mas o KV residente se perde do mesmo jeito:
-        # conta no `kv_lost` aqui, senao o unico modo silencioso da perda e' o que escapa
-        # da serie. Nao ha contagem dupla: este ramo nao chama `note_refused`.
         if self.metrics is not None:
             self.metrics._safe(self.metrics.note_kv_lost, "park_failed")
         self.virt.forget(session_id)
@@ -845,7 +844,7 @@ politica de slots virtuais (G4b)."""
         total_tokens: int,
         *,
         save_checkpoint: bool | None = None,
-    ) -> None:
+        ) -> None:
         """Atualiza o KV residente e (opcionalmente) salva checkpoint v4 da sessao."""
         b = self.boards.get(lease.board)
         rec = self.vault.ensure(lease.session_id, lease.product, now=self.clock())

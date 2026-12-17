@@ -176,6 +176,17 @@ class GpuWindows:
                     ('waiting', 'reserved', 'running', 'hold') for r in rows
                 ):
                     rows = None
+                # A retained fence is not a running ticket and cannot justify
+                # demand failover by itself. Keep legacy executors compatible;
+                # a new executor with an unbacked/malformed fence is unknown.
+                retention = body.get('retention') if isinstance(body, dict) else None
+                if retention is not None and (
+                    not isinstance(retention, dict) or retention.get('state') != 'retained'
+                    or not isinstance(retention.get('id'), str) or not retention['id']
+                    or not any(r.get('id') == retention['id'] and r['state'] == 'running'
+                               for r in (rows or ()))
+                ):
+                    rows = None
                 # t2318: `kind` ausente = ticket antigo (broad); presente e' contrato.
                 if rows is not None and any(
                     'kind' in r and r.get('kind') not in self.FINE_KINDS for r in rows
@@ -277,6 +288,9 @@ class GpuWindows:
         para onde o parque estava — nunca para um setup que nao existe.
         """
         modes = self.sch.units_cfg.modes
+        modular = getattr(self.sch, "modular", None)
+        if modular and modular.active and modular.cfg.modular_slots and modular.cfg.base in modes:
+            return modular.cfg.base
         declared = getattr(self.sch.units_cfg, "default_mode", "") or ""
         if previous:
             perfis = getattr(self.sch.units_cfg.on_demand, "profiles", None) or ()
@@ -351,7 +365,9 @@ class GpuWindows:
         # Offload needs an admission sample for the CURRENT setup; without the mode
         # (or with the router absent) it is not eligible, never an exception.
         router = self.sch.unit_router
-        mode_cfg = self.sch.units_cfg.modes.get(self.sch.setup)
+        mode_cfg = self.sch.units_cfg.modes.get(self.sch.setup) or (
+            getattr(router, "runtime_modes", {}).get(self.sch.setup) if router is not None else None
+        )
         if router is None or mode_cfg is None:
             return self._refuse(p, 'offload')
         try:

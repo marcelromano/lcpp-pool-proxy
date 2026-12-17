@@ -19,6 +19,7 @@ from ..virtual_slots import VirtualSlotRefused, eviction_rank, victim_block
 from .boards import BoardState, BoardStatus, CtxUnreachable  # noqa: F401 (reexport)
 from .layout import blob_provenance, layout_gate
 from .migration import MigrationOutcome, MigrationPlan, MigrationResult, MigrationTrigger, check_v4_compatibility
+from .pressure import choose_pressure, note_observed_decode, prefer_cache_dispatch
 from .victimwait import VictimWaitMixin
 
 if TYPE_CHECKING:
@@ -117,6 +118,7 @@ class QueuedRequest:
     blocked_reason: str = ""
     victim_wait_until: float = 0.0     # F-687/t2835: espera por vitima (victimwait.py)
     not_before: float = 0.0
+    pressure_decision: tuple | None = None
 
 
 
@@ -266,8 +268,14 @@ sem servidor HTTP."""
         # Avalia candidatos admitiveis agora
         admissible: list[tuple[tuple, QueuedRequest, BoardState, int, bool, MigrationTrigger | None]] = []
         for q in active:
+            if q.session_id in self._window_evacuating:
+                continue
             cands = self._compatible_boards(q.product, q.prompt_tokens, q.max_tokens, exclude=q.exclude)
             if not cands:
+                continue
+            # A park fences its old owner even though slot_requests names the new one.
+            if self._inflight_sessions.get(q.session_id) and any(
+                    self.virt.applies(b.backend, q.product) for b in cands):
                 continue
             rec = self.vault.get(q.session_id)
             aff_board = rec.board if rec is not None else None
@@ -275,38 +283,51 @@ sem servidor HTTP."""
             migrated = False
             trigger: MigrationTrigger | None = None
 
-            if aff_board and aff_board not in q.exclude and aff_board in self.boards:
-                ab = self.boards[aff_board]
-                if ab in cands:
-                    board = ab
-                elif ab.status == BoardStatus.DRAINING:
+            pressure = self.cfg.qwen4_pressure_balance and q.product == "qwen4"
+            if pressure:
+                try:
+                    choice = choose_pressure(self, q, cands, rec, now)
+                except Exception:
+                    log.exception("choose_pressure failed; falling back to legacy dispatch (sid=%s)", q.session_id)
+                    pressure = False
+                else:
+                    if choice is None:
+                        continue
+                    board, slot, trigger, q.pressure_decision = choice
+                    migrated = trigger is not None
+            if not pressure:
+                if aff_board and aff_board not in q.exclude and aff_board in self.boards:
+                    ab = self.boards[aff_board]
+                    if ab in cands:
+                        board = ab
+                    elif ab.status == BoardStatus.DRAINING:
+                        board = min(cands, key=lambda b: self._rank_board(b, q.product, q.prompt_tokens, q.max_tokens))
+                        migrated, trigger = True, MigrationTrigger.DRAIN
+                    elif ab.status == BoardStatus.ABSENT:
+                        board = min(cands, key=lambda b: self._rank_board(b, q.product, q.prompt_tokens, q.max_tokens))
+                        migrated, trigger = True, MigrationTrigger.BOARD_DOWN
+                    elif self._ctx_outgrown(ab, q):
+                        # t2616/C11: o ctx e' o que falta na placa de afinidade (e nao fila):
+                        # migra QUENTE agora, sem os 5 s de `migration_saturation_wait_s` e com
+                        # motivo proprio (`ctx_outgrown`), em vez de aparecer como `saturation`.
+                        board = min(cands, key=lambda b: self._rank_board(b, q.product, q.prompt_tokens, q.max_tokens))
+                        migrated, trigger = True, MigrationTrigger.CTX_OUTGROWN
+                    elif (now - q.enqueued_at) >= self.cfg.migration_saturation_wait_s:
+                        # Placa de afinidade saturada (slots_free == 0): migra para outra placa livre
+                        board = min(cands, key=lambda b: self._rank_board(b, q.product, q.prompt_tokens, q.max_tokens))
+                        migrated, trigger = True, MigrationTrigger.SATURATION
+                    else:
+                        # Aguarda brevemente pela placa de afinidade antes de migrar por saturacao
+                        continue
+                elif aff_board and aff_board in q.exclude:
                     board = min(cands, key=lambda b: self._rank_board(b, q.product, q.prompt_tokens, q.max_tokens))
                     migrated, trigger = True, MigrationTrigger.DRAIN
-                elif ab.status == BoardStatus.ABSENT:
+                elif rec is not None and self._snapshot_belongs_to(rec, q.session_id):
+                    # Sessao estacionada no cofre apos troca de setup ou despejo -> restaurar na melhor placa
                     board = min(cands, key=lambda b: self._rank_board(b, q.product, q.prompt_tokens, q.max_tokens))
-                    migrated, trigger = True, MigrationTrigger.BOARD_DOWN
-                elif self._ctx_outgrown(ab, q):
-                    # t2616/C11: o ctx e' o que falta na placa de afinidade (e nao fila):
-                    # migra QUENTE agora, sem os 5 s de `migration_saturation_wait_s` e com
-                    # motivo proprio (`ctx_outgrown`), em vez de aparecer como `saturation`.
-                    board = min(cands, key=lambda b: self._rank_board(b, q.product, q.prompt_tokens, q.max_tokens))
-                    migrated, trigger = True, MigrationTrigger.CTX_OUTGROWN
-                elif (now - q.enqueued_at) >= self.cfg.migration_saturation_wait_s:
-                    # Placa de afinidade saturada (slots_free == 0): migra para outra placa livre
-                    board = min(cands, key=lambda b: self._rank_board(b, q.product, q.prompt_tokens, q.max_tokens))
-                    migrated, trigger = True, MigrationTrigger.SATURATION
+                    migrated, trigger = True, MigrationTrigger.SETUP_SWITCH
                 else:
-                    # Aguarda brevemente pela placa de afinidade antes de migrar por saturacao
-                    continue
-            elif aff_board and aff_board in q.exclude:
-                board = min(cands, key=lambda b: self._rank_board(b, q.product, q.prompt_tokens, q.max_tokens))
-                migrated, trigger = True, MigrationTrigger.DRAIN
-            elif rec is not None and self._snapshot_belongs_to(rec, q.session_id):
-                # Sessao estacionada no cofre apos troca de setup ou despejo -> restaurar na melhor placa
-                board = min(cands, key=lambda b: self._rank_board(b, q.product, q.prompt_tokens, q.max_tokens))
-                migrated, trigger = True, MigrationTrigger.SETUP_SWITCH
-            else:
-                board = min(cands, key=lambda b: self._rank_board(b, q.product, q.prompt_tokens, q.max_tokens))
+                    board = min(cands, key=lambda b: self._rank_board(b, q.product, q.prompt_tokens, q.max_tokens))
 
             # Scope serialization to proxy-selected destinations and matching
             # products. A shared fallback prefix must NOT serialize engine-mode
@@ -317,9 +338,9 @@ sem servidor HTTP."""
                 for b in self.boards.values()
             ):
                 continue
-            slot = board.pick_slot_for(q.session_id,
-                                      victim_rank=self._victim_rank(board),
-                                      prefer_slot=self._snapshot_origin_slot(board, q.session_id))
+            if not pressure:
+                slot = board.pick_slot_for(q.session_id, victim_rank=self._victim_rank(board),
+                                           prefer_slot=self._snapshot_origin_slot(board, q.session_id))
             if slot is None:
                 # t2589: dizer POR QUE nao entrou (o pedido segue na fila; o texto vai para
                 # o `QueueTimeoutError`/X-Pool-Reason se ele estourar o prazo).
@@ -336,7 +357,7 @@ sem servidor HTTP."""
         if not admissible:
             return None
         admissible.sort(key=lambda item: item[0])
-        _rank, req, board, slot, migrated, trigger = admissible[0]
+        _rank, req, board, slot, migrated, trigger = prefer_cache_dispatch(self, admissible, now)
         # t2616/C14: planner em SHADOW (flag OFF = nao constroi nada). Publica o custo do
         # movimento que a politica VIVA tomou (blob, prefill evitado, tmpfs depois) sem
         # executar nada diferente.
@@ -525,6 +546,11 @@ sem servidor HTTP."""
                     self._remove_req(req)
                 elif fut.done() and not fut.cancelled() and fut.exception() is None:
                     fut.result().release()
+                elif not fut.done():
+                    # Dispatched (`board.inflight += 1`) while `_finalize_dispatch` is still
+                    # awaiting: mark cancelled so `_finalize_dispatch` releases the lease.
+                    req.cancelled = True
+                    fut.cancel()
             raise
         finally:
             self._waiters.discard(ev)
@@ -618,6 +644,17 @@ sem servidor HTTP."""
             # Executa migracao/despejo fora do lock principal (slot ja reservado)
             await self._finalize_dispatch(req, board, slot, migrated, trigger, evicted)
         return dispatched
+
+    def _rollback_dispatch(self, req: QueuedRequest, board: BoardState, slot: int) -> None:
+        """Undo slot/inflight reservation when `_finalize_dispatch` aborts or is cancelled."""
+        self._inflight_ids.discard(req.request_id)
+        self._inflight_sessions.pop(req.session_id, None)
+        self._pending_migrations.pop(req.request_id, None)
+        board.slot_busy.discard(slot)
+        board.slot_requests.pop(slot, None)
+        board.inflight = max(0, board.inflight - 1)
+        self._publish_board_metrics()
+        self._notify_waiters()
 
     async def _finalize_dispatch(
         self,
@@ -719,7 +756,7 @@ sem servidor HTTP."""
                             if ok:
                                 reuse_tokens = min(req.prompt_tokens, rec.tokens)
                                 migrated = True
-                                if self.virt.enabled:
+                                if self.virt.applies(board.backend, board.product):
                                     self.virt.note_restore(req.session_id, rec.v4_bytes, _rs)
                                     if self.metrics is not None:
                                         self.metrics._safe(self.metrics.scheduler_virtual_restore,
@@ -752,6 +789,12 @@ sem servidor HTTP."""
                 rec.board = board.backend
                 rec.slot = slot
 
+            if req.pressure_decision is not None:
+                reason, candidates = req.pressure_decision
+                log.info("qwen4_dispatch board=%s choice=%s candidates=%s reuse_tokens=%d "
+                         "queue_s=%.3f migrated=%s",
+                         board.backend, reason, candidates, reuse_tokens,
+                         max(0.0, self.clock() - req.enqueued_at), migrated)
             if self.metrics is not None:
                 self.metrics._safe(
                     self.metrics.scheduler_admission,
@@ -772,10 +815,13 @@ sem servidor HTTP."""
                 cold_fallback_reason=cold_reason,
                 deadline=req.deadline,
             )
-            if not req.future.done():
+            if not req.cancelled and not req.future.done():
                 req.future.set_result(lease)
             else:
                 lease.release()
+        except asyncio.CancelledError:
+            self._rollback_dispatch(req, board, slot)
+            raise
         except Exception as exc:
             # F-687/t2835: `victim_busy` volta para a fila com teto; o resto segue imediato.
             wait_again = self._victim_wait_retry(req, exc)
@@ -802,19 +848,15 @@ sem servidor HTTP."""
                             "respondendo 503 com Retry-After", req.session_id,
                             type(exc).__name__, exc)
                 exc = BackpressureReject(f"despacho falhou: {exc}", reason="dispatch_failed")
-            self._inflight_ids.discard(req.request_id)
-            self._inflight_sessions.pop(req.session_id, None)
-            self._pending_migrations.pop(req.request_id, None)
-            board.slot_busy.discard(slot)
-            board.slot_requests.pop(slot, None)
-            board.inflight = max(0, board.inflight - 1)
-            self._publish_board_metrics()
-            self._notify_waiters()
+            self._rollback_dispatch(req, board, slot)
             if wait_again:      # de volta na fila: sem lease, sem excecao, rid nao e' duplicata
                 self._dispatched_ids.pop(req.request_id, None)
                 return
             if not req.future.done():
                 req.future.set_exception(exc)
+
+    def note_turn_decode(self, lease: AdmissionLease, tokens: int) -> None:
+        note_observed_decode(self.vault.get(lease.session_id), lease.product, tokens)
 
     def release_lease(self, lease: AdmissionLease) -> None:
         self._parked_by_switch.discard(lease.session_id)

@@ -1,0 +1,8 @@
+{
+  "schema": "pool-entrega/2",
+  "entrega": "f936-p1",
+  "base": "deploy/config-t2318-combined.yaml",
+  "motivo": "Declara desligada a opcao de prova de estado das units e adocao exata da ocupacao. Nao habilita trocas por slot.",
+  "rollback": "Manter modular_slots em false (default); nao desarmar uma recusa de estado desconhecido sem confirmar antes a ocupacao fisica.",
+  "added": ["settings.units.scheduler.modular_slots"]
+}

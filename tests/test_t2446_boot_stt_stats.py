@@ -3,7 +3,7 @@
 F-148: a reconciliacao de `virtual_slots`/`slot_view` roda **antes** de o pool ficar pronto e
 nao tinha prazo. Backend que aceita a conexao e nunca responde (`fail="slots_hang"`, o caso do
 LXC parado sem RST) segurava o `await` para sempre — foi o que a t2441 viu como instancia de
-staging "sem bind por >40 s" (`work/t2441/evidence/control-host-boot-hang.log`). Dois prazos, os dois
+staging "sem bind por >40 s" (`work/t2441/evidence/CT-ID-boot-hang.log`). Dois prazos, os dois
 em `units.scheduler.virtual_slots`:
 
 * `reconcile_timeout_s` (default 5 s) — prazo de **uma** leitura de `/slots`; estourar vale o

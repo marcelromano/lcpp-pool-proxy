@@ -418,3 +418,64 @@ async def test_caminho_do_scheduler_publica_a_posicao_e_serve_depois(env):
     expositor = await metricas(p)
     assert 'pool_wait_stream_total{resultado="servido"} 1' in expositor
     assert 'pool_wait_stream_seconds_bucket{resultado="servido",le="2"} 1' in expositor
+
+
+async def test_nao_reemite_texto_repetido_nem_viola_every_s():
+    """Deduplica texto repetido ate o heartbeat e respeita o intervalo minimo `every_s`."""
+    from pool_proxy.http.wait_stream import WaitStream
+
+    class _FakeClock:
+        def __init__(self) -> None:
+            self.t = 100.0
+
+        def now(self) -> float:
+            return self.t
+
+    class _FakeResp:
+        def __init__(self) -> None:
+            self.writes: list[bytes] = []
+
+        async def write(self, data: bytes) -> None:
+            self.writes.append(data)
+
+    clock = _FakeClock()
+    estado = {"txt": "fila #1"}
+    ws = WaitStream(
+        {"headers": {}},
+        model="qwen4-35b",
+        product="qwen4",
+        after_s=2.0,
+        every_s=10.0,
+        budget_s=900.0,
+        clock=clock,
+        text_fn=lambda _ws: estado["txt"],
+        metrics=None,
+    )
+    ws.response = _FakeResp()
+    ws.started = True
+
+    # 1a emissao: sempre envia
+    await ws._emitir_se_necessario()
+    assert ws.chunks == 1
+
+    # Mesmo texto antes de every_s e antes do heartbeat (30s): nao envia
+    clock.t = 101.0
+    estado["txt"] = "fila #2"
+    await ws._emitir_se_necessario()
+    assert ws.chunks == 1
+
+    # Mudou o texto apos every_s (10s): envia imediatamente
+    clock.t = 110.5
+    await ws._emitir_se_necessario()
+    assert ws.chunks == 2
+
+    # Mesmo texto apos every_s mas antes do heartbeat (30s): nao envia
+    clock.t = 125.0
+    await ws._emitir_se_necessario()
+    assert ws.chunks == 2
+
+    # Mesmo texto apos heartbeat (30s): envia keepalive
+    clock.t = 141.0
+    await ws._emitir_se_necessario()
+    assert ws.chunks == 3
+

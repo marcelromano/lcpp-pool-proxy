@@ -153,8 +153,26 @@ class Swap35:
                 self.last_error = 'controller lacks enforced kv_tiers_v1; no swap'
                 return
             if state.get('open'):
-                await self._source_operations().reconcile_startup(self._engine_request,
-                    timeout_s=self.s.reconcile_timeout_s)
+                try:
+                    await self._source_operations().reconcile_startup(
+                        self._engine_request, timeout_s=self.s.reconcile_timeout_s)
+                except SlotOperationError as exc:
+                    self.ready = False
+                    self.last_error = f"reconcile: {exc}"
+                    log.error("handoff35: falha ao reconciliar slotops na origem (%s)", exc)
+                    self._metric("reconcile_failed")
+                    if not getattr(exc, "same_epoch_unknown", False):
+                        raise
+                    source = self.app.pool.states.get(self.s.source)
+                    if source is not None:
+                        source.slotops_fenced = True
+                        source.slotops_fence_reason = str(exc)
+                        if hasattr(source, "sync_operation_blocked"):
+                            source.sync_operation_blocked()
+                        else:
+                            source.operation_blocked = True
+                        self.app.pool.mark_failure(source, hard=True, reason="slotops_same_epoch_404")
+                    return
         if state.get("open"):
             log.warning("handoff35: janela aberta de sessao anterior (request_id=%s age=%ss); fechando",
                         state.get("request_id"), state.get("age_s"))
@@ -660,7 +678,11 @@ class Swap35:
                 if source is not None:
                     source.handoff_busy = False
                     if tiers:
-                        source.operation_blocked = source.dirty_fenced
+                        if hasattr(source, "sync_operation_blocked"):
+                            source.sync_operation_blocked()
+                        else:
+                            source.operation_blocked = bool(
+                                source.dirty_fenced or getattr(source, "slotops_fenced", False))
                 if tiers:
                     await self.app.cold_handoff.cleanup_async(filename)
                 self._finish()

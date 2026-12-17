@@ -17,31 +17,31 @@
     {
       "caminho": "backends.rtx3090-inkling.handoff_gguf_path",
       "bases": [
-        "live-control-host"
+        "live-CT-ID"
       ]
     },
     {
       "caminho": "backends.rtx3090-inkling.handoff_model_path",
       "bases": [
-        "live-control-host"
+        "live-CT-ID"
       ]
     },
     {
       "caminho": "backends.rtx3090-inkling.handoff_preset.cache-type-k",
       "bases": [
-        "live-control-host"
+        "live-CT-ID"
       ]
     },
     {
       "caminho": "backends.rtx3090-inkling.handoff_preset.cache-type-v",
       "bases": [
-        "live-control-host"
+        "live-CT-ID"
       ]
     },
     {
       "caminho": "backends.rtx3090-inkling.handoff_preset.kv-unified",
       "bases": [
-        "live-control-host"
+        "live-CT-ID"
       ]
     }
   ]

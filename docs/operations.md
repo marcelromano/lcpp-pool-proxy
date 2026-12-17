@@ -10,7 +10,7 @@ concepts from [concepts](concepts.md); the behaviour is in [architecture](archit
 One process, one systemd unit.
 
 ```ini
-# deploy/pool-proxy.service (trimmed)
+# containers/pool-proxy/deploy/pool-proxy.service (trimmed)
 [Service]
 Type=exec
 EnvironmentFile=/etc/servico.env
@@ -34,7 +34,7 @@ What the unit needs to be able to reach:
 | Network to every backend, to the health bridges and to the window/executor endpoints | routing, health, reservations |
 | Outbound SSH to the actuator command target, **only if** `units.actuator.enabled` | setup switching |
 
-Optional drop-ins ship in `deploy/pool-proxy.service.d/` (handoff, cold tiers, priority,
+Optional drop-ins ship in `containers/pool-proxy/deploy/pool-proxy.service.d/` (handoff, cold tiers, priority,
 test jobs) so a feature can be enabled by a file, not by editing the unit.
 
 **Restart is the only way to apply config.** A restart drops in-flight turns. That is why the
@@ -537,7 +537,7 @@ bash scripts/deploy/install-pool-proxy-units.sh            # unit + drop-ins (no
 bash scripts/deploy/install-pool-proxy-units.sh --verify   # hash of what is installed
 ```
 
-`deploy/pool-proxy.service.d/INSTALL.list` declares what ships. The installer **refuses**
+`containers/pool-proxy/deploy/pool-proxy.service.d/INSTALL.list` declares what ships. The installer **refuses**
 (rc 2) when the directory has a `*.conf` that the list does not mention — a new drop-in can
 neither stay behind in the repo (the `d3-cold-ssd.conf` of t2741 was copied by hand and the
 SSD level stayed read-only until the next restart: `vaultcold: expire falhou (Read-only file
@@ -622,7 +622,7 @@ already use; the Windows repo collects it with `fila ingest`). Install the timer
 coordinator does it, never by hand on the live file):
 
 ```bash
-install -m 0644 deploy/pp-alert.service deploy/pp-alert.timer /etc/systemd/system/
+install -m 0644 containers/pool-proxy/deploy/pp-alert.service containers/pool-proxy/deploy/pp-alert.timer /etc/systemd/system/
 systemctl daemon-reload && systemctl enable --now pp-alert.timer
 /usr/bin/python3 /opt/pool-proxy/tools/pp_alert.py --dry-run   # prova antes de ligar
 ```
@@ -721,17 +721,17 @@ remaining failure is environmental, rewrite the file and commit it with the reas
 `scripts/deploy/pool-proxy.sh` (t2516) can call it with `--json` and refuse
 to `apply` on `rc != 0`.
 
-### The gate on the control-host (t2885/F-714): `--remoto control-host`
+### The gate on the control-host (t2885/F-714): `--remoto CT-ID`
 
 Windows is a smoke: the fast suite there runs with ~25 **environment** baseline failures and a
 flaky test passed locally on 08/12 and only fell on the CT (t2879). The official environment is
 the CT that runs the pool, so the gate also runs there:
 
 ```bash
-python tools/predeploy_gate.py --remoto control-host                 # same verdict/rc, on the CT
-python tools/predeploy_gate.py --remoto control-host --json          # schema predeploy-gate/1 + "remote"
-python tools/predeploy_gate.py --remoto control-host --ref <sha>     # the commit being promoted
-python tools/predeploy_gate.py --remoto control-host --dry-run       # print the ssh/git argv only
+python tools/predeploy_gate.py --remoto CT-ID                 # same verdict/rc, on the CT
+python tools/predeploy_gate.py --remoto CT-ID --json          # schema predeploy-gate/1 + "remote"
+python tools/predeploy_gate.py --remoto CT-ID --ref <sha>     # the commit being promoted
+python tools/predeploy_gate.py --remoto CT-ID --dry-run       # print the ssh/git argv only
 ```
 
 What it does (each step is **one** `ssh`, never `bash -s`): `mktemp -d` on the CT, `git archive
@@ -743,7 +743,7 @@ the packages that cite the pool (`containers/amd/*/tests`, `containers/amd/healt
 (`--keep-remote` keeps it for diagnosis). Nothing is written to `/opt/pool-proxy`: the CT only
 hosts the process, and the gate never deploys.
 
-The baseline is a **third** file, `tests/baseline-control-host.txt` (empty as of 08/12: pool fast suite
+The baseline is a **third** file, `tests/baseline-CT-ID.txt` (empty as of 08/12: pool fast suite
 and the four package suites were green there), kept apart from the Windows and POSIX lists so one
 cannot hide a regression on the other. `--baseline FILE` still wins. Overrides for a rehearsal
 on another CT: `--remote-host` / `--remote-python` (or `POOL_GATE_REMOTE_HOST` /
@@ -755,7 +755,7 @@ evaluated in remote mode (the output says so).
 Every delivery that touches the deploy file (`deploy/config-t2318-combined.yaml`) declares ITS
 leaves in `tests/fixtures/contract/entregas/<entrega>.json` — `added` (against the t2275
 reference), `removed`/`changed` (each with the `bases` it was declared against: `live-t2275`,
-`live-control-host`, `canario-g4b`, `candidato-t2317`) and `motivo`/`rollback` (mandatory). Both
+`live-CT-ID`, `canario-g4b`, `candidato-t2317`) and `motivo`/`rollback` (mandatory). Both
 contract tests (`test_t2318_combined_config.py`, `test_t2487_inkling_35.py`) read the same
 registry, so promoting a delivery is **one JSON file** instead of three edits across two test
 modules (t2865 needed three). `tests/test_t2885_entregas.py` guards the registry: no dead
@@ -845,7 +845,7 @@ waiting for the next sweep; if even that cannot fit, `pool_scheduler_vault_evict
 | Parked sessions bounce between slots | `/stats.scheduler.virtual_slots.stats` (`parks`, `discarded_small`, `discarded_empty`), journal `sessoes virtuais:` | t2520: the victim is chosen by eviction cost (empty → disposable one-shot → smallest snapshot → LRU), so a short one-shot no longer parks a hot long session; `discarded_empty` counts slots the engine had already emptied (nothing to save). A high `parks` with `host_cap`/`no_victim` refusals is real capacity pressure: more `np`/ctx is a different decision, not a policy tweak. |
 | Dirty fence stuck | `/stats.drain` (`fenced`), logs for `fence de KV sujo liberado` | The fence drops when the save lands or the engine provably restarts. Never force it by editing state: restarting the engine *is* the proof, and it is safe because the KV is already considered lost. |
 | Setup switch fails | `/stats.scheduler.last_switch`, `pool_scheduler_setup_switches_total{result}` | The scheduler rolls back automatically. If `result="unhealthy"`, the engines did not come back: fix the actuator/unit, the scheduler retries every `recover_interval_s`. |
-| Setup switching back and forth (flapping) | `pool_setup_switches_15m` (>2 = flapping), `pool_setup_switches_total{reason}`, `/stats.scheduler.on_demand.profiles[].flapping` / `.switches_in_window` | Two real demands fighting over the boards: every fix here is a *policy* fix, not a speed fix. The knobs are `back_demand_persist_s` (back-product demand must persist), `back_min_idle_s` (do not drop a session in use), `min_switch_interval_s` (floor between switches) and `flap_cooldown_s` (production wins while the alert is armed). Alert: `pool_setup_switches_15m > 2` — `tools/pp_alert.py` turns that rule into a `fila-ingest/1` item in the owner's channel (`/var/lib/alertas-fila/dropbox`, the same durable channel as `restart-loop-alert.sh`), with a cooldown; install it with `deploy/pp-alert.{service,timer}` (§"Alerts in the owner's channel"). `/stats.scheduler.on_demand.profiles[].last_decision` now carries the reason **per profile** (`setup`, `reason`, `age_s`, `outcome`), so the *why* of a return is visible over HTTP and not only in the journal (F-243/t2514). When both products are hot, prefer a setup that keeps the expensive product mounted (e.g. `S-INK-35` instead of `S-INK`) over paying the same switch twice. |
+| Setup switching back and forth (flapping) | `pool_setup_switches_15m` (>2 = flapping), `pool_setup_switches_total{reason}`, `/stats.scheduler.on_demand.profiles[].flapping` / `.switches_in_window` | Two real demands fighting over the boards: every fix here is a *policy* fix, not a speed fix. The knobs are `back_demand_persist_s` (back-product demand must persist), `back_min_idle_s` (do not drop a session in use), `min_switch_interval_s` (floor between switches) and `flap_cooldown_s` (production wins while the alert is armed). Alert: `pool_setup_switches_15m > 2` — `tools/pp_alert.py` turns that rule into a `fila-ingest/1` item in the owner's channel (`/var/lib/alertas-fila/dropbox`, the same durable channel as `restart-loop-alert.sh`), with a cooldown; install it with `containers/pool-proxy/deploy/pp-alert.{service,timer}` (§"Alerts in the owner's channel"). `/stats.scheduler.on_demand.profiles[].last_decision` now carries the reason **per profile** (`setup`, `reason`, `age_s`, `outcome`), so the *why* of a return is visible over HTTP and not only in the journal (F-243/t2514). When both products are hot, prefer a setup that keeps the expensive product mounted (e.g. `S-INK-35` instead of `S-INK`) over paying the same switch twice. |
 | The park switched to the overload setup on its own (or should have) | `/stats.scheduler.load_switch` (`in_overload`, `overloaded`, `blocked_by`, `window`, `last_decision`, `demand`, `lost_last_use_s`), `pool_load_switch_*` | F-416/t2578: read `blocked_by` **first** — it names exactly which guard is holding the switch (`sem_sobrecarga`, `confirmando`, `cooldown`, `min_dwell`, `lost_inflight:35b`, `lost_in_use:35b`, `foreign_queue:<product>`, `gpu_window`, `floor_ctx:35b:<backend>:<ctx>`). In `mode: shadow` nothing is executed by design; `pool_load_switch_decisions_total{result="shadow"}` counts what it would have done. While `in_overload` is true the dropped product answers `503 + Retry-After` (`setup_unavailable`); the return is automatic (`load-back-demand`/`load-back-idle`/`load-back-maxhold`) — do not `POST /pool/setup` to "help", that pins the setup and silences the policy. |
 | The park did not follow the traffic (or switched on its own) | `/stats.scheduler.traffic` (`owner`, `demand`, `active`, `target`, `blocked_by`, `blocked_by_counts`, `sessions`, `cooldown_left_s`, `flap_until_s`, `agreement`), `pool_traffic_*` | t2941: read `blocked_by` **first** — it names the guard: `amostrando`/`settling` (window still filling), `cooldown`, `min_dwell`, `flap`, `pinned` (a `POST /pool/setup` silences the policy), `gpu_window`, `foreign_queue:<product>`, `live_session:<product>` (a session in use would be dropped), `session_too_big:<product>:<tokens>> <ctx>` (the destination slot cannot hold it), `conflict:<a+b>` (the mix has no declared profile — a config decision, not a bug). `target == setup` with `in_profile` means it agrees. In `mode: shadow` nothing is executed by design; check `owner` to see who is actually switching (t2942: `on_demand`/`load_switch` stay the owners next to a shadow) and `agreement` to see whether the shadow would have done the same. Do not `POST /pool/setup` to "help": that pins the setup. |
 | Sessions not parking / always cold | `pool_scheduler_virtual_*`, `/stats.scheduler.virtual_slots`, `pool_virtual_reconcile_pending` | `pending` boards were never read: fix `/slots` reachability, the health loop closes the pending state on the first good sample. Refusals carry reasons (`no_slot`, `budget`, `fence`, …). |

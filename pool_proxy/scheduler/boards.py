@@ -459,11 +459,8 @@ collector), admissao RAM/CPU e o texto do motivo por placa que o 503 publica."""
         )
 
     def _init_boards_for_setup(self, setup: str) -> None:
-        mode_cfg = self.units_cfg.modes.get(setup)
-        if mode_cfg is None:
-            return
         new_boards: dict[str, BoardState] = {}
-        for pl in mode_cfg.placements:
+        for pl in self.placements_for_setup(setup):
             if pl.backend in new_boards:
                 continue  # router multi-produto (ex.: mi50-router em M-sep) tem 1 BoardState
             b = self._build_board(setup, pl)
@@ -479,6 +476,11 @@ collector), admissao RAM/CPU e o texto do motivo por placa que o 503 publica."""
         if self.unit_router is not None:
             if hasattr(self.unit_router, "set_scheduler"):
                 self.unit_router.set_scheduler(self)
+            if self.units_cfg.scheduler.modular_slots and self.unit_router.broken:
+                self.actuation_uncertain = True
+                self.boards = {}
+                self._publish_board_metrics()
+                return
             if self.unit_router.mode:
                 self.setup = self.unit_router.mode
         self._init_boards_for_setup(self.setup)
@@ -488,20 +490,19 @@ collector), admissao RAM/CPU e o texto do motivo por placa que o 503 publica."""
                     up = self.unit_router.unit_product(u)
                     if up and self._board_serves_product(b, up):
                         b.product = up
-                        for pl in self.units_cfg.modes.get(self.setup, ()).placements:
+                        for pl in self.placements_for_setup(self.setup):
                             if pl.backend == bname and pl.product == up:
                                 b.model = pl.model or up
 
     def _board_serves_product(self, board: BoardState, product: str) -> bool:
         if board.product == product:
             return True
-        mode_cfg = self.units_cfg.modes.get(self.setup)
-        if mode_cfg is None:
-            return False
-        return any(pl.backend == board.backend and pl.product == product for pl in mode_cfg.placements)
+        return any(pl.backend == board.backend and pl.product == product
+                   for pl in self.placements_for_setup(self.setup))
 
     def placements_for_setup(self, setup: str) -> list[PlacementCfg]:
-        m = self.units_cfg.modes.get(setup)
+        runtime = getattr(self.unit_router, "runtime_modes", {})
+        m = self.units_cfg.modes.get(setup) or runtime.get(setup)
         return list(m.placements) if m else []
 
     def _notify_waiters(self) -> None:
@@ -578,10 +579,17 @@ collector), admissao RAM/CPU e o texto do motivo por placa que o 503 publica."""
             elif sample.engine_epoch != b.engine_epoch:
                 old_epoch = b.engine_epoch
                 b.engine_epoch = sample.engine_epoch
-                self.invalidate_board_sessions(
-                    backend, reason="health_epoch_changed",
-                    old_epoch=old_epoch, new_epoch=sample.engine_epoch,
-                )
+                # F-995: janela gpu-run observada => salvar antes de limpar o slot.
+                # O save v4 e' assincrono; quando ha' ticket real ele corre no loop do
+                # scheduler e a invalidacao acontece no fim da tarefa. Sem window ticket,
+                # a invalidacao antiga (sincrona, fail-closed) segue intacta.
+                defer = getattr(self, "_defer_window_epoch_park", None)
+                if defer is None or not defer(
+                        backend, "health_epoch_changed", old_epoch, sample.engine_epoch):
+                    self.invalidate_board_sessions(
+                        backend, reason="health_epoch_changed",
+                        old_epoch=old_epoch, new_epoch=sample.engine_epoch,
+                    )
         # t2160: transicao de disponibilidade e evidencia operacional (a migracao por
         # `board_down` e o caminho que mais surpreende quando a placa oscila). Uma linha
         # por transicao, com o motivo detalhado — sem isso o `update_board_health` ficava
@@ -760,7 +768,7 @@ collector), admissao RAM/CPU e o texto do motivo por placa que o 503 publica."""
         ao lado. Slot cuja posse o cofre desconhece (`absent`) e' candidato: o `BoardState`
         e' a autoridade de quem esta no slot e o despejo adota essa posse.
         """
-        if not self.virt.enabled:
+        if not self.virt.applies(board.backend, board.product):
             return None
         min_park = int(getattr(self.cfg.virtual_slots, "min_park_tokens", 0) or 0)
 

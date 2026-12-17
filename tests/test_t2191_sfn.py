@@ -88,7 +88,7 @@ def test_modo_sfn_no_contrato_vivo():
 def test_backend_rx_flashnext_aponta_para_a_unit_e_a_porta_certas():
     cfg = load()
     be = [b for b in cfg.backends if b.name == "rx-flashnext"][0]
-    assert be.url == "http://192.0.2.167:8003"
+    assert be.url == "http://192.0.2.1:8003"
     assert be.engine_id == "rx-flashnext"
     # t2216: ctx_max e' o ctx POR SLOT da engine (98304/2 = 49 152) e np 2 e' a admissao
     # (max_concurrency do backend: `Semaphore(np)` no BackendState). O np 4/c196608 da t2196

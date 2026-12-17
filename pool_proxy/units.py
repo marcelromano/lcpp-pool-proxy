@@ -42,9 +42,12 @@ import asyncio
 import contextlib
 import logging
 import os
+import inspect
 import time
 from collections import defaultdict, deque
+from collections.abc import Iterable
 from dataclasses import dataclass
+from enum import Enum
 from typing import Any, Callable, Mapping
 
 from . import state_contract
@@ -78,6 +81,18 @@ GATE_POLL_S = 0.5
 
 class UnitError(Exception):
     """Erro de unidade/modo do parque."""
+
+
+class UnitState(Enum):
+    STOPPED = "stopped"
+    ACTIVE = "active"
+    FAILED = "failed"
+    NOT_FOUND = "not-found"
+    UNKNOWN = "unknown"
+
+
+class ActuationUncertain(UnitError):
+    """The physical unit may have changed without a trustworthy confirmation."""
 
 
 class ProductUnavailable(UnitError):
@@ -397,9 +412,11 @@ class UnitRouter:
             for name, mode in cfg.modes.items()}
         self._model_products: dict[str, str] = self._build_model_products(backends or ())
         self.admission = Admission(cfg.admission, probe=host, metrics=metrics, clock=clock)
+        self.runtime_modes: dict[str, ParkModeCfg] = {}
         self.mode: str | None = None
         self.switching: str | None = None
         self.broken = False
+        self.broken_boot = False
         self._mode_since = clock()
         self._last_use = clock()
         self._next_try = 0.0
@@ -659,15 +676,100 @@ class UnitRouter:
         return [pl for pl in self._mode_placements() if pl.product == product and self.ready(pl, ctx)]
 
     # ---- sincronizacao ---------------------------------------------------
-    def sync(self, running: set[str] | None = None) -> str | None:
+    def record_occupancy(self, placements: list[PlacementCfg]) -> str:
+        """Internal identity; do not add this mode to the manual setup catalog."""
+        names = sorted(p.backend for p in placements)
+        name = "modular:" + ",".join(names)
+        mode = ParkModeCfg(placements=list(placements), block=any(len(p.units) > 1
+                                                                  for p in placements))
+        self.runtime_modes[name] = mode
+        self.modes[name] = tuple(self._placement(name, mode, p) for p in placements)
+        return name
+
+    async def sync_physical(self, involved: Iterable[str] | None = None) -> str | None:
+        """Boot adoption uses systemd proofs plus /health readiness for ACTIVE units.
+
+        Falha aqui marca `broken` E `broken_boot` (F-936 follow-up): o tick do modular
+        re-tenta a mesma prova (/health) em vez de deixar o router quebrado ate restart.
+        """
+        if not self.ops.controls_engines:
+            self.broken = True
+            self.broken_boot = True
+            return None
+        scope = (set(involved) if involved is not None
+                 else {p.backend for m in self.cfg.modes.values() for p in m.placements})
+        inv_fn = self.ops.physical_inventory
+        if "involved" in inspect.signature(inv_fn).parameters:
+            running = await inv_fn(involved=scope)
+        else:
+            running = await inv_fn()
+        if running is None:
+            self.broken = True
+            self.broken_boot = True
+            return None
+        probe = getattr(self.ops, "backend_healthy", None)
+        if callable(probe) and running:
+            checks = await asyncio.gather(*(probe(b) for b in sorted(running)))
+            if not all(checks):
+                self.broken = True
+                self.broken_boot = True
+                return None
+        return self.sync(running, exact=True)
+
+    def _exact_occupancy(self, running: set[str]) -> str | None:
+        ready = getattr(self.ops, "backend_ready", None)
+        placements = []
+        occupied: set[str] = set()
+        for backend in sorted(running):
+            if callable(ready) and not ready(backend):
+                return None
+            options = [p for mode in self.cfg.modes.values() for p in mode.placements
+                       if p.backend == backend]
+            if (not options or any(p != options[0] for p in options)
+                    or occupied.intersection(options[0].units)):
+                return None
+            placements.append(options[0])
+            occupied.update(options[0].units)
+        declared = self.cfg.default_mode
+        exact = [n for n, m in self.cfg.modes.items()
+                 if {p.backend for p in m.placements} == running]
+        if exact:
+            return declared if declared in exact else exact[0]
+        return self.record_occupancy(placements)
+
+    def sync(self, running: set[str] | None = None, *, exact: bool = False) -> str | None:
         """Alinha o modo ao que ja esta de pe (somente leitura: nao ativa nada)."""
         if not self.enabled:
             self.mode = None
             self._set_gauge()
             return None
         running = set(running if running is not None else self.ops.running_backends())
+        self.mode = self._exact_occupancy(running) if exact else self._legacy_sync_mode(running)
+        if exact and self.mode is None:
+            self.broken = True
+            self._unit_products.clear()
+            self._set_gauge()
+            return None
+        self._mode_since = self._last_use = self.clock()
+        self.broken = False
+        self.broken_boot = False
+        self._unit_products = {}
+        seen: dict[str, list[str]] = {}
+        for pl in self._mode_placements():
+            if pl.backend in running:
+                for unit in pl.units:
+                    seen.setdefault(unit, []).append(pl.product)
+        for unit, prods in seen.items():
+            self._unit_products[unit] = self._active_product(unit, prods) or prods[0]
+        self._fill_unit_products()
+        self._set_gauge()
+        log.info("units: modo %s (de pe: %s)", self.mode, sorted(running) or "nada")
+        return self.mode
+
+    def _legacy_sync_mode(self, running: set[str]) -> str | None:
         best, score = None, -1
-        for name, placements in self.modes.items():
+        for name in self.cfg.modes:
+            placements = self.modes[name]
             active = {pl.backend for pl in placements if pl.backend in running}
             if len(active) > score:
                 best, score = name, len(active)
@@ -700,26 +802,13 @@ class UnitRouter:
         # nao empata, o desempate e por `block`: setup de bloco (`S-AG`/`S-MIX`/`S-35N`)
         # ganha do fallback nao-blocado, e entre blocos vale a ordem do YAML (deterministico).
         if score > 0 and best is not None and not self.cfg.modes[best].block:
-            blocks = [n for n, pls in self.modes.items()
+            blocks = [n for n in self.cfg.modes
+                      for pls in (self.modes[n],)
                       if pls and self.cfg.modes[n].block
                       and len({pl.backend for pl in pls if pl.backend in running}) == score]
             if blocks:
                 best = blocks[0]
-        self.mode = best if score > 0 else self.cfg.default_mode
-        self._mode_since = self._last_use = self.clock()
-        self.broken = False
-        self._unit_products = {}
-        seen: dict[str, list[str]] = {}
-        for pl in self._mode_placements():
-            if pl.backend in running:
-                for unit in pl.units:
-                    seen.setdefault(unit, []).append(pl.product)
-        for unit, prods in seen.items():
-            self._unit_products[unit] = self._active_product(unit, prods) or prods[0]
-        self._fill_unit_products()
-        self._set_gauge()
-        log.info("units: modo %s (de pe: %s)", self.mode, sorted(running) or "nada")
-        return self.mode
+        return best if score > 0 else self.cfg.default_mode
 
     def _active_product(self, unit: str, candidates: list[str]) -> str | None:
         """Produto realmente ativo na unidade, se o adapter souber (router: modo carregado)."""
@@ -743,6 +832,8 @@ class UnitRouter:
 
     async def recover(self) -> bool:
         """Recuperacao: realinha ao que esta de pe e reativa os placements possiveis."""
+        if self.cfg.scheduler.modular_slots:
+            return False  # recovery must not turn a health-only guess into engine starts
         self.sync()
         self.broken = False
         self._set_gauge()
@@ -1390,6 +1481,11 @@ class SlotStateStore:
     def __init__(self, app, min_tokens: int = 256) -> None:
         self.app = app
         self.min_tokens = min_tokens
+        self._last_save_refusal: dict[tuple[str, int | None], str] = {}
+
+    def last_save_refusal(self, backend: str, slot: int | None = None) -> str:
+        """Return the last refusal reason recorded for ``(backend, slot)``."""
+        return self._last_save_refusal.get((backend, slot), "")
 
     @staticmethod
     def _pending(st) -> bool:
@@ -1444,6 +1540,7 @@ class SlotStateStore:
         `/stats.scheduler.vault.saves`). Antes ela so' existia como `unit_state_ops` e no
         journal — o 503 de 30/11 18:21 custou 20 min de `grep`.
         """
+        self._last_save_refusal[(backend, slot)] = why
         level = log.warning if why.startswith("sem_tokens") else log.info
         level("units: save de %s slot %s recusado: %s (sessao=%s)", backend,
               "-" if slot is None else slot, why, session_id or "-")
@@ -1513,6 +1610,7 @@ class SlotStateStore:
     async def save(
         self, backend: str, model: str = "", *, slot: int | None = None, session_id: str | None = None
     ) -> dict | None:
+        self._last_save_refusal.pop((backend, slot), None)
         st = self.app.pool.states.get(backend)
         if self._pending(st):
             self._refuse_save(backend, slot, "backend_sob_fence/operacao_bloqueada", session_id)
@@ -1688,7 +1786,7 @@ class EngineActuator:
     `switch_setup` faz rollback e devolve `False`.
     """
 
-    _ACTIONS = ("start", "stop", "is-active", "prefetch")
+    _ACTIONS = ("start", "stop", "is-active", "state", "prefetch")
 
     def __init__(self, cfg: Any, clock: Callable[[], float] = time.monotonic) -> None:
         self.cfg = cfg
@@ -1711,11 +1809,21 @@ class EngineActuator:
         return [tok.replace("{host}", eng.host).replace("{action}", action)
                 .replace("{unit}", eng.unit) for tok in self.cfg.command]
 
+    async def state(self, backend: str) -> UnitState:
+        rc, text = await self._execute("state", backend)
+        if rc == 0 and text in ("stopped", "active", "failed", "not-found"):
+            return UnitState(text)
+        return UnitState.UNKNOWN
+
     async def run(self, action: str, backend: str) -> bool:
+        rc, _ = await self._execute(action, backend)
+        return rc == 0
+
+    async def _execute(self, action: str, backend: str) -> tuple[int | None, str]:
         argv = self.argv(action, backend)
         if argv is None:
             log.warning("units: atuador sem engine mapeada para o backend %s", backend)
-            return False
+            return None, ""
         timeout = float(self.cfg.action_timeout_s)
         t0 = self.clock()
         try:
@@ -1732,17 +1840,17 @@ class EngineActuator:
                     raise
                 self.last_error = "timeout"
                 log.error("units: atuador %s %s estourou %.0fs", action, backend, timeout)
-                return False
+                return None, ""
         except Exception as exc:      # noqa: BLE001 - host sem ssh/comando quebrado
             self.last_error = type(exc).__name__
             log.error("units: atuador %s %s nao executou (%s)", action, backend, exc)
-            return False
+            return None, ""
         text = (out or b"").decode("utf-8", "replace").strip()
         ok = proc.returncode == 0
         self.last_error = None if ok else f"rc={proc.returncode}"
         log.info("units: atuador %s %s rc=%s em %.1fs%s", action, backend, proc.returncode,
                  self.clock() - t0, f" ({text[-200:]})" if text else "")
-        return ok
+        return proc.returncode, text
 
     def prefetch_argv(self, backend: str) -> list[str] | None:
         """argv do `prefetch` de `backend` (mesma forma de `unit <action> <unit>`)."""
@@ -1789,6 +1897,7 @@ class PoolParkOps(ParkOps):
         self.handoff_runner = handoff_runner
         # t2160: atuador opcional (liga/desliga a engine no switch_setup).
         self.actuator = actuator or (EngineActuator(cfg.actuator) if cfg is not None else None)
+        self.strict_unit_state = bool(cfg and cfg.scheduler.modular_slots)
         self._present: dict[str, bool] = {}
         self._fence: dict[str, float] = {}        # drain_until anterior ao nosso fence
         self._fence_value: dict[str, float] = {}  # valor do NOSSO fence
@@ -1845,9 +1954,40 @@ class PoolParkOps(ParkOps):
             return False
         return bool(st.healthy and not st.paused and not st.operation_blocked)
 
+    async def backend_healthy(self, backend: str) -> bool:
+        st = self.app.pool.states.get(backend)
+        if st is None:
+            return False
+        check = getattr(self.app, "_check", None)
+        if callable(check):
+            sample = await check(st)
+            if sample is None or not sample.ok:
+                return False
+        return self.backend_ready(backend)
+
     def running_backends(self) -> set[str]:
         return {name for name, st in self.app.pool.states.items()
                 if st.healthy and not st.paused}
+
+    async def physical_inventory(self, involved: Iterable[str] | None = None) -> set[str] | None:
+        if not self.controls_engines:
+            return None
+        backends = sorted(self.actuator.cfg.engines)
+        states = await asyncio.gather(*(self.actuator.state(b) for b in backends))
+        plan_set = set(involved) if involved is not None else None
+        running: set[str] = set()
+        for b, state in zip(backends, states):
+            if state is UnitState.ACTIVE:
+                running.add(b)
+            elif state is UnitState.STOPPED:
+                continue
+            elif state in (UnitState.FAILED, UnitState.NOT_FOUND) and (
+                    plan_set is not None and b not in plan_set):
+                log.warning("units: %s em estado %s fora do plano; tratando como stopped",
+                            b, state.value)
+            else:
+                return None
+        return running
 
     # -- dreno / ativacao ----------------------------------------------
     async def drain(self, backend: str, timeout: float) -> bool:
@@ -1964,24 +2104,21 @@ class PoolParkOps(ParkOps):
             with contextlib.suppress(Exception):
                 await scheduler.collect_board_health(backend, http_ok=False)
 
-    async def _wait_unit_inactive(self, backend: str, timeout: float) -> bool:
-        """True quando a unit do `backend` nao esta' mais ativa (`systemctl is-active`).
+    async def _legacy_wait_unit_inactive(self, backend: str, timeout: float) -> None:
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        while await self.actuator.run("is-active", backend):
+            if time.monotonic() >= deadline:
+                log.warning("units: unit de %s ainda ativa depois do stop", backend)
+                break
+            await asyncio.sleep(0.2)
 
-        t2841: a confirmacao da descida e' do systemd (uma chamada, ~0,2 s), nao uma
-        amostra de `/health` que espera o timeout inteiro para descobrir que o processo
-        morreu. O `is-active` e' fail-closed na direcao certa: se a sonda falhar, quem
-        recusa a troca e' o `start` seguinte (rc != 0), que ja' faz rollback.
-        """
-        if self.actuator is None:
-            return True
+    async def _wait_unit_inactive(self, backend: str, timeout: float) -> UnitState:
+        """Only an explicit stopped proof authorizes moving to the next placement."""
         deadline = time.monotonic() + max(0.0, float(timeout))
         while True:
-            if not await self.actuator.run("is-active", backend):
-                return True
-            if time.monotonic() >= deadline:
-                log.warning("units: unit de %s ainda ativa %.0fs depois do stop",
-                            backend, timeout)
-                return False
+            state = await self.actuator.state(backend)
+            if state is not UnitState.ACTIVE or time.monotonic() >= deadline:
+                return state
             await asyncio.sleep(0.2)
 
     async def prefetch(self, backend: str) -> bool:
@@ -2046,7 +2183,7 @@ class PoolParkOps(ParkOps):
         self._prefetched.pop(key, None)
         self._prefetch_ok.pop(key, None)
 
-    async def activate(self, backend: str, model: str = "") -> None:
+    async def activate(self, backend: str, model: str = "", *, actuation=None) -> None:
         st = self.app.pool.states.get(backend)
         if st is None:
             raise UnitError(f"backend {backend} inexistente")
@@ -2062,11 +2199,17 @@ class PoolParkOps(ParkOps):
             # comeco da troca; aqui e' a rede de seguranca para quem chama `activate`
             # direto e o dedupe evita a segunda leitura).
             await self.prefetch(backend)
-            if not await self.actuator.run("start", backend):
-                raise BlockUnavailable(f"{backend}: atuador nao subiu a engine "
+            if actuation is not None:
+                await actuation("start", backend)
+            elif not await self.actuator.run("start", backend):
+                error = ActuationUncertain if self.strict_unit_state else BlockUnavailable
+                raise error(f"{backend}: atuador nao confirmou start "
                                        f"({self.actuator.last_error})")
             if not await self._wait_backend(backend, up=True, timeout=cfg.start_timeout_s):
-                raise BlockUnavailable(f"{backend}: engine nao ficou saudavel")
+                error = ActuationUncertain if self.strict_unit_state else BlockUnavailable
+                raise error(f"{backend}: engine nao ficou saudavel")
+            if self.strict_unit_state and await self.actuator.state(backend) is not UnitState.ACTIVE:
+                raise ActuationUncertain(f"{backend}: sem prova de unit ativa apos start")
             # o backend voltou: o page cache recem-aquecido nao serve de prova para o
             # proximo ciclo de vida (uma troca futura pode acontecer com o arquivo frio).
             self.forget_prefetch(backend)
@@ -2077,8 +2220,11 @@ class PoolParkOps(ParkOps):
                 if not await manager.switch(target, "unit-router"):
                     raise BlockUnavailable(f"{backend}: modelo {model} nao carregou")
 
-    async def deactivate(self, backend: str) -> None:
+    async def deactivate(self, backend: str, *, actuation=None) -> None:
         st = self.app.pool.states.get(backend)
+        if self.strict_unit_state and (st is None or not self.controls_engines
+                or self.actuator.engine_for(backend) is None):
+            raise ActuationUncertain(f"{backend}: sem atuador para confirmar parada")
         if st is None:
             return
         self._fence.setdefault(backend, st.drain_until)
@@ -2087,22 +2233,35 @@ class PoolParkOps(ParkOps):
         st.drain_until = fence
         if self.controls_engines and self.actuator.engine_for(backend) is not None:
             cfg = self.actuator.cfg
-            if not await self.actuator.run("stop", backend):
-                raise UnitError(f"{backend}: atuador nao parou a engine "
+            if actuation is not None:
+                await actuation("stop", backend)
+            elif not await self.actuator.run("stop", backend):
+                error = ActuationUncertain if self.strict_unit_state else UnitError
+                raise error(f"{backend}: atuador nao confirmou stop "
                                 f"({self.actuator.last_error})")
             # t2841: o stop foi nosso => `absent` na hora + confirmacao no systemd. Antes
             # disto a troca esperava 2 amostras de `/health` (12,5 s de ocio em TODA troca).
             # t2844: NAO esquece o prefetch aqui. A fase 3 da troca corrente prefaz o
             # destino antes deste stop, e quando o MESMO backend troca de produto
             # (stop + start na mesma troca) o `activate` reaquecia o arquivo recem-lido.
-            await self._announce_stopped(backend)
-            await self._wait_unit_inactive(backend, timeout=cfg.stop_timeout_s)
+            if self.strict_unit_state:
+                proof = await self._wait_unit_inactive(backend, timeout=cfg.stop_timeout_s)
+                if proof is not UnitState.STOPPED:
+                    raise ActuationUncertain(f"{backend}: confirmacao de parada: {proof.value}")
+                await self._announce_stopped(backend)
+            else:
+                await self._announce_stopped(backend)
+                await self._legacy_wait_unit_inactive(backend, cfg.stop_timeout_s)
 
     # -- estado de sessao ----------------------------------------------
     async def save_state(
         self, backend: str, model: str = "", *, slot: int | None = None, session_id: str | None = None
     ) -> Any:
         return await self.store.save(backend, model, slot=slot, session_id=session_id)
+
+    def last_save_refusal(self, backend: str, slot: int | None = None) -> str:
+        """Return the last save refusal reason for ``(backend, slot)``."""
+        return self.store.last_save_refusal(backend, slot)
 
     async def restore_state(
         self, backend: str, state: Any, model: str = "", *,

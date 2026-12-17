@@ -22,7 +22,7 @@ Modelo (o mesmo do `tools/kvvalue_replay.py`, sem a camada de tiers):
 
 Uso (do diretório `containers/pool-proxy/`):
 
-    python tools/kvvalue_victim_replay.py --log /tmp/request-log-control-host.jsonl \\
+    python tools/kvvalue_victim_replay.py --log /tmp/request-log-CT-ID.jsonl \\
         --de 2026-12-04T00:00 --ate 2026-12-06T00:00 --budgets-gib 8 --json /tmp/t2824-replay.json
 
 O log é estado do control-host (não versionado): copie com `ssh ... cat` para /tmp e passe `--log`.

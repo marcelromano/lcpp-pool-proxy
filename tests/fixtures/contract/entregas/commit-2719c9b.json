@@ -1,0 +1,13 @@
+{
+  "schema": "pool-entrega/2",
+  "entrega": "commit-2719c9b",
+  "base": "master: deploy/config-t2318-combined.yaml",
+  "motivo": "F-943 (12/12): ativar espera pelo decode observado por sessão e retenção agêntica de 300 s na fila do Qwen4 (prefill frio e queue_timeout sob carga concorrente).",
+  "rollback": "qwen4_observed_decode: false e qwen4_agentic_queue_s: 0, redeploy.",
+  "added": [
+    "settings.units.scheduler.qwen4_observed_decode",
+    "settings.units.scheduler.qwen4_agentic_queue_s"
+  ],
+  "removed": [],
+  "changed": []
+}

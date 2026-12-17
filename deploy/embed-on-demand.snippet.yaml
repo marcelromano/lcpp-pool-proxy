@@ -22,7 +22,7 @@ settings:
     on_demand:
       enabled: true
       name: bge-m3
-      url: http://192.0.2.66:8199      # rtx3090-host, :8199 do llama.cpp de embedding
+      url: http://192.0.2.1:8199      # rtx3090-host, :8199 do llama.cpp de embedding
       host: root@rtx3090-host
       unit: u-3090                       # unidade do parque (gate de janela/setup)
       service: bge-m3-embed-nvidia       # systemd unit PRÓPRIA (nunca a de uma engine)
@@ -60,7 +60,7 @@ settings:
       # 22,8 GB, ~0,7 GiB livres), o start morria em `cudaMalloc` (incidente da t2828, 07/12).
       # 1 600 = 1 383 MiB medidos do `-ub 512` (t2828 §2.1) + margem; com o 35B na placa o
       # portao fecha e quem atende e' a perna de CPU.
-      probe_url: http://192.0.2.66:8011/health
+      probe_url: http://192.0.2.1:8011/health
       min_free_mib: 1600
       min_free_inflight_mib: 600
       # `max_junction_c` fica OFF: a ponte do rtx3090-host nao publica `junction_c` (so'
@@ -88,7 +88,7 @@ settings:
       fallback:
         enabled: true
         name: bge-m3-cpu
-        url: http://192.0.2.66:8198    # rtx3090-host, :8198 (mesmo GGUF, sem placa)
+        url: http://192.0.2.1:8198    # rtx3090-host, :8198 (mesmo GGUF, sem placa)
         host: root@rtx3090-host
         unit: cpu-221                    # nome lógico (a perna não disputa placa)
         service: bge-m3-embed-cpu        # unit PRÓPRIA (scripts/openviking/)

@@ -47,8 +47,6 @@ def _fonte(rel: str) -> str:
 
 @pytest.mark.parametrize("rel", POLITICA)
 def test_politica_do_scheduler_usa_relogio_virtual(rel):
-    if (ROOT / ".public-mirror").exists() and not (ROOT / rel).is_file():
-        pytest.skip("test depends on the internal repository layout")
     fonte = _fonte(rel)
     assert RELOGIO_VIRTUAL.search(fonte), (
         f"{rel} nao usa FakeClock/VirtualClock: a politica do scheduler roda em tempo "
@@ -57,8 +55,6 @@ def test_politica_do_scheduler_usa_relogio_virtual(rel):
 
 @pytest.mark.parametrize("rel", POLITICA)
 def test_politica_do_scheduler_nao_espera_parede(rel):
-    if (ROOT / ".public-mirror").exists() and not (ROOT / rel).is_file():
-        pytest.skip("test depends on the internal repository layout")
     fonte = _fonte(rel)
     assert "time.sleep(" not in fonte, f"{rel}: `time.sleep` (parede) na politica do scheduler"
     for no in ast.walk(ast.parse(fonte)):

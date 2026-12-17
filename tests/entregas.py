@@ -18,7 +18,7 @@ Agora um arquivo por entrega em `tests/fixtures/contract/entregas/<entrega>.json
       "added": ["settings.units.modes.S-INK-35.block", ...],
       "removed": [{"caminho": "...", "bases": ["live-t2275"]}],
       "changed": [{"caminho": "...", "antes": "S-INK", "depois": "S-INK-35",
-                   "bases": ["live-control-host"]}],
+                   "bases": ["live-CT-ID"]}],
       "dropped": ["..."]                   # declarado por um candidato anterior e ausente de
                                            # proposito no arquivo do deploy
     }
@@ -29,7 +29,7 @@ porque a mesma folha pode mudar contra mais de uma referencia (a viva do control
 e cada teste compara contra a sua:
 
 * ``live-t2275``      ``deploy/config-t2275-gpu-window.yaml`` (referencia das t2317/t2314);
-* ``live-control-host``      ``tests/fixtures/config-t2318-combined-live-a62e797f.yaml`` (viva 30/11);
+* ``live-CT-ID``      ``tests/fixtures/config-t2318-combined-live-a62e797f.yaml`` (viva 30/11);
 * ``canario-g4b``     ``deploy/config-canario-g4b-35b.yaml`` (canario G4b da t2314);
 * ``candidato-t2317`` ``deploy/config-t2317-inkling.yaml`` (candidato da t2317).
 
@@ -63,7 +63,7 @@ OBRIGATORIOS = ("schema", "entrega", "motivo", "rollback")
 #: Referencias contra as quais `changed`/`removed` podem ser declarados.
 BASES = {
     "live-t2275": "deploy/config-t2275-gpu-window.yaml (referencia das t2317/t2314)",
-    "live-control-host": "tests/fixtures/config-t2318-combined-live-a62e797f.yaml (viva do control-host, 30/11)",
+    "live-CT-ID": "tests/fixtures/config-t2318-combined-live-a62e797f.yaml (viva do control-host, 30/11)",
     "canario-g4b": "deploy/config-canario-g4b-35b.yaml (canario G4b da t2314)",
     "candidato-t2317": "deploy/config-t2317-inkling.yaml (candidato da t2317)",
 }

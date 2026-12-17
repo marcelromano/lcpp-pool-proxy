@@ -57,6 +57,6 @@
     "settings.units.products.inkling-long.prefer.0",
     "settings.units.scheduler.gpu_log_paths.rtx3090-inkling-long",
     "settings.units.scheduler.gpu_window_products.inkling-long.enabled",
-    "settings.units.scheduler.health_bridges.http://192.0.2.66:8011/health.engines.rtx3090-inkling-long"
+    "settings.units.scheduler.health_bridges.http://192.0.2.1:8011/health.engines.rtx3090-inkling-long"
   ]
 }

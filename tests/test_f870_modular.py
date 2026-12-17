@@ -18,7 +18,11 @@ COMBINED = DEPLOY / "config-t2318-combined.yaml"
 
 @pytest.fixture(scope="module")
 def live_cfg():
-    return cfgmod.load(str(COMBINED))
+    # Testes da fase compat (F-870): fixam modular_slots=False; o atuador por slot
+    # (produção desde 12/12) é coberto por test_f936_* / test_t3015_* / test_t3017_*.
+    cfg = cfgmod.load(str(COMBINED))
+    cfg.settings.units.scheduler.modular_slots = False
+    return cfg
 
 
 @pytest.fixture(scope="module")

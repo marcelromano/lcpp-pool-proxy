@@ -16,7 +16,7 @@
       "depois": 8589934592,
       "bases": [
         "live-t2275",
-        "live-control-host"
+        "live-CT-ID"
       ]
     }
   ]

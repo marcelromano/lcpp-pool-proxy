@@ -78,6 +78,23 @@ def test_toda_chave_do_schema_aparece_na_secao_gerada():
     assert not faltando, "chave(s) do schema fora do doc: %s" % ", ".join(faltando[:20])
 
 
+def test_todos_campos_tem_descricao_semantica_na_referencia():
+    """Nenhuma chave pode aparecer apenas com nome/tipo/default ou papel vazio/genérico."""
+    gen = carrega()
+    blocos = gen.le_schema(str(SCHEMA))
+    esperado = gen.gera(blocos)
+    assert esperado.count("| Chave | Tipo | Default | Descrição semântica |") == len(blocos)
+    for bloco in blocos:
+        for campo in bloco.campos:
+            descricao = gen._descricao_campo(bloco, campo)
+            assert descricao.strip() and descricao != "—", "%s.%s sem descrição" % (
+                bloco.nome, campo.nome)
+            assert len(descricao.strip("` ")) >= 8, "%s.%s tem descrição genérica: %s" % (
+                bloco.nome, campo.nome, descricao)
+            assert descricao.strip("` ") != campo.nome, "%s.%s só repete o nome" % (
+                bloco.nome, campo.nome)
+
+
 def test_caminho_no_yaml_de_cada_dataclass_alcancavel():
     gen = carrega()
     blocos = gen.le_schema(str(SCHEMA))
@@ -169,8 +186,9 @@ def test_faltando_lista_as_chaves_ausentes(tmp_path, capsys):
     gen = carrega()
     doc = tmp_path / "configuration.md"
     texto = DOC.read_text(encoding="utf-8")
-    marcado = texto.replace("| `port` | `int` | `8100` |", "| `porta` | `int` | `8100` |",
-                            1)
+    linha_port = next(linha for linha in texto.splitlines()
+                      if linha.startswith("| `port` | `int` | `8100` |"))
+    marcado = texto.replace(linha_port, linha_port.replace("`port`", "`porta`", 1), 1)
     doc.write_text(marcado, encoding="utf-8", newline="\n")
     assert gen.main(["--faltando", "--doc", str(doc)]) == 0
     saida = capsys.readouterr().out

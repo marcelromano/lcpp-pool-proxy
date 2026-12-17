@@ -117,12 +117,48 @@
       "medido_em": "2026-12-01",
       "onde": "ct"
     },
+    "tests/test_t2119_u_rx.py": {
+      "marcadores": [
+        "slow"
+      ],
+      "motivo": "gate termico da RX: amostras de sysfs/placa",
+      "segundos": 0.93,
+      "medido_em": "2026-12-01",
+      "onde": "ct"
+    },
+    "tests/test_t2143_u_hip_35b.py": {
+      "marcadores": [
+        "slow"
+      ],
+      "motivo": "wrapper HIP: subprocesso + espera de VRAM/contrato",
+      "segundos": 0.34,
+      "medido_em": "2026-12-01",
+      "onde": "ct"
+    },
     "tests/test_t2151_http_health.py": {
       "marcadores": [
         "slow"
       ],
       "motivo": "coletor de saude HTTP com intervalo real de amostragem",
       "segundos": 0.66,
+      "medido_em": "2026-12-01",
+      "onde": "ct"
+    },
+    "tests/test_t2165_hip35b_slotops.py": {
+      "marcadores": [
+        "slow"
+      ],
+      "motivo": "slot-ops contra engine falsa com ledger",
+      "segundos": 0.2,
+      "medido_em": "2026-12-01",
+      "onde": "ct"
+    },
+    "tests/test_t2179_hip27b.py": {
+      "marcadores": [
+        "slow"
+      ],
+      "motivo": "idem (27B), mesmos timeouts do wrapper",
+      "segundos": 0.18,
       "medido_em": "2026-12-01",
       "onde": "ct"
     },

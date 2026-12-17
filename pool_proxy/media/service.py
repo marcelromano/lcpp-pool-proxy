@@ -118,10 +118,13 @@ class MediaService:
             if not demand.exclusive:
                 return gate(demand.unit)
             active = app.scheduler.setup
-            if not any(active in p.setups and demand.owner in p.instances
+            runtime = getattr(getattr(app.scheduler, "unit_router", None), "runtime_modes", {})
+            known = active in app.scheduler.units_cfg.modes or active in runtime
+            if not any((active in p.setups or (active in runtime and bool(p.setups)))
+                       and demand.owner in p.instances
                        for p in cfg.products.values() if p.kind == "comfy"):
                 return "setup"
-            if active not in app.scheduler.units_cfg.modes or any(
+            if not known or any(
                 demand.unit in placement.units
                 for placement in app.scheduler.placements_for_setup(active)
             ):

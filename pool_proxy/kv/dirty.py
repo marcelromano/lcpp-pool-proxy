@@ -188,7 +188,10 @@ class DirtyMixin:
         st.slot_tokens.clear()
         st.slot_sid.clear()
         st.dirty_fenced = False
-        st.operation_blocked = bool(st.handoff_busy)
+        if hasattr(st, "sync_operation_blocked"):
+            st.sync_operation_blocked()
+        else:
+            st.operation_blocked = bool(st.handoff_busy or getattr(st, "slotops_fenced", False))
         if st.modes is not None:
             st.slot_epoch = st.modes.epoch
         if st.engine_epoch is None or st.engine_epoch not in live.values():

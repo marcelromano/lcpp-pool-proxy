@@ -26,8 +26,8 @@ afinidade, np/slots, swap de setup e handoff ficam de fora (limites declarados n
 Uso (do diretorio `containers/pool-proxy/`):
 
     # copia read-only do control-host (alias `lab host` do ssh_config; nao guarde IP aqui)
-    ssh lab host 'pct exec CT-ID -- cat /var/lib/pool-proxy/request-log.jsonl'         | gzip -9 > /tmp/request-log-control-host.jsonl.gz
-    python tools/kvvalue_replay.py --log /tmp/request-log-control-host.jsonl.gz --json /tmp/replay.json
+    ssh lab host 'pct exec CT-ID -- cat /var/lib/pool-proxy/request-log.jsonl'         | gzip -9 > /tmp/request-log-CT-ID.jsonl.gz
+    python tools/kvvalue_replay.py --log /tmp/request-log-CT-ID.jsonl.gz --json /tmp/replay.json
 
 Sensibilidade: `--size-scale 0.5|2.0` escala o modelo de bytes do snapshot (para mostrar que a
 conclusao nao depende da ancora medida). `--budgets-gib` aceita a lista de orcamentos.

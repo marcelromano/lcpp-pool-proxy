@@ -3,7 +3,7 @@
     "o_que_e": "bloco `state_contract` do `/props` do binario HIP do par (u-hip-q4) para o GGUF do Qwen4, copiado VERBATIM; e' o contrato de estado que o pool compara antes de pedir uma restore.",
     "medido_em": "2026-12-08 (t2896, fase-0 do estudo t2894/F-750)",
     "onde": "rx-host (eixo RX+MI50), sem GPU: `llama-server -ngl 0` (`-ngl 0` => nenhum peso/KV na placa; le o modelo para RAM de host). Script: `work/t2896/probe-state.sh`.",
-    "engine": "/opt/llama-server-qwen4",
+    "engine": "/opt/fork-unif-g6-t2856",
     "engine_commit": "41377745a7af83395778de23da10c7a97d340b3e",
     "sha256_llama_server": "473f1afa208b0c0471094d68b3166c768927fe2ee0e308178f962168868f4fd2",
     "sha256_libllama": "03cc8515b75cec1a6478226e095698b9142ed93733c1d129096fe17a991e35c3",
@@ -11,7 +11,7 @@
     "gguf_sha256": "6c9edd5ee7913f23bb57160408b0f9c7acf9d92354b84dcaba7bdbc0a0e5b033",
     "argv": "-m <gguf> -ngl 0 -c 8192 -np 1 -b 256 -ub 256 --host 127.0.0.1 --port 18099 --no-warmup --cache-type-k q8_0 --cache-type-v q4_0 --no-kv-unified --ctx-checkpoints 0",
     "props_cru": "work/t2896/evidencia/props-hip-t2856.json (arquivo inteiro, 14 648 B)",
-    "remedir": "bash work/t2896/probe-state.sh /opt/llama-server-qwen4 <gguf> <outdir> 18099 (no rx-host); o mesmo script no rtx3090-host mede a ponta CUDA. O gate que usa este fixture (`tests/test_t2896_q4_denso_denso.py`) tem de ser atualizado JUNTO com uma promocao de binario que mude o contrato.",
+    "remedir": "bash work/t2896/probe-state.sh /opt/fork-unif-g6-t2856 <gguf> <outdir> 18099 (no rx-host); o mesmo script no rtx3090-host mede a ponta CUDA. O gate que usa este fixture (`tests/test_t2896_q4_denso_denso.py`) tem de ser atualizado JUNTO com uma promocao de binario que mude o contrato.",
     "o_que_NAO_tem": "`state_layout`/`ss-<16 hex>`: o binario anuncia `state_version 4` sem identidade de layout (`layout_identity` => LEGACY). A igualdade de `ss-...` que o brief da fase-0 pedia nao existe hoje nesta ponta."
   },
   "state_contract": {

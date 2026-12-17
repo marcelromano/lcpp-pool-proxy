@@ -6,7 +6,7 @@ procura o arranjo e so' aceita o que fecha (no fim do arquivo ou num magic de ap
 conhecido), com tipos ggml plausiveis. Qualquer duvida vira `RsError` e o chamador cai na
 copia crua (o mesmo desenho do `blobv4`/`coldcodec`: nada de "lixo coerente").
 
-Layout (fonte: `the engine source tree` do fork — `llama_memory_recurrent::state_write`,
+Layout (fonte: `/cache/work/t2726/src` do fork — `llama_memory_recurrent::state_write`,
 `state_write_meta` e `state_write_data`; copias em `work/t2735/ctx/`):
 
     u32 cell_count

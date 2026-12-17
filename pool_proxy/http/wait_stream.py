@@ -164,6 +164,8 @@ class WaitStream:
         self.outcome: str | None = None
         self.chunks = 0
         self._aberto_em = 0.0
+        self._ultimo_texto: str | None = None
+        self._ultimo_envio = 0.0
         self._admitted = asyncio.Event()
         self._task: asyncio.Task | None = None
         self._broken = False
@@ -268,7 +270,7 @@ class WaitStream:
                     if await self._espera_ou_admissao(max(self.every_s, 0.5)):
                         return
                     continue
-                await self._emitir()
+                await self._emitir_se_necessario()
                 if await self._espera_ou_admissao(self.every_s):
                     return
         except asyncio.CancelledError:
@@ -304,10 +306,28 @@ class WaitStream:
             texto = ""
         return (str(texto or "") or "aguardando")[:MAX_TEXTO]
 
-    async def _emitir(self) -> None:
-        payload = chunk_payload(self.model, self._texto(), self.clock.now())
+    async def _emitir_se_necessario(self) -> None:
+        agora = self.clock.now()
+        texto = self._texto()
+        if self._ultimo_texto is not None:
+            dt = agora - self._ultimo_envio
+            if dt < self.every_s:
+                return
+            heartbeat_s = max(self.every_s * 3.0, 30.0)
+            if texto == self._ultimo_texto and dt < heartbeat_s:
+                return
+        await self._emitir(texto=texto, agora=agora)
+
+    async def _emitir(self, *, texto: str | None = None, agora: float | None = None) -> None:
+        if agora is None:
+            agora = self.clock.now()
+        if texto is None:
+            texto = self._texto()
+        payload = chunk_payload(self.model, texto, agora)
         if not await self._write(frame(payload)):
             return
+        self._ultimo_texto = texto
+        self._ultimo_envio = agora
         self.chunks += 1
 
     async def _write(self, dados: bytes) -> bool:
@@ -372,6 +392,10 @@ class WaitStreamMixin:
         rid = (request.headers.get("x-request-id") or "").strip()
         if rid:
             ws.request_id = rid
+        # F-999: o id que o scheduler RECEBE e' sempre o `ws.request_id` — seja o do
+        # cliente, seja o UUID gerado acima. Registrar aqui evita duplicar a leitura do
+        # cabecalho em `admission.py` e cobre mesmo o pedido sem `x-request-id`.
+        request_log.request_id(request, ws.request_id)
         request[WAIT_KEY] = ws
         return ws.start()
 

@@ -12,6 +12,7 @@ leitura de relogio de parede nem `sleep` real. Logger `pool_proxy` (literal), pr
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import uuid
@@ -73,6 +74,38 @@ class AdmissionMixin:
         book = SeatBook(cfg.settings, clock=getattr(getattr(self, "clock", None), "now", None))
         self._seats = book
         return book
+
+    def _scheduled_agentic(self, request, info, product, is_low):
+        if is_low:
+            return True
+        if product != "qwen4":
+            return False
+        settings = self.cfg.settings
+        if (not settings.units.scheduler.qwen4_agentic_queue_s
+                or request.headers.get(settings.low_priority_header, "").strip()):
+            return False
+        # A sessao sintetica do scheduler existe ate num pedido de uma mensagem.
+        # Use apenas identidade explicita ou sinais do turno; preserve o chat curto avulso.
+        return bool(request.headers.get("x-session-id", "").strip()
+                    or info.est_prompt_tokens >= 8192
+                    or any(msg.get("role") == "tool" or msg.get("tool_calls")
+                           for msg in info.messages))
+
+    def _log_admission_refusal(self, product, prio, req_id, reason, started, timeout, seat_cap):
+        opaque = hashlib.sha256(req_id.encode()).hexdigest()[:16]
+        log.info("scheduler admission refused id=%s product=%s lane=%s reason=%s "
+                 "timeout_s=%s seat_cap_s=%s elapsed_s=%.3f", opaque, product,
+                 prio.name, reason, timeout, seat_cap, self.clock.now() - started)
+
+    def _scheduled_queue_budget(self, product, is_low, on_demand_wait):
+        if product != "qwen4" or not is_low:
+            return on_demand_wait
+        settings = self.cfg.settings
+        budget = settings.units.scheduler.qwen4_agentic_queue_s
+        if not budget:
+            return on_demand_wait
+        baseline = settings.queue_timeout_s if on_demand_wait is None else on_demand_wait
+        return max(baseline, budget)
 
     def _seat_timeout(self, st, info) -> float | None:
         """t2720/P3: prazo de espera por um assento (`None` = o de hoje, `queue_timeout_s`).
@@ -293,7 +326,8 @@ class AdmissionMixin:
             handoff_resp = await self.handoff_chain.attempt(request, raw, body, info)
             if handoff_resp is not None:
                 return handoff_resp
-        prio = Priority.AGENTIC_BATCH if is_low else Priority.INTERACTIVE
+        agentic = self._scheduled_agentic(request, info, product, is_low)
+        prio = Priority.AGENTIC_BATCH if agentic else Priority.INTERACTIVE
         req_id = (request.headers.get("x-request-id") or "").strip() or None
         # L1/t2877: espera in-band. Abre AQUI (depois dos handoffs, que podem responder com o
         # proprio stream) e so' com `stream: true` + `settings.wait_stream_s > 0`: a tarefa
@@ -302,6 +336,14 @@ class AdmissionMixin:
         waiter = self._wait_stream_begin(request, body, product=product)
         if waiter is not None:
             req_id = req_id or waiter.request_id
+        # F-999: id opaco do scheduler; `submit` gera UUID quando nao ha cabecalho.
+        # Nao ha' tentativa 2 aqui: cada nome de request e' utilizado uma unica vez.
+        log_id = req_id or uuid.uuid4().hex
+        request_log.request_id(request, log_id)
+        # F-999: reserva REAL de saida lida do RequestInfo (max_tokens do cliente/default
+        # da config), no ponto em que o scheduler tambem a usa para admissao.
+        request_log.reserve_tokens(request, info.max_tokens)
+        request_log.attempt(request, 1)
         # t2720/F-591 (P3 da auditoria TRT-LLM): admissao por ASSENTO. Duas coisas mudam com
         # `settings.admission_by_seat` ligada — e nenhuma delas com a flag no default:
         #   1. o prazo de espera por um assento passa a ser o MENOR entre o de hoje e o teto
@@ -319,7 +361,8 @@ class AdmissionMixin:
         #     teto proprio (t2198/P1: produto que espera troca automatica de setup precisa de
         #     prazo maior que o timeout interativo, senao o turno morre no meio de uma troca de
         #     ~300 s), e o MENOR vence.
-        prazo_fila = on_demand_wait
+        prazo_fila = self._scheduled_queue_budget(product, agentic, on_demand_wait)
+        teto = None
         if seats is not None:
             teto = seats.ceiling_for_pool(self.pool, info, exclude)
             if teto is not None:
@@ -328,7 +371,8 @@ class AdmissionMixin:
             resposta, recusado = await self._dispatch_scheduled(
                 request, raw, body, info, product=product, session_id=session_id,
                 prio=prio, req_id=req_id, exclude=exclude,
-                on_demand_wait=prazo_fila, protected=protected, seats=seats)
+                on_demand_wait=prazo_fila, protected=protected, seats=seats,
+                started=inicio, seat_cap=teto, log_id=log_id)
             if not recusado or tentativa + 1 >= tentativas:
                 return resposta
             # Assento perdido: o engine recusou por capacidade. Espera viavel = existe
@@ -352,7 +396,8 @@ class AdmissionMixin:
         return resposta
 
     async def _dispatch_scheduled(self, request, raw, body, info, *, product, session_id,
-                                  prio, req_id, exclude, on_demand_wait, protected, seats):
+                                  prio, req_id, exclude, on_demand_wait, protected, seats,
+                                  started, seat_cap, log_id):
         """Um despacho pelo `GlobalScheduler`: submit -> acquire -> forward (t2720/P3).
 
         Devolve `(resposta, backend_recusado)`; `backend_recusado` nao vazio = a engine
@@ -376,46 +421,69 @@ class AdmissionMixin:
             # ex. `sessoes virtuais: park_failed`) **e** no header `X-Pool-Reason`.
             why = getattr(exc, "reason", "") or (
                 "queue_timeout" if isinstance(exc, QueueTimeoutError) else "admission_refused")
+            cfg = self.cfg.settings.units.scheduler
+            timeout = on_demand_wait if on_demand_wait is not None else (
+                cfg.batch_timeout_s if prio.name == "AGENTIC_BATCH" else cfg.interactive_timeout_s)
+            self._log_admission_refusal(product, prio, log_id, why, started, timeout, seat_cap)
             return web.json_response(
                 {"error": {"message": f"pool indisponivel: {exc}"}},
                 status=503,
                 headers={"Retry-After": str(getattr(exc, "retry_after_s", 5)),
                          "X-Pool-Reason": str(why)},
             ), ""
-        st = self.pool.states[lease.board]
-        # t2409 (t2401 sug. 4): a residencia DEPOIS do despacho (`_finalize_dispatch` ja rodou
-        # dentro do `submit`: despejo/restore decididos). `slot_state` (admissao) + este campo
-        # provam na propria linha se um `host` virou `vram` com restore.
-        request_log.slot_state_after(request, self._virtual_residency(session_id))
-        reason = (
-            "scheduler_migrated" if lease.migrated
-            else ("scheduler_affinity" if lease.cache_reuse_tokens > 0 else "scheduler")
-        )
-        mode_lease = None
-        if st.modes is not None:
-            try:
-                mode_lease = await st.modes.enter(lease.model or st.modes.resolve(info.model))
-            except ModelUnavailable as exc:
-                self.metrics.request(st.cfg.name, "model_unavailable", 0.0)
-                lease.release()
-                return web.json_response(
-                    {"error": {"message": f"pool indisponivel: {exc}"}},
-                    status=503,
-                    headers={"Retry-After": "5",
-                             "X-Pool-Reason": "model_unavailable"},
-                ), ""
+        try:
+            st = self.pool.states[lease.board]
+            # t2409 (t2401 sug. 4): a residencia DEPOIS do despacho (`_finalize_dispatch` ja rodou
+            # dentro do `submit`: despejo/restore decididos). `slot_state` (admissao) + este campo
+            # provam na propria linha se um `host` virou `vram` com restore.
+            request_log.slot_state_after(request, self._virtual_residency(session_id))
+            reason = (
+                "scheduler_migrated" if lease.migrated
+                else ("scheduler_affinity" if lease.cache_reuse_tokens > 0 else "scheduler")
+            )
+            # F-999: observa o slot/epoch reais do board no instante do despacho. Leitura
+            # pura, best-effort; sem epoch conhecida os campos ficam `None` explicitos.
+            # Nao e' inferida de nome de engine/backend nem de prompt.
+            board = getattr(self.scheduler, "boards", {}).get(st.cfg.name)
+            if board is not None:
+                request_log.slot_epoch(request, lease.slot,
+                                       getattr(board, "engine_epoch", None))
+                request_log.board_epoch(request, getattr(board, "engine_epoch", None))
+            # F-999: cache_reuse_tokens e' o reuso MEDIDO pelo escalonador (slot proprio,
+            # migracao v4 ou cofre); 0 e' medicao real de frio, nao ausencia de probe.
+            request_log.cache_reuse_tokens(request, lease.cache_reuse_tokens)
+            mode_lease = None
+            if st.modes is not None:
+                try:
+                    mode_lease = await st.modes.enter(lease.model or st.modes.resolve(info.model))
+                except ModelUnavailable as exc:
+                    self.metrics.request(st.cfg.name, "model_unavailable", 0.0)
+                    lease.release()
+                    return web.json_response(
+                        {"error": {"message": f"pool indisponivel: {exc}"}},
+                        status=503,
+                        headers={"Retry-After": "5",
+                                 "X-Pool-Reason": "model_unavailable"},
+                    ), ""
+        except BaseException:
+            lease.release()
+            raise
         st.queued += 1
         espera0 = self.clock.now()
         try:
+            permit_wait = self._permit_wait_s(st, lease)
+            permit_cap = seats.admit_timeout(st, info, None) if seats is not None else None
+            permit_timeout = (seats.admit_timeout(st, info, permit_wait)
+                              if seats is not None else permit_wait)
             await self.pool.acquire(st, priority=request.get(PRIORITY_KEY),
-                                    timeout_s=seats.admit_timeout(st, info,
-                                                                  self._permit_wait_s(st, lease))
-                                    if seats is not None else self._permit_wait_s(st, lease))
+                                    timeout_s=permit_timeout)
         except BaseException as exc:
             if mode_lease is not None:
                 mode_lease.release()
             lease.release()
             if isinstance(exc, QueueTimeout):
+                self._log_admission_refusal(product, prio, log_id, "queue_timeout",
+                                            started, permit_timeout, permit_cap)
                 if seats is not None:
                     seats.note_wait(st.cfg.name, self.clock.now() - espera0, "timeout")
                 self.metrics.request(st.cfg.name, "queue_timeout", self.cfg.settings.queue_timeout_s)
@@ -471,7 +539,14 @@ class AdmissionMixin:
                 st.slot_seq += 1
                 st.slot_used[lease.slot] = st.slot_seq
                 if not info.no_kv_persist:
-                    await self.scheduler.complete_turn(lease, info.est_prompt_tokens + info.max_tokens)
+                    decode = (request_log.generation_tokens(request)
+                              if product == "qwen4" and not protected
+                              and self.cfg.settings.units.scheduler.qwen4_observed_decode else None)
+                    if decode is None:
+                        await self.scheduler.complete_turn(lease, info.est_prompt_tokens + info.max_tokens)
+                    else:
+                        self.scheduler.note_turn_decode(lease, decode)
+                        await self.scheduler.complete_turn(lease, info.est_prompt_tokens + decode)
             return resp, ""
         except KvCapacity as exc:
             ok = True
@@ -514,6 +589,13 @@ class AdmissionMixin:
 
     async def _chat_ready(self, request, raw, body, info):
         is_low = request.headers.get(self.cfg.settings.low_priority_header, "").lower() == "low"
+        # F-999: reserva REAL de saida lida do RequestInfo (max_tokens do cliente/default
+        # da config), no ponto em que o scheduler tambem a usa para admissao. O id ja' foi
+        # registrado na borda HTTP (ou no wait_stream quando o pool gera o UUID); aqui nao
+        # se reescreve: um cabecalho ausente nao pode apagar o id interno ja' medido.
+        request_log.reserve_tokens(request, info.max_tokens)
+        # No caminho agendado a mesma medicao e' gravada de novo (escrita idempotente
+        # do mesmo valor); nos caminhos low/direto esta e' a unica gravacao.
         if self.scheduler is not None:
             return await self._chat_scheduled(request, raw, body, info, is_low=is_low)
         if is_low:

@@ -36,6 +36,33 @@ def setup():
 
 
 @pytest.mark.asyncio
+async def test_cooperative_retention_and_third_observer_fence_amd_placement():
+    s, park, _, _ = setup()
+    queues = {"u-rx": {"tickets": [], "retention": {"id": "lost", "state": "retained"}},
+              "u-mi50": {"tickets": []}, "u-3090": {"tickets": []}}
+
+    async def fetch(unit):
+        return queues[unit]
+
+    windows = s.gpu_windows
+    windows.fetch = fetch
+    await windows.refresh(force=True)
+    assert windows.blocked(("u-rx", "u-mi50"))
+    assert not windows.ticket_held(("u-rx", "u-mi50"))
+    assert not windows.blocked(("u-3090",))
+    # Recovery on the actuator does not excuse an unknown or occupied observer.
+    queues["u-rx"]["retention"] = None
+    for unreadable_or_busy in (None, {"tickets": [ticket("waiting")]}, {"tickets": "bad"}):
+        queues["u-mi50"] = unreadable_or_busy
+        await windows.refresh(force=True)
+        assert windows.blocked(("u-rx", "u-mi50"))
+    queues["u-mi50"] = {"tickets": []}
+    await windows.refresh(force=True)
+    assert not windows.blocked(("u-rx", "u-mi50"))
+    assert not park.events
+
+
+@pytest.mark.asyncio
 async def test_incident_waiting_precedes_health_failure_and_manual_setup_is_rejected():
     s, p, c, q = setup()
     q['u-rx'] = [ticket('waiting')]

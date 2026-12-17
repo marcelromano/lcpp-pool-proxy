@@ -1,10 +1,6 @@
 # pool-proxy
 
 One OpenAI-compatible front door for a small, heterogeneous LLM bench.
-The optional modular scheduler supports `shadow` (evaluate without applying) and
-`active` (own setup transitions). Use the example configuration and start in shadow
-when migrating. GPU window coordination holds ineligible setups and reconciles the
-declared setup when a window closes.
 
 `pool-proxy` is an asyncio HTTP service that sits between your clients (or your LiteLLM
 gateway) and the boxes that actually run `llama.cpp` / `llama-server`. It picks which board
@@ -87,7 +83,7 @@ Checks:
 ```bash
 curl -s localhost:8100/health   # 200 {"status":"ok","backends_up":[...]}; 503 = no backend
 curl -s localhost:8100/stats    # one JSON: queue, boards, setups, health, sessions, STT
-python -m pytest -q             # ~2.667 tests; 4 ledger files need POSIX (fcntl)
+python -m pytest -q             # ~1400 tests; 4 ledger files need POSIX (fcntl)
 python -m pytest -q -m fast     # the step gate (RESTRUCTURE N2)
 ```
 
