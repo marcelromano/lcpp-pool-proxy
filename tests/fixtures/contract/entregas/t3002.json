@@ -9,7 +9,7 @@
       "caminho": "settings.units.on_demand.enabled",
       "antes": true,
       "depois": false,
-      "bases": ["live-t2275", "live-control-host"]
+      "bases": ["live-t2275", "live-CT-ID"]
     }
   ]
 }

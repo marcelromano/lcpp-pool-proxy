@@ -22,12 +22,14 @@ from .kvtier_phase import PhaseClock, engine_timings, current_clock, phase
 
 
 class SlotOperationError(RuntimeError):
-    def __init__(self, message: str, status: int | None = None, outcome: str = "unknown"):
+    def __init__(self, message: str, status: int | None = None, outcome: str = "unknown",
+                 *, same_epoch_unknown: bool = False):
         super().__init__(message)
         self.status = status
         # Only these explicit outcomes prove that continuing cannot race an
         # accepted writer. Missing/malformed identity and same-epoch 404 stay unknown.
         self.outcome = outcome
+        self.same_epoch_unknown = same_epoch_unknown
 
 
 TERMINAL = {"completed", "failed", "cancelled_before_start"}
@@ -845,8 +847,9 @@ class SlotOperations:
             db.execute("DELETE FROM operations WHERE op_id=?", (op_id,))
             db.execute("UPDATE meta SET seq=? WHERE owner=?", (max(0, engine_next_seq - 1), self.owner))
 
-    async def reconcile_startup(self, request, cleanup=None, publish=None, timeout_s=None):
-        """Reconcile durable rows. Optional deadline leaves unresolved rows intact."""
+    async def reconcile_startup(self, request, cleanup=None, publish=None, timeout_s=None,
+                                *, stale_epoch_only=False):
+        """Reconcile durable rows; maintenance can restrict this to proven dead epochs."""
         deadline = time.monotonic() + timeout_s if timeout_s is not None else None
         async def bounded_request(method, path, body):
             if deadline is None:
@@ -864,6 +867,8 @@ class SlotOperations:
             rows = db.execute("SELECT * FROM operations WHERE owner=? AND state IN "
                               "('pending','completed','failed','cancelled_before_start','published','ack_pending','stale_epoch') "
                               "ORDER BY updated", (self.owner,)).fetchall()
+        if stale_epoch_only:
+            rows = [row for row in rows if row['state'] == 'stale_epoch']
         if not rows:
             if publish:
                 for metadata, result in self.published_entries():
@@ -894,6 +899,8 @@ class SlotOperations:
                 # Cleanup precedes fence release; never ACK into the new process.
                 self._state(row['op_id'], 'aborted_epoch', evidence)
                 continue
+            if stale_epoch_only:
+                continue  # no same-epoch ACK or retirement during drain
             # A pending row may contain a malformed/unvalidated wire envelope.
             # Only a fresh exact engine query can turn that into terminal proof.
             result = (json.loads(row['result']) if row['result'] and row['state'] != 'pending' else None)
@@ -905,7 +912,11 @@ class SlotOperations:
                         result = await bounded_request("GET", f"/slot-operations/{row['op_id']}", None)
                     except Exception as exc:
                         if getattr(exc, "status", None) == 404:
-                            raise SlotOperationError("same-epoch operation is unknown; backend remains unready", 404) from exc
+                            raise SlotOperationError(
+                                "same-epoch operation is unknown; backend remains unready",
+                                404,
+                                same_epoch_unknown=True,
+                            ) from exc
                         await asyncio.sleep(min(self.poll_s, max(0.0, deadline - time.monotonic()))
                                             if deadline is not None else self.poll_s)
                         continue

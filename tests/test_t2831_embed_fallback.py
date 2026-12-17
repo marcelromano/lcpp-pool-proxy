@@ -360,14 +360,14 @@ def _cfg(**embed):
                       "settings": {"embed": embed}})
 
 
-CPU = {"enabled": False, "url": "http://192.0.2.66:8198", "host": "root@rtx3090-host",
+CPU = {"enabled": False, "url": "http://192.0.2.1:8198", "host": "root@rtx3090-host",
        "unit": "cpu-221", "service": "bge-m3-embed-cpu", "device": "cpu",
        "companion": "", "setups": []}
 
 
 def test_config_aceita_a_perna_de_cpu_dormente():
     cfg = _cfg(models=["bge-m3"], dimension=1024,
-               on_demand={"enabled": False, "url": "http://192.0.2.66:8199",
+               on_demand={"enabled": False, "url": "http://192.0.2.1:8199",
                           "max_input_tokens": 512, "fallback": dict(CPU)})
     od = cfg.settings.embed.on_demand
     assert od.max_input_tokens == 512
@@ -387,14 +387,14 @@ def test_config_aceita_a_perna_de_cpu_dormente():
 def test_config_da_perna_de_cpu_invalida_reprova(on_demand, motivo):
     with pytest.raises(ValueError) as exc:
         _cfg(models=["bge-m3"], on_demand={"enabled": False,
-                                           "url": "http://192.0.2.66:8199", **on_demand})
+                                           "url": "http://192.0.2.1:8199", **on_demand})
     assert motivo in str(exc.value)
 
 
 def test_config_recusa_cpu_com_fallback():
     """Perna de CPU nao tem fallback (ela ja' atende qualquer setup)."""
     with pytest.raises(ValueError) as exc:
-        _cfg(models=["bge-m3"], on_demand={"enabled": False, "url": "http://192.0.2.66:8199",
+        _cfg(models=["bge-m3"], on_demand={"enabled": False, "url": "http://192.0.2.1:8199",
                                            "device": "cpu", "companion": "", "setups": [],
                                            "fallback": dict(CPU)})
     assert "fallback" in str(exc.value)
@@ -411,7 +411,7 @@ def test_config_exige_o_pior_caminho_dentro_do_timeout_do_cliente():
     """
     with pytest.raises(ValueError) as exc:
         _cfg(models=["bge-m3"], timeout_s=100,
-             on_demand={"enabled": False, "url": "http://192.0.2.66:8199", "wait_s": 20,
+             on_demand={"enabled": False, "url": "http://192.0.2.1:8199", "wait_s": 20,
                         "inference_s": 15,
                         "fallback": {**CPU, "enabled": True, "wait_s": 20,
                                      "inference_s": 100}})

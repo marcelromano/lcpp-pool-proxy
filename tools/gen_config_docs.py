@@ -51,7 +51,8 @@ CABECALHO = (
     INICIO + "\n"
     "<!-- NÃO EDITE À MÃO: `python tools/gen_config_docs.py --write` regrava este trecho a partir\n"
     "     de `pool_proxy/config/schema.py`; `tests/test_config_doc.py` reprova a página quando ela\n"
-    "     fica atrás do schema. Prosa e tabelas por assunto, fora dos marcadores, são à mão. -->\n"
+    "     fica atrás do schema e sem descrição semântica. Prosa e tabelas por assunto, fora dos\n"
+    "     marcadores, são à mão. -->\n"
 )
 
 
@@ -236,7 +237,7 @@ def gera(blocos: list[Bloco]) -> str:
         "`tools/gen_config_docs.py --write`: %d dataclasses, %d chaves, na ordem em que o módulo "
         "as declara. O caminho no YAML é o do bloco (o `Config` é a raiz); chave fora desta lista "
         "**reprova no boot** (o parser é estrito). As tabelas por assunto acima continuam sendo a "
-        "leitura recomendada — aqui está a garantia de que nenhuma chave ficou sem documento.\n\n"
+        "leitura recomendada — aqui está a garantia de que nenhuma chave ficou sem descrição.\n\n"
         % (len(blocos), total))
     for bloco in ordem:
         partes.append("### `%s`\n\n" % bloco.nome)
@@ -246,7 +247,7 @@ def gera(blocos: list[Bloco]) -> str:
                           % (_celula(rel) if rel else "(raiz do arquivo)"))
         if bloco.doc:
             partes.append(bloco.doc + "\n\n")
-        partes.append("| Chave | Tipo | Default | Papel (comentário do schema) |\n")
+        partes.append("| Chave | Tipo | Default | Descrição semântica |\n")
         partes.append("|---|---|---|---|\n")
         for campo in bloco.campos:
             tipo = campo.tipo
@@ -256,7 +257,7 @@ def gera(blocos: list[Bloco]) -> str:
                 tipo = _celula(tipo)
             partes.append("| %s | %s | %s | %s |\n"
                           % (_celula(campo.nome), tipo, _celula(campo.default),
-                             _papel(campo.papel)))
+                             _papel(_descricao_campo(bloco, campo))))
         partes.append("\n")
     partes.append(FIM + "\n")
     return "".join(partes)
@@ -284,6 +285,28 @@ def extrai(doc: str) -> str | None:
     return None if regiao is None else doc[regiao[0]:regiao[1]].rstrip("\n") + "\n"
 
 
+def _descricao_campo(bloco: Bloco, campo: Campo) -> str:
+    """Prioriza prosa explicativa; não trata um valor isolado como descrição."""
+    comentario = campo.papel.strip()
+    if len(comentario) >= 8 and comentario != campo.default:
+        return comentario
+    return _descricao_contextual(bloco, campo)
+
+
+def _descricao_contextual(bloco: Bloco, campo: Campo) -> str:
+    """Descrição de contingência contextual, nunca uma célula vazia ou só o nome da chave.
+
+    Comentários junto ao campo são a fonte preferida. Para campos sem comentário, a
+    finalidade do dataclass delimita semanticamente o parâmetro e o nome é apresentado
+    como código, evitando fingir que existe uma explicação específica no schema.
+    """
+    contexto = bloco.doc.strip()
+    if not contexto:
+        # Classes-raiz não têm docstring: explicita o escopo do objeto YAML.
+        contexto = "Configuração do pool-proxy"
+    return "Parâmetro de `%s` no contexto: %s" % (campo.nome, contexto)
+
+
 def _papel(texto: str) -> str:
     """Comentário livre -> célula de tabela segura (sem `|` cru e sem quebra de linha)."""
     if not texto:
@@ -293,8 +316,13 @@ def _papel(texto: str) -> str:
 
 def faltando(blocos: list[Bloco], secao: str) -> list[str]:
     """Chaves do schema que não aparecem na seção (usa o nome da chave em `código`)."""
+    documentadas = {
+        match.group(1)
+        for linha in secao.splitlines()
+        if (match := re.match(r"\|\s*`([^`]+)`\s*\|", linha))
+    }
     return ["%s.%s" % (b.nome, c.nome) for b in blocos for c in b.campos
-            if "`%s`" % c.nome not in secao]
+            if c.nome not in documentadas]
 
 
 def _diferenca(atual: str, esperado: str) -> str:

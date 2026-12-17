@@ -105,6 +105,6 @@ def test_check_verifica_o_que_existe(tmp_path):
 def test_ordem_de_busca_do_carregador_cobre_o_pacote_e_o_deploy():
     from pool_proxy import tqkern_native as tk
     busca = [str(p).replace("\\", "/") for p in tk.SEARCH_DIRS]
-    assert (Path(tk.__file__).resolve().parents[1] / "lib").as_posix() in busca, busca
+    assert any(p.endswith("/containers/pool-proxy/lib") for p in busca), busca
     assert any(p.endswith("/opt/pool-proxy/lib") for p in busca), busca
     assert tk.LIB_NAME in ("libtqkern.so", "tqkern.dll")

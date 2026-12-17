@@ -44,13 +44,13 @@ def test_a_plataforma_escolhe_o_arquivo():
     assert g.platform_baseline(ROOT, "Darwin") == TESTS / "baseline-posix.txt"
     # t2885: o portao REMOTO do CT tem lista propria (a suite roda com as suites dos pacotes
     # e sem os `--ignore` do Windows) — nao herda a do POSIX nem a do Windows.
-    assert g.platform_baseline(ROOT, "control-host") == TESTS / "baseline-control-host.txt"
+    assert g.platform_baseline(ROOT, "CT-ID") == TESTS / "baseline-CT-ID.txt"
     # plataforma desconhecida cai no POSIX (o CT e' o ambiente oficial do deploy)
     assert g.platform_baseline(ROOT, "FreeBSD") == TESTS / "baseline-posix.txt"
 
 
 def test_as_baselines_existem_e_tem_procedencia():
-    for nome in ("baseline-windows.txt", "baseline-posix.txt", "baseline-control-host.txt"):
+    for nome in ("baseline-windows.txt", "baseline-posix.txt", "baseline-CT-ID.txt"):
         path = TESTS / nome
         assert path.is_file(), f"{nome} sumiu (F-398: e' dado do repositorio)"
         texto = path.read_text(encoding="utf-8")
@@ -67,14 +67,14 @@ def test_le_comentario_e_linha_vazia():
     assert all(not ln.startswith("#") and ln.strip() == ln for ln in linhas)
     # e a leitura e' literal linha a linha, com `#` no fim da linha
     assert g.load_baseline(TESTS / "baseline-posix.txt") == ()
-    assert g.load_baseline(TESTS / "baseline-control-host.txt") == ()   # CT medido em 08/12: verde
+    assert g.load_baseline(TESTS / "baseline-CT-ID.txt") == ()   # CT medido em 08/12: verde
     assert g.load_baseline(ROOT / "tests" / "nao-existe.txt") == ()
 
 
 def test_cada_falha_de_base_aponta_para_um_teste_que_existe():
     g = _gate()
     linhas = (g.load_baseline(TESTS / "baseline-windows.txt")
-              + g.load_baseline(TESTS / "baseline-control-host.txt"))
+              + g.load_baseline(TESTS / "baseline-CT-ID.txt"))
     problemas = []
     for linha in linhas:
         arquivo = linha.split("::", 1)[0]
@@ -88,8 +88,8 @@ def test_cada_falha_de_base_aponta_para_um_teste_que_existe():
 def test_as_baselines_nao_se_sobrepoem():
     g = _gate()
     listas = {nome: set(g.load_baseline(TESTS / f"baseline-{nome}.txt"))
-              for nome in ("windows", "posix", "control-host")}
-    for a, b in (("windows", "posix"), ("windows", "control-host"), ("posix", "control-host")):
+              for nome in ("windows", "posix", "CT-ID")}
+    for a, b in (("windows", "posix"), ("windows", "CT-ID"), ("posix", "CT-ID")):
         comum = listas[a] & listas[b]
         assert not comum, f"falha declarada em {a} E {b}: {sorted(comum)}"
 
@@ -103,7 +103,7 @@ def test_baseline_explicita_vence_a_da_plataforma(tmp_path):
     assert g._baseline(None, ROOT, "Windows") == g.load_baseline(
         TESTS / "baseline-windows.txt")
     assert g._baseline(None, ROOT, "Linux") == ()
-    assert g._baseline(None, ROOT, "control-host") == ()
+    assert g._baseline(None, ROOT, "CT-ID") == ()
 
 
 @pytest.mark.parametrize("plataforma", ["Windows", "Linux"])

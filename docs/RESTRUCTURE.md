@@ -55,6 +55,13 @@ Largest modules now — no file in `scheduler/` above 900 lines and `GlobalSched
 | 1 011 | `app.py` | composition + routes + lifecycle (was 2 333; the lifecycle and the route table are what is left of the ≤400 target) |
 | 898 / 816 / 693 / 668 / 662 / 626 / 429 / 377 | `scheduler/` (`vault`, `migration`, `queue`, `boards`, `collectors`, `vaulttier`, `__init__`, `setup`) | vault, migration, queue, boards, collectors, vault tier, facade, setups |
 
+**F-302 module-size gate:** the pre-deploy gate enforces 1,000 lines and 65,536 bytes per
+`pool_proxy/**/*.py` module. The versioned `tests/module-size-ratchet.json` records the exact
+current line/byte ceiling for every legacy module already above either limit; those files may
+not grow, and missing/malformed ratchet data makes the gate inconclusive (fail-closed). This is
+a ratchet, not an exemption for new modules: new files get the ordinary limits automatically.
+Refactor legacy exceptions down to the common ceiling and remove their ratchet entry.
+
 The previous pass (`coord/reestruturacao/DESENHO.md`, 14/11) planned 17 slices for a 1.5k-line
 `app.py`. Six landed (`config/`, `http/`, `cli.py`, `paths.py`, dead-code removal, slot-selection
 extraction); the F-233 waves 1–3 added the rest of the shape, waves 4–5 removed the duplications

@@ -1,0 +1,23 @@
+{
+  "schema": "pool-entrega/2",
+  "entrega": "f964-p2",
+  "base": "Canário G4b e config viva control-host; chaves novas contra t2275.",
+  "motivo": "Reativar sessões virtuais exclusivamente para Qwen4 nos dois slots de S-Q4, com custos e tamanho v4 medidos na F-963.",
+  "rollback": "Desligar virtual_slots.enabled; nenhuma alteração nos engines.",
+  "added": [
+    "settings.units.scheduler.virtual_slots.backends.1",
+    "settings.units.scheduler.virtual_slots.kv_bytes_products.qwen4.base_bytes",
+    "settings.units.scheduler.virtual_slots.kv_bytes_products.qwen4.bytes_per_token",
+    "settings.units.scheduler.virtual_slots.kv_bytes_products.qwen4.draft_bytes",
+    "settings.units.scheduler.virtual_slots.max_park_bytes_products.qwen4",
+    "settings.units.scheduler.virtual_slots.min_park_tokens"
+  ],
+  "changed": [
+    {"caminho": "settings.units.scheduler.virtual_slots.enabled", "antes": false, "depois": true, "bases": ["candidato-t2317"]},
+    {"caminho": "settings.units.scheduler.virtual_slots.backends.0", "antes": "amd-block-35b", "depois": "amd-block-q4", "bases": ["live-CT-ID", "canario-g4b"]},
+    {"caminho": "settings.units.scheduler.virtual_slots.products.0", "antes": "35b", "depois": "qwen4", "bases": ["live-CT-ID", "canario-g4b"]},
+    {"caminho": "settings.units.scheduler.virtual_slots.profile", "antes": "amd_pair", "depois": "", "bases": ["live-CT-ID", "canario-g4b"]},
+    {"caminho": "settings.units.scheduler.virtual_slots.save_mbps", "antes": 1030.0, "depois": 1200.0, "bases": ["live-CT-ID", "canario-g4b"]},
+    {"caminho": "settings.units.scheduler.virtual_slots.restore_mbps", "antes": 950.0, "depois": 1350.0, "bases": ["live-CT-ID", "canario-g4b"]}
+  ]
+}

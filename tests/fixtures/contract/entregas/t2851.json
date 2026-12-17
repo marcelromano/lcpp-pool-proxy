@@ -51,6 +51,6 @@
     "settings.units.products.qwen4.models.0",
     "settings.units.products.qwen4.prefer.0",
     "settings.units.products.qwen4.prefer.1",
-    "settings.units.scheduler.health_bridges.http://192.0.2.167:8010/health.engines.amd-block-q4"
+    "settings.units.scheduler.health_bridges.http://192.0.2.1:8010/health.engines.amd-block-q4"
   ]
 }

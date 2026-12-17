@@ -96,6 +96,7 @@ class ModeManager:
         self._lifecycle_target: str | None = None
         # callable opcional: True => nao trocar de modo agora (janela do handoff 35B aberta)
         self.block_switch = None
+        self.external_fence = None
         self.before_unload = None
         # t2421 (F-092): epoch autenticada conhecida desta ponta (o `app` liga no BackendState).
         # Vazio = `desconhecida` na atribuicao do 401; nunca impede nada.
@@ -451,6 +452,11 @@ class ModeManager:
                 await self._set_mode(target)
                 log.warning("%s: recuperacao falhou: %s", self.name, e)
                 return
+            if getattr(self, "external_fence", None) and self.external_fence():
+                self.broken = True
+                await self._set_mode(target)
+                log.warning("%s: recuperacao bloqueada por fence externo", self.name)
+                return
             self.broken = False
             await self._set_mode(target)
             self._healthy()
@@ -584,6 +590,8 @@ class ModeManager:
         self.on_health(False)
 
     def _healthy(self) -> None:
+        if getattr(self, "external_fence", None) and self.external_fence():
+            return
         self.broken = False
         self._set_gauge()
         self.on_health(True)

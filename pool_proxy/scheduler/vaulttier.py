@@ -87,9 +87,7 @@ class VaultTierMixin:
             return False
         rec.v4_cold = ref
         rec.v4_snapshot = None
-        rec.v4_owner = ""
-        rec.v4_facts = None
-        rec.v4_layout = ""
+        # The same v4 state moved to disk; retain the save's compatibility evidence.
         rec.v4_bytes = 0
         self._vault_index_put(rec)
         self._vault_record_eviction(sid, reason, "cold", size)
@@ -114,7 +112,7 @@ class VaultTierMixin:
             if rec is None:
                 cold.drop(ref)
                 continue
-            if item.get("keep_hot"):
+            if item.get("keep_hot") or rec.session_id in self._vault_protected():
                 # t2716: `write_through` — o quente FICA e o registro aponta para as duas.
                 if self._vault_apply_copy(rec, ref, str(item.get("reason") or "write_through")):
                     applied += 1
@@ -804,19 +802,8 @@ class VaultTierMixin:
         O despejo so cai sobre sessao **ociosa** (nunca em voo/fila/migracao) e respeita o
         teto do cofre; sem vitima possivel a admissao recusa em vez de sobrescrever.
 
-        t2589 (03/12, 198 recusas `victim_busy` em ~3 h com slots ociosos ao lado):
-        (1) a vitima era escolhida **antes** de saber se podia sair, entao o desempate por
-        custo podia apontar um slot nao-despejavel (`_victim_rank` agora devolve `None`
-        para esses e o pedido espera na fila); (2) a posse que o `BoardState` ja' exerce
-        (slot -> sessao, escrito no despacho) nao era adotada quando o cofre nao a tinha
-        como **residente** — reconciliacao/migracao/troca de setup deixam o slot com dono no
-        board e o registro `absent` no cofre, e aí todo pedido novo tomava 503 para sempre.
-        Adotar e' ler a autoridade certa, nao inventar: sem esta linha o slot nao tem como
-        ser liberado por ninguem.
-
-        Ownership do metodo: mora aqui (nao no `vault.py`) porque o `vault.py` tem teto de
-        900 linhas (`tests/test_t2497_scheduler_package.py`) e este mixin ja' e' o dono das
-        vitimas (`_discard_*`, `_release_victim_vram`).
+        BoardState is authoritative for a resident not yet tracked by the vault (t2589).
+        The victim is fenced across awaits so pressure dispatch cannot move it mid-save.
         """
         if not self.virt.applies(board.backend, board.product):
             return
@@ -842,12 +829,15 @@ class VaultTierMixin:
                      "(%s; dono %s); da placa: %s", slot, board.backend, block, previous,
                      self._slots_diag(board))
             raise VirtualSlotRefused(motivo)
-        # t2503 passo 0 (a): sessao one-shot nao estaciona. O overhead fixo do snapshot do
-        # 35B e' 188,5 MiB (t2311): ~100 chamadas de ~560 tokens do Hermes por 2 h
-        # estacionavam 13,6 GiB de nada. A vitima abaixo do piso e' **descartada** — o slot e'
-        # liberado sem save e sem chamar a engine. Tokens 0 = desconhecido: nao descarta.
-        # t2520: a mesma leitura decide o `kv_vazio` (engine AFIRMA slot vazio): libera sem
-        # save e segue frio, em vez de tentar salvar vazio e devolver 503.
+        self._inflight_sessions[previous] = 1
+        try:
+            await self._park_idle_victim(board, slot, previous, victim)
+        finally:
+            self._inflight_sessions.pop(previous, None)
+            self._notify_waiters()
+
+    async def _park_idle_victim(self, board, slot, previous, victim) -> None:
+        # Drop known empty or undersized KV, never an unknown token count.
         min_park = int(getattr(self.cfg.virtual_slots, "min_park_tokens", 0) or 0)
         if min_park > 0:
             # t2509 #2: o piso compara o KV **real** do slot (nao so' o estimado do
@@ -863,31 +853,41 @@ class VaultTierMixin:
             if 0 < tokens < min_park:
                 self._discard_small_victim(board, slot, previous, victim, min_park,
                                            tokens=tokens, origem=origem)
-                # t2511 #2: o slot acabou de ser liberado; a leitura que sustentou a
-                # decisao deixa de descrever a placa.
                 self._invalidate_park_slots(board.backend, slot)
                 return
-        # F-258/t2514: medido quando existe; senao o modelo COM FOLGA. Subestimar aqui e'
-        # o que fazia o cofre passar do teto (a estimativa liberava espaco que o arquivo
-        # real, com sidecars, nao cabia).
-        reclaim = self.virt.reclaim_bytes(victim.nbytes, victim.tokens,
-                                          victim.product)
-        # t2616/C7: teto do park **por produto** (o global e' o pior caso do 35B, 3,5 GiB);
-        # um slot cheio de outro produto (Inkling 131k = 4,63 GiB) nao cabe nele e virava
-        # `too_large` — a sessao caia em prefill frio por dimensionamento, em silencio.
-        park_teto = self.virt.park_ceiling(victim.product)
-        if park_teto > 0 and reclaim > park_teto:
+        # Resident bookkeeping may not have a product. Resolve explicit budget
+        # overrides from the authoritative board; keep the legacy fallback otherwise.
+        cfg = self.cfg.virtual_slots
+        product = (board.product if board.product in cfg.kv_bytes_products
+                   or board.product in cfg.max_park_bytes_products else victim.product)
+        reclaim = self.virt.reclaim_bytes(victim.nbytes, victim.tokens, product)
+        cold = self.vault_cold
+        cascade = not cfg.host_cap_bytes and cold is not None and cold.active()
+        park_teto = self.virt.park_ceiling(product)
+        # With a cascade, compare the blob itself to the per-park limit; keep the
+        # extra staging margin for the filesystem guard, not the blob size limit.
+        blob = reclaim
+        if cascade:
+            blob = max(victim.nbytes, self.virt.kv_bytes(victim.tokens, product))
+            reclaim = max(reclaim, self.virt.reclaim_bytes(0, victim.tokens, product))
+        if park_teto > 0 and blob > park_teto:
             self.virt.note_refused("too_large")
             raise VirtualSlotRefused("too_large")
         cap = self.virt.host_cap_bytes(int(self.cfg.vault.max_bytes))
-        if cap > 0 and self.vault_bytes() + reclaim > cap:
-            # t2491: abrir espaco despejando snapshots ociosos (LRU) antes de recusar; sem
-            # isso o cofre entre (cap - reclaim) e cap nunca era varrido e toda sessao nova
-            # tomava 503 (30/11, cofre cheio de 27B ocioso recusando o 35B do Hermes).
+        if cascade:
+            # Inherited parks cap is a hot-tier target, not a hard admission limit.
+            # The physical save guard still applies; demotions free space only after ACK.
+            parks = self.vault_pool_ceiling("parks", pressure=True)
+            if parks is not None:
+                cap = parks
+            if not self._vault_space_ok(reclaim):
+                await asyncio.to_thread(cold.wait_idle)
+                self._vault_apply_demotions()
+        elif cap > 0 and self.vault_bytes() + reclaim > cap:
             self._vault_make_room(cap - reclaim, exclude={previous})
-        if cap > 0 and self.vault_bytes() + reclaim > cap:
-            self.virt.note_refused("host_cap")
-            raise VirtualSlotRefused("host_cap")
+            if self.vault_bytes() + reclaim > cap:
+                self.virt.note_refused("host_cap")
+                raise VirtualSlotRefused("host_cap")
         await self._park_session(board.backend, slot, previous, board.model,
                                  reason="eviction", need_bytes=reclaim)
         # F-258/t2514: o tamanho REAL (bin + sidecars) pode passar a estimativa usada acima;

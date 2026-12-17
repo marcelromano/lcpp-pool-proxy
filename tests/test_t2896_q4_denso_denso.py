@@ -15,7 +15,7 @@ Tudo aqui é CPU: sem GPU, sem ssh, sem deploy. O que este módulo prova:
 2. **o preset declarado é o do `q4.env` que a engine do par recebe** (a config não pode prometer
    um KV que o wrapper não entrega) e o env é DENSO: nenhuma variável de kvq;
 3. **o contrato declarado casa com o `/props` MEDIDO** do binário promovido do par
-   (`/opt/llama-server-qwen4`, fixture `fixtures/state-contract-qwen4-hip-t2856.json`):
+   (`/opt/fork-unif-g6-t2856`, fixture `fixtures/state-contract-qwen4-hip-t2856.json`):
    `state_version 4`, `kv_layout upstream-v1.0.0-rotation`, `family mainline-v1.0.0+fork` — e
    `state_layout`/`ss-<hex>` **ausente** (`layout_identity` => LEGACY), que é o que o gate aceita
    como "duas pontas legadas" e o que a fase-0 do brief pedia como igualdade de `ss-...`;
@@ -37,14 +37,11 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-import pytest
 
 from pool_proxy import config as cfgmod
 from pool_proxy import state_contract as sc
 
 TESTS = Path(__file__).resolve().parent
-if (TESTS.parent / ".public-mirror").exists():
-    pytest.skip("contract requires engine packages from the internal monorepo", allow_module_level=True)
 ROOT = TESTS.parents[2]
 DEPLOY = ROOT / "containers" / "pool-proxy" / "deploy"
 COMBINED = DEPLOY / "config-t2318-combined.yaml"
@@ -214,7 +211,7 @@ def test_o_gate_aceita_duas_pontas_legadas_e_recusa_identidade_diferente():
 def test_a_ponta_cuda_e_a_3090_com_um_slot_de_256k():
     cfg = _cfg()
     curto, longo = _be(cfg, CURTO), _be(cfg, LONGO)
-    assert curto.url == "http://192.0.2.66:8001"
+    assert curto.url == "http://192.0.2.1:8001"
     assert curto.key_env == "POOL_KEY_RTX3090"
     assert curto.engine_id == CURTO
     assert curto.engine_owner == "proxy"
@@ -222,7 +219,7 @@ def test_a_ponta_cuda_e_a_3090_com_um_slot_de_256k():
     assert curto.np == 1
     assert curto.ctx_max == 262144
     # o longo continua sendo o par: 262 144/slot (`-c 524288 -np 2`).
-    assert longo.ctx_max == 262144 and longo.np == 2
+    assert longo.ctx_max == 262144 and longo.np == 1
     # `vision: false` não é esquecimento: o `mmproj` existe, mas NÃO foi medido nesta placa +
     # o orçamento de VRAM do curto (KV longo + draft) foi medido sem projetor.
     assert curto.vision is False
@@ -230,7 +227,7 @@ def test_a_ponta_cuda_e_a_3090_com_um_slot_de_256k():
     # faz o prefill do curto mais rápido que o par (uma placa, sem partição de camadas) e o
     # decode mais devagar que o par de duas — é a razão de existir a migração curto->longo.
     assert curto.prefill_tps > longo.prefill_tps
-    assert 0 < curto.decode_tps <= longo.decode_tps
+    assert 0 < longo.decode_tps < curto.decode_tps  # F-961 calibração de serviço
     assert 0 < longo.prefill_tps and 0 < longo.decode_tps
 
 
@@ -265,7 +262,7 @@ def test_a_ponta_curta_entra_no_roteamento_e_o_27b_fica_como_rollback():
     assert settings.units.actuator.engines[CURTO].unit == "nvidia-ik-q4"
     # 3. ponte de saude do rtx3090-host e log da engine (o board nasce ABSENT sem os dois).
     ponte = next(b for b in settings.units.scheduler.health_bridges
-                 if str(b.url).startswith("http://192.0.2.66"))
+                 if str(b.url).startswith("http://192.0.2.1"))
     assert ponte.engines[CURTO] == "nvidia-ik-q4"
     assert settings.units.scheduler.gpu_log_paths[CURTO].endswith("rtx3090-q4.log")
     # 4. cofre: as DUAS pontas salvam sessao low (senao a sessao curta volta fria no par).

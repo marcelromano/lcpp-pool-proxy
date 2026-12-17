@@ -1,5 +1,5 @@
 # Falhas de AMBIENTE no control-host (Linux, `flock` real, mesmo venv do pool) na suite rapida
-# (`-m fast`) — t2885/F-714, o portao REMOTO (`tools/predeploy_gate.py --remoto control-host`).
+# (`-m fast`) — t2885/F-714, o portao REMOTO (`tools/predeploy_gate.py --remoto CT-ID`).
 # Mesmo formato e mesma origem do F-398 (t2518): baseline de ambiente e' DADO versionado,
 # com data e motivo, nao tuple embutido no codigo.
 #

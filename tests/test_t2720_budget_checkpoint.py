@@ -87,3 +87,18 @@ def test_vault_budget_do_scheduler_entrega_os_limites():
         checkpoint_limits=sched_cfg.checkpoint_limits)
     assert report["checkpoint_bytes"] == 2 * GIB
     assert report["checkpoint_ok"] is True
+
+
+def test_vault_budget_publica_limites_no_scheduler_vivo(tmp_path):
+    """O método consumido por `/stats` encaminha os limites da config efetivamente carregada."""
+    from test_t2503_vault_cold import _make
+
+    sched, _park, _clock, _cfg = _make(
+        tmp_path / "vault", vault={"max_bytes": 8 * GIB, "tmpfs_bytes": 32 * GIB},
+        checkpoint_limits={"27b": {"max_bytes": 2 * GIB, "min_interval_s": 600}})
+    report = sched.vault_budget()
+    assert report["checkpoint_limits"] == {
+        "27b": {"max_bytes": 2 * GIB, "min_interval_s": 600.0}}
+    assert report["checkpoint_bytes"] == 2 * GIB
+    assert report["checkpoint_ok"] is True
+    assert report["budget_bytes"] == 8 * GIB + _cfg.settings.low_session_max_bytes + 4 * GIB

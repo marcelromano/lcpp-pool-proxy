@@ -55,6 +55,12 @@ class HealthSampleMixin:
                 sample = replace(sample, progress=progress)
         st.health_progress = sample.progress
         if ok:
+            if getattr(st, "slotops_fenced", False):
+                if not await self._reconcile_slotops_fence(st):
+                    if self.scheduler is not None and st.cfg.name in self.scheduler.boards:
+                        await self.scheduler.collect_board_health(st.cfg.name, http_ok=st.healthy)
+                        self.scheduler.sync_drain_fence(st.cfg.name, bool(st.paused))
+                    return sample
             was_down = not st.healthy
             self._leave_loading(st, motivo="ok")
             if was_down:
@@ -85,6 +91,44 @@ class HealthSampleMixin:
             # afinidade continua mandando pedidos para uma placa drenada (503 no acquire).
             self.scheduler.sync_drain_fence(st.cfg.name, bool(st.paused))
         return sample
+
+    async def _reconcile_slotops_fence(self, st) -> bool:
+        """Try bounded slotops re-reconciliation before un-fencing a same-epoch 404 backend."""
+        timeout_s = min(1.0, max(0.1, float(getattr(self.cfg.settings, "health_timeout_s", 1.0) or 1.0)))
+        reconciled = False
+        cold_handoff = getattr(self, "cold_handoff", None)
+        if cold_handoff is not None and hasattr(cold_handoff, "reconcile_backend"):
+            try:
+                if not await cold_handoff.reconcile_backend(st, timeout_s=timeout_s, clear_fence=False):
+                    return False
+                reconciled = True
+            except Exception as exc:  # noqa: BLE001 - preserve fence on reconcile failure
+                log.warning("backend %s: re-reconciliacao de slotops falhou (%s); fence mantido",
+                            st.cfg.name, exc)
+                return False
+        swap35 = getattr(self, "swap35", None)
+        if (swap35 is not None and hasattr(swap35, "enabled") and swap35.enabled()
+                and hasattr(swap35, "_tiers") and swap35._tiers()
+                and getattr(getattr(swap35, "s", None), "source", None) == st.cfg.name
+                and not getattr(swap35, "ready", True)):
+            try:
+                await swap35._source_operations().reconcile_startup(
+                    swap35._engine_request, timeout_s=timeout_s)
+                reconciled = True
+            except Exception as exc:  # noqa: BLE001 - preserve fence on reconcile failure
+                log.warning("backend %s: re-reconciliacao swap35 slotops falhou (%s); fence mantido",
+                            st.cfg.name, exc)
+                return False
+        if not reconciled:
+            return False
+        st.slotops_fenced = False
+        st.slotops_fence_reason = None
+        if hasattr(st, "sync_operation_blocked"):
+            st.sync_operation_blocked()
+        else:
+            st.operation_blocked = bool(getattr(st, "handoff_busy", False) or getattr(st, "dirty_fenced", False))
+        log.info("backend %s: fence de slotops liberado apos reconciliacao", st.cfg.name)
+        return True
 
     def _classify_sample(self, st, sample: Health) -> str:
         """`ok` | `loading` | `fail` para o laco de saude (t2869).

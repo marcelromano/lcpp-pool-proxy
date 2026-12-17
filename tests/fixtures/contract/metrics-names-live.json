@@ -61,6 +61,8 @@
   "pool_scheduler_vault_bytes",
   "pool_scheduler_vault_codec_laps_max",
   "pool_scheduler_vault_codec_laps_over_2",
+  "pool_scheduler_virtual_host_bytes",
+  "pool_scheduler_virtual_sessions",
   "pool_schema_normalizations_total",
   "pool_seat_lost_total",
   "pool_seat_wait_seconds",
@@ -99,5 +101,6 @@
   "pool_testjob_run_seconds",
   "pool_testjob_ticks_total",
   "pool_testjob_total",
-  "pool_ttft_p95_seconds"
+  "pool_ttft_p95_seconds",
+  "pool_virtual_reconcile_pending"
 ]

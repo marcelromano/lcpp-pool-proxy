@@ -219,29 +219,84 @@ class ColdHandoff:
                                else getattr(self.app, 'tiers', None))
         return client
 
-    async def reconcile_startup(self):
-        """Run before health/mode workers start; unresolved same-epoch rows keep the app unready."""
-        for st in self.app.pool.states.values():
-            if st.cfg.router:
-                manager = self.app.modes.get(st.cfg.name)
-                if manager is None:
-                    continue
-                models = sorted({value[0] for value in st.cfg.modes.values()}
-                                | manager.ctl.pending_operation_models())
-                for model in models:
-                    request = manager.ctl.slotop_request(model)
-                    client = manager.ctl.slot_operations_for(model)
+    def _fence_slotops_backend(self, st, exc: SlotOperationError, *, model: str | None = None,
+                               manager=None) -> None:
+        """Isolate a single backend with unresolved same-epoch 404 slotop without clearing its ledger."""
+        st.slotops_fenced = True
+        st.slotops_fence_reason = str(exc)
+        if hasattr(st, "sync_operation_blocked"):
+            st.sync_operation_blocked()
+        else:
+            st.operation_blocked = True
+        self.app.pool.mark_failure(st, hard=True, reason="slotops_same_epoch_404")
+        if manager is not None:
+            manager.broken = True
+            if hasattr(manager, "_set_gauge"):
+                manager._set_gauge()
+        log.error(
+            "slotops: backend %s%s isolado por operacao pending same-epoch 404 (ledger e fencing preservados): %s",
+            st.cfg.name, f" model={model}" if model else "", exc)
+
+    def _clear_slotops_fence(self, st) -> None:
+        if not getattr(st, "slotops_fenced", False):
+            return
+        st.slotops_fenced = False
+        st.slotops_fence_reason = None
+        if hasattr(st, "sync_operation_blocked"):
+            st.sync_operation_blocked()
+        else:
+            st.operation_blocked = bool(getattr(st, "handoff_busy", False) or getattr(st, "dirty_fenced", False))
+
+    async def reconcile_backend(self, st, *, timeout_s: float | None = None,
+                                clear_fence: bool = True) -> bool:
+        """Reconcile persisted slot operations for a single backend.
+
+        Returns True when clear, False when isolated by same-epoch 404.
+        """
+        if st.cfg.router:
+            manager = self.app.modes.get(st.cfg.name)
+            if manager is None:
+                return True
+            models = sorted({value[0] for value in st.cfg.modes.values()}
+                            | manager.ctl.pending_operation_models())
+            for model in models:
+                request = manager.ctl.slotop_request(model)
+                client = manager.ctl.slot_operations_for(model)
+                try:
                     await client.reconcile_startup(
                         request, self.cleanup,
                         publish=lambda metadata, result, backend=st: self.recover_published_operation(
-                            backend, metadata, result))
-                continue
-            else:
-                request = lambda method, path, body: self._raw_req(st, method, path, body)
-                client = self.operations_for(st)
+                            backend, metadata, result),
+                        timeout_s=timeout_s)
+                except SlotOperationError as exc:
+                    if not getattr(exc, "same_epoch_unknown", False):
+                        raise
+                    self._fence_slotops_backend(st, exc, model=model, manager=manager)
+                    return False
+            if clear_fence:
+                self._clear_slotops_fence(st)
+            return True
+        request = lambda method, path, body, backend=st: self._raw_req(backend, method, path, body)
+        client = self.operations_for(st)
+        try:
             await client.reconcile_startup(
                 request, self.cleanup,
-                publish=lambda metadata, result: self.recover_published_operation(st, metadata, result))
+                publish=lambda metadata, result, backend=st: self.recover_published_operation(
+                    backend, metadata, result),
+                timeout_s=timeout_s)
+        except SlotOperationError as exc:
+            if not getattr(exc, "same_epoch_unknown", False):
+                raise
+            self._fence_slotops_backend(st, exc)
+            return False
+        if clear_fence:
+            self._clear_slotops_fence(st)
+        return True
+
+    async def reconcile_startup(self):
+        """Reconcile all backends at startup; same-epoch 404 isolates only the affected backend."""
+        for st in self.app.pool.states.values():
+            await self.reconcile_backend(st)
 
     @staticmethod
     def model_of(st):
@@ -886,7 +941,12 @@ class ColdHandoff:
     def _refresh_backend_busy(self, st):
         """Keep the shared backend admission guard set while any operation owns a hold."""
         st.handoff_busy = any(q.get("st") is st for q in self._quarantined_holds.values())
-        st.operation_blocked = st.handoff_busy or getattr(st, 'dirty_fenced', False)
+        if hasattr(st, "sync_operation_blocked"):
+            st.sync_operation_blocked()
+        else:
+            st.operation_blocked = bool(
+                st.handoff_busy or getattr(st, 'dirty_fenced', False) or getattr(st, 'slotops_fenced', False)
+            )
 
     async def resolve_quarantined(self, hold_key: str, request_fn=None):
         q = self._quarantined_holds.get(hold_key)

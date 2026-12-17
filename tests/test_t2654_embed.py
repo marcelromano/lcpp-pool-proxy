@@ -412,7 +412,7 @@ def _cfg(**embed):
 
 def test_config_dormente_e_valida():
     cfg = _cfg(models=["bge-m3"], dimension=1024,
-               on_demand={"enabled": False, "url": "http://192.0.2.66:8199"})
+               on_demand={"enabled": False, "url": "http://192.0.2.1:8199"})
     assert cfg.settings.embed.on_demand.enabled is False
     assert cfg.settings.embed.dimension == 1024
     assert cfg.settings.embed.on_demand.service == "bge-m3-embed-nvidia"
@@ -456,7 +456,7 @@ def test_config_enabled_exige_a_Infraestrutura_do_atuador():
     """Ligar sem scheduler/fila/atuador/chave reprova (nao sobe unit por fora da fila)."""
     with pytest.raises(ValueError) as exc:
         _cfg(models=["bge-m3"],
-             on_demand={"enabled": True, "url": "http://192.0.2.66:8199",
+             on_demand={"enabled": True, "url": "http://192.0.2.1:8199",
                         "host": "root@rtx3090-host"})
     assert "embedder sob demanda exige" in str(exc.value)
 
@@ -484,7 +484,7 @@ def test_config_enabled_exige_unit_propria():
                          "executor_job_root": "/var/lib/pool-proxy/testjobs"}}},
     }
     embed = {"models": ["bge-m3"],
-             "on_demand": {"enabled": True, "url": "http://192.0.2.66:8199",
+             "on_demand": {"enabled": True, "url": "http://192.0.2.1:8199",
                            "host": "root@rtx3090-host", "unit": "u-3090",
                            "companion": "a", "setups": ["S-MIX"]}}
     ok = from_dict({"backends": [{"name": "a", "url": "http://127.0.0.1:1/"}],
@@ -503,7 +503,7 @@ def test_wait_e_inferencia_tem_de_caber_no_timeout_do_cliente():
              "on_demand": {"enabled": False, "wait_s": 20, "inference_s": 15}}
     # dormente: sem exigir infra; a conta so' vale para o produto ligado
     assert _cfg(**embed).settings.embed.timeout_s == 10
-    embed["on_demand"] = {"enabled": True, "url": "http://192.0.2.66:8199",
+    embed["on_demand"] = {"enabled": True, "url": "http://192.0.2.1:8199",
                           "host": "root@rtx3090-host", "wait_s": 20, "inference_s": 15}
     with pytest.raises(ValueError) as exc:
         _cfg(**{**embed, "timeout_s": 30})
@@ -544,7 +544,7 @@ def test_snippet_do_deploy_e_valido_no_parser_real():
     assert od.warm_min_free_mib == 1280
     # t2831: portao de VRAM LIGADO na ponte viva do rtx3090-host (:8011) e teto de tokens
     # declarado igual ao `-ub` da unit viva (512) — e' o que manda o chunk longo para a CPU.
-    assert od.probe_url == "http://192.0.2.66:8011/health"
+    assert od.probe_url == "http://192.0.2.1:8011/health"
     assert od.min_free_mib == 1600 and od.min_free_inflight_mib == 600
     assert od.max_junction_c == 0
     assert od.max_input_tokens == 512

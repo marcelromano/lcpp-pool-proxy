@@ -12,7 +12,7 @@
       "depois": "q4_0",
       "bases": [
         "live-t2275",
-        "live-control-host",
+        "live-CT-ID",
         "candidato-t2317"
       ]
     }

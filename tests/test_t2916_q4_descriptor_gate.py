@@ -40,18 +40,8 @@ from pool_proxy.handoff import ColdHandoff, HandoffLayoutMismatch
 from pathlib import Path
 
 TESTS = Path(__file__).resolve().parent
-#: raiz do proprio pool: `deploy/` na raiz no export publico; no monorepo, `containers/pool-proxy/`
-POOL = TESTS.parent
-#: raiz do monorepo (onde vive `containers/amd/`); no export nao existe e os casos pulam
-MONOREPO = TESTS.parents[2]
-_COMBINED_EXPORT = POOL / "deploy" / "config-t2318-combined.yaml"
-COMBINED = (_COMBINED_EXPORT if _COMBINED_EXPORT.is_file()
-            else MONOREPO / "containers" / "pool-proxy" / "deploy" / "config-t2318-combined.yaml")
-#: env do par Q4 (`containers/amd/hip-q4/q4.env`): so' existe no monorepo
-Q4_ENV = MONOREPO / "containers" / "amd" / "hip-q4" / "q4.env"
-requires_q4_env = pytest.mark.skipif(
-    not Q4_ENV.is_file(),
-    reason=f"q4.env ausente em {Q4_ENV} (containers/amd so' existe no monorepo)")
+ROOT = TESTS.parents[2]
+COMBINED = ROOT / "containers" / "pool-proxy" / "deploy" / "config-t2318-combined.yaml"
 
 CURTO = "rtx3090-q4"
 LONGO = "amd-block-q4"
@@ -283,7 +273,6 @@ def _raw():
     return yaml.safe_load(COMBINED.read_text(encoding="utf-8"))
 
 
-@requires_q4_env
 def test_as_duas_pontas_declaram_o_mesmo_perfil_especificativo():
     cfg = cfgmod.load(str(COMBINED))
     curto = next(b for b in cfg.backends if b.name == CURTO)
@@ -294,7 +283,7 @@ def test_as_duas_pontas_declaram_o_mesmo_perfil_especificativo():
     assert curto.handoff_preset["spec-type"] == "draft-mtp"
     assert curto.handoff_state_format == longo.handoff_state_format
     # e a `q4.env` do par entrega esse perfil (o wrapper do par liga `--spec-type draft-mtp`)
-    env = Q4_ENV.read_text(encoding="utf-8")
+    env = (ROOT / "containers" / "amd" / "hip-q4" / "q4.env").read_text(encoding="utf-8")
     assert "U_HIP_SPEC_TYPE=draft-mtp" in env
 
 
@@ -311,13 +300,12 @@ def test_validate_recusa_o_mesmo_contrato_com_preset_diferente(tmp_path):
     assert "handoff_preset diferente" in str(exc.value)
 
 
-@requires_q4_env
 def test_o_preset_do_par_bate_com_o_qwen4_medido_e_nao_inventa_campo():
     """`spec-type: draft-mtp` e' o UNICO campo novo; K/V/kv-unified continuam os do `q4.env`."""
     cfg = cfgmod.load(str(COMBINED))
     longo = next(b for b in cfg.backends if b.name == LONGO)
     env = {}
-    for linha in Q4_ENV.read_text(
+    for linha in (ROOT / "containers" / "amd" / "hip-q4" / "q4.env").read_text(
             encoding="utf-8").splitlines():
         linha = linha.strip()
         if linha and not linha.startswith("#") and "=" in linha:

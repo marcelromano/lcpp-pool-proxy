@@ -707,6 +707,17 @@ def _units(raw: dict[str, Any], backends: set[str]) -> UnitsCfg:
     if sc.health_bridges and sc.health_bridge_url:
         raise ValueError("units.scheduler: use `health_bridges` OU `health_bridge_url` "
                          "(as duas formas juntas deixam ambiguo qual ponte vale)")
+    if type(sc.qwen4_pressure_balance) is not bool:
+        raise ValueError("units.scheduler.qwen4_pressure_balance deve ser booleano")
+    if type(sc.qwen4_observed_decode) is not bool:
+        raise ValueError("units.scheduler.qwen4_observed_decode deve ser booleano")
+    for f in ("qwen4_spillover_wait_s", "qwen4_affinity_idle_s", "qwen4_affinity_hysteresis_s",
+              "qwen4_agentic_queue_s"):
+        v = getattr(sc, f)
+        if type(v) not in (int, float) or not math.isfinite(v) or v < 0:
+            raise ValueError(f"units.scheduler.{f} deve ser finito e nao negativo")
+    if sc.qwen4_agentic_queue_s > 900:
+        raise ValueError("units.scheduler.qwen4_agentic_queue_s deve ser <= 900")
     for f in ("batch_max_wait_boost_s", "migration_saturation_wait_s",
               "rx_thermal_power_cap_w", "rx_thermal_sclk_mhz"):
         if getattr(sc, f) < 0:
@@ -1318,6 +1329,11 @@ def _modular(cfg: UnitsCfg) -> None:
     flag = str(cfg.scheduler.modular or "off")
     if flag not in ("off", "shadow", "active"):
         raise ValueError("units.scheduler.modular deve ser off|shadow|active")
+    if type(cfg.scheduler.modular_slots) is not bool:
+        raise ValueError("units.scheduler.modular_slots deve ser booleano")
+    if cfg.scheduler.modular_slots and not (cfg.enabled and cfg.scheduler.enabled
+                                            and cfg.actuator.enabled and flag != "off"):
+        raise ValueError("units.scheduler.modular_slots exige scheduler modular e atuador")
     if flag == "off" and not cfg.modular:
         return
     from .modular import build_cfg

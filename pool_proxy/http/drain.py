@@ -3,10 +3,15 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import logging
 import math
 import os
 import time
 from aiohttp import web
+
+from ..kv.dirty import DirtySnapshotUnavailable
+
+log = logging.getLogger('pool_proxy')
 
 
 def status(st):
@@ -16,39 +21,65 @@ def status(st):
 
 
 class DrainMixin:
-    def _drain_pending(self, st):
-        if (st.inflight or st.queued or st.low_inflight or st.handoff_busy or st.slot_busy
-                or st.operation_blocked or st.dirty_fenced
-                or (st.snapshot_done is not None and not st.snapshot_done.done())):
-            return True
+    def _drain_blockers(self, st):
+        blockers = {field for field in ('inflight', 'queued', 'low_inflight', 'handoff_busy',
+                                        'slot_busy', 'operation_blocked', 'dirty_fenced')
+                    if getattr(st, field)}
+        if st.snapshot_done is not None and not st.snapshot_done.done():
+            blockers.add('snapshot_pending')
         clients = []
         if st.modes is not None:
-            if st.modes.switching or st.modes._lock.locked():
-                return True
+            if st.modes.switching:
+                blockers.add('mode_switching')
+            if st.modes._lock.locked():
+                blockers.add('mode_locked')
             ctl = st.modes.ctl
             if ctl.pending_operation_models():
-                return True
+                blockers.add('router_pending_models')
             clients.extend(ctl._slot_operations.values())
         client = self.cold_handoff.client_for_st(st)
         if client is not None:
             clients.append(client)
         for client in clients:
             if client._lock.locked():
-                return True
+                blockers.add('slotops_locked')
             with client._db() as db:
-                if db.execute("SELECT 1 FROM operations WHERE owner=? AND state IN "
-                              "('pending','completed','failed','cancelled_before_start',"
-                              "'published','ack_pending','stale_epoch') LIMIT 1", (client.owner,)).fetchone():
-                    return True
-        return False
+                rows = db.execute("SELECT DISTINCT state FROM operations WHERE owner=? AND state IN "
+                                  "('pending','completed','failed','cancelled_before_start',"
+                                  "'published','ack_pending','stale_epoch')", (client.owner,))
+                blockers.update('slotops_' + row[0] for row in rows)
+        return blockers
+
+    def _drain_pending(self, st):
+        return bool(self._drain_blockers(st))
 
     async def _finish_drain(self, st):
+        retry_at = 0.0
         while st.paused:
-            if not self._drain_pending(st):
+            blockers = self._drain_blockers(st)
+            if not blockers:
                 # Persist deferred saves through the existing ownership/ACK protocol.
-                await self._flush_dirty(st, list(st.slot_dirty), wait=0.0)
+                try:
+                    await self._flush_dirty(st, list(st.slot_dirty), wait=0.0)
+                except DirtySnapshotUnavailable:
+                    return False  # fail closed; leave dirty KV intact for the next request
                 if st.paused and not st.slot_dirty and not self._drain_pending(st):
                     return True
+            elif (blockers == {'slotops_stale_epoch'} and st.modes is None
+                  and not st.cfg.router and time.monotonic() >= retry_at):
+                # A stale row can outlive the in-memory handoff. Only authenticated
+                # epoch change plus normal cleanup can retire it; never skip the row.
+                client = self.cold_handoff.client_for_st(st)
+                if client is not None:
+                    async with client._lock:
+                        try:
+                            await client.reconcile_startup(
+                                lambda method, path, body: self.cold_handoff._raw_req(st, method, path, body),
+                                self.cold_handoff.cleanup, timeout_s=1.0, stale_epoch_only=True)
+                        except Exception as exc:
+                            log.warning('drain epoch reconciliation failed backend=%s type=%s',
+                                        st.cfg.name, type(exc).__name__)
+                    retry_at = time.monotonic() + 1.0
             await asyncio.sleep(.05)
         return False
 
@@ -96,10 +127,25 @@ class DrainMixin:
             task = jobs[st.cfg.name] = asyncio.create_task(self._finish_drain(st))
             # Retrieve exceptions even when the HTTP client disconnects.
             task.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
+        outcome = 'not_ready'
         try:
             ready = await asyncio.wait_for(asyncio.shield(task), wait)
+        except asyncio.TimeoutError:
+            outcome, ready = 'timeout', False
         except Exception:
-            ready = False
+            outcome, ready = 'drain_error', False
         ready = bool(ready and st.paused)
-        return web.json_response({'backend': st.cfg.name, 'drained': ready, **status(st)},
-                                 status=200 if ready else 409)
+        body = {'backend': st.cfg.name, 'drained': ready, **status(st)}
+        if not ready:
+            try:
+                blockers = self._drain_blockers(st)
+            except Exception:
+                blockers = {'blocker_inspection_failed'}
+            if st.slot_dirty:
+                blockers.add('slot_dirty')
+            if not st.paused:
+                blockers.add('pause_ended')
+            body['blockers'] = sorted(blockers or {outcome})
+            log.warning('drain not ready backend=%s outcome=%s blockers=%s',
+                        st.cfg.name, outcome, ','.join(body['blockers']))
+        return web.json_response(body, status=200 if ready else 409)

@@ -46,6 +46,14 @@ _TIMINGS = ('prompt_n', 'prompt_ms', 'prompt_per_token_ms', 'prompt_per_second',
             # `timings` do llama-server/ik_llama), NAO do log do servidor: a metrica nao
             # depende de `-lv 5` nem de parsear journal.
             'draft_n', 'draft_n_accepted')
+# F-999/t3209: campos de tracing agentico. Todos sao rotulos/contadores opacos; nenhum
+# texto de prompt, token bruto, chave, hash de conteudo ou mensagem entra no registro.
+# `None` e' explicito: fonte ausente ou nao medida. `0` so' e' escrito quando a fonte
+# mediu zero. Nenhum campo publicado pode ser chave de conteudo.
+_AGENTIC_KEYS = frozenset((
+    'request_id', 'attempt', 'prefix_share_tokens', 'cache_reuse_tokens',
+    'reserve_tokens_requested', 'slot_epoch', 'board_epoch', 'slot', 'failed_reason',
+))
 # t2369: origem do pedido (rotulos, NUNCA conteudo). `model_group` = alias que o cliente pediu no
 # LiteLLM (o hook `reasoning_router` repassa em `x-pool-model-group`); `campaign` = id da campanha
 # do harness (`X-Park-Campaign`). Sao gravados so se parecerem rotulo (regex abaixo) — o log
@@ -53,6 +61,17 @@ _TIMINGS = ('prompt_n', 'prompt_ms', 'prompt_per_token_ms', 'prompt_per_second',
 HEADER_MODEL_GROUP = 'x-pool-model-group'
 HEADER_CAMPAIGN = 'x-park-campaign'
 _LABEL = re.compile(r'[A-Za-z0-9][A-Za-z0-9._/:+-]{0,63}\Z')
+# F-999: identificadores opacos (request_id/epoch) podem comecar com `+`/`-`, como o
+# `started_at` do coletor de saude, mas NAO podem conter espaco, parietes ou virgula.
+_LABEL_CHARS = re.compile(r'[A-Za-z0-9._/:+-]{1,64}\Z')
+# F-999: formato de classificacao de falha. Aceita rotulos de rota (`window:gpu_run`) e
+# o motivo real do scheduler com parentese (`absent (engine_not_on_gpu)`), mas NAO texto
+# livre, JSON, chaves estruturais ou frases com espacos separando palavras.
+_FAILED_REASON_SHAPE = re.compile(
+    r'\A[A-Za-z0-9][A-Za-z0-9._/:+-]{0,63}'
+    r'(?: \([A-Za-z0-9][A-Za-z0-9._/:+-]{0,63}\))?\Z')
+# Prefixo tipico de credencial: nunca entra no log, mesmo parecendo um rotulo opaco.
+_SECRET_PREFIX = re.compile(r'(?i)\A(?:sk|pk|rk)-')
 _queue = queue.Queue(maxsize=2048)
 #: estado do escritor do log de request (handler aberto e caminho congelado; ver `reset()`)
 _STATE = {'handler': None}
@@ -261,7 +280,14 @@ def begin(request):
                               'sid': None, 'slot_state': None,
                               # t2409: residencia virtual pos-despacho (`slot_state_after`).
                               'slot_state_after': None,
-                              'slot': None, 'timings': {}, 'sampling': {}}
+                              'slot': None, 'timings': {}, 'sampling': {},
+                              # F-999: toda linha Declara os campos de tracing. `None` =
+                              # nao medido; `0` so' entra quando a fonte mediu zero.
+                              'request_id': None, 'attempt': None,
+                              'prefix_share_tokens': None, 'cache_reuse_tokens': None,
+                              'reserve_tokens_requested': None,
+                              'slot_epoch': None, 'board_epoch': None,
+                              'failed_reason': None}
     except Exception:
         pass
 
@@ -476,6 +502,139 @@ def get_cold_prefill(request) -> str:
 _REASON_SUB = re.compile(r'[^A-Za-z0-9._/:+-]+')
 
 
+# ---------------------------------------------------------------------------
+# F-999/t3209: setters content-free para tracing agentico.
+#
+# Nao ha' prompt, mensagem, token bruto, chave de API nem hash de conteudo aqui: os valores
+# aceitos sao rotulo curto (`_label`), inteiro nao negativo ou contador limitado. Todo setter
+# e' best-effort (nunca levanta para o pedido), idempotente na primeira medicao e grava `None`
+# explicitamente quando a fonte nao tem o dado (distinto de `0`, que e' medicao real zero).
+# ---------------------------------------------------------------------------
+def _opaque(value, *, max_len: int = 64) -> str | None:
+    """Identificador opaco, NAO texto livre: letras/digitos e `._/:+-` somente.
+
+    Diferente de `_label`, nao exige que o primeiro caractere seja alfanumerico: epochs
+    reais do coletor de saude tem forma `pid:started_at`, onde `started_at` pode comecar
+    com `+` ou `-`. Qualquer caractere FORA desse alfabeto (espaco, parietes, virgula,
+    abertura de JSON) faz o valor ser recusado por inteiro — substituir por `_` deixaria
+    `SEGREDO do prompt` entrar como rotulo e violaria o contrato content-free.
+    """
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text or len(text) > max_len or not _LABEL_CHARS.match(text):
+        return None
+    if _SECRET_PREFIX.match(text):
+        return None
+    return text
+
+
+def _set_count(request, key, value) -> None:
+    """Contador inteiro nao negativo ou None. `False`/texto nao viram zero inventado."""
+    try:
+        rec = request[REQLOG_KEY]
+        if type(value) is int and 0 <= value <= 2**31 - 1:
+            rec[key] = value
+        elif value is None:
+            rec[key] = None
+    except Exception:
+        pass
+
+
+def request_id(request, value) -> None:
+    """`x-request-id` do cliente ou id interno do scheduler: rotulo opaco, nunca conteudo.
+
+    O id gerado pelo scheduler e' UUID hex; tambem aceita a forma `pid:started_at`. Espacos,
+    parietes e tamanho acima de 64 sao descartados em vez de virar texto livre no arquivo.
+    """
+    try:
+        request[REQLOG_KEY]['request_id'] = _opaque(value)
+    except Exception:
+        pass
+
+
+def attempt(request, value) -> None:
+    """Tentativa de despacho (1-based): contador inteiro ou None quando nao ha tentativa."""
+    _set_count(request, 'attempt', value)
+
+
+def prefix_share_tokens(request, value) -> None:
+    """`n_prefix_shared` do probe `/slots` da engine; `None` se a engine nao mede.
+
+    O fork com `--prefix-share` publica o contador por slot; este setter NAO infere o valor
+    de `cache_n`, `prefix_reusable_tokens` ou do tamanho da mensagem: reuso medido em outro
+    lugar nao e' prefixo compartilhado com slot doador.
+    """
+    _set_count(request, 'prefix_share_tokens', value)
+
+
+def cache_reuse_tokens(request, value) -> None:
+    """Tokens de prefixo reaproveitados no slot escolhido (probe exp24 ou `cache_n`)."""
+    _set_count(request, 'cache_reuse_tokens', value)
+
+
+def reserve_tokens(request, value) -> None:
+    """Reserva de saida pedida pelo cliente/scheduler (`max_tokens` declarado)."""
+    _set_count(request, 'reserve_tokens_requested', value)
+
+
+def slot_epoch(request, slot, epoch) -> None:
+    """Slot e epoch observados no despacho. Ambos opacos; um sem o outro nao e' publicado.
+
+    `slot` e' inteiro nao negativo e `epoch` e' identificador opaco (pode incluir `:`).
+    Ao desconhecer um dos dois, os campos ficam `None` — nunca se inventa epoch a partir
+    do nome da engine ou do prompt.
+    """
+    try:
+        rec = request[REQLOG_KEY]
+        epoch_label = _opaque(epoch)
+        if type(slot) is int and 0 <= slot <= 2**31 - 1 and epoch_label:
+            rec['slot'] = slot
+            rec['slot_epoch'] = epoch_label
+    except Exception:
+        pass
+
+
+def board_epoch(request, epoch) -> None:
+    """Epoch do board/engine no instante do despacho (identificador opaco ou None)."""
+    try:
+        request[REQLOG_KEY]['board_epoch'] = _opaque(epoch)
+    except Exception:
+        pass
+
+
+def failed_reason(request, reason) -> None:
+    """Classificacao CURTA de falha/evitabilidade, nunca mensagem livre.
+
+    Aceita o vocabulary de `X-Pool-Reason` (`window:gpu_run`) e a forma real do
+    scheduler `absent (engine_not_on_gpu)`; o parentese e' normalizado para `_`
+    (`absent_engine_not_on_gpu`), o mesmo resultado de `refusal()`. Texto livre,
+    JSON, mais de um grupo entre parietes e prefixo de credencial (`sk-...`) sao
+    recusados por inteiro — nunca truncados para virar rotulo plausivel.
+    """
+    try:
+        if not isinstance(reason, str):
+            return
+        text = reason.strip()
+        if not text or len(text) > 64 or not _FAILED_REASON_SHAPE.match(text):
+            return
+        if _SECRET_PREFIX.match(text):
+            return
+        slug = _REASON_SUB.sub('_', text).strip('_')
+        if slug and _LABEL.match(slug):
+            request[REQLOG_KEY]['failed_reason'] = slug
+    except Exception:
+        pass
+
+
+def agentic_fields(request) -> dict:
+    """Retrato somente-leitura dos campos F-999 (copia; nunca devolve o dict do request)."""
+    try:
+        return {k: request[REQLOG_KEY][k] for k in _AGENTIC_KEYS}
+    except Exception:
+        return {k: None for k in _AGENTIC_KEYS}
+
+
 def refusal(request, reason):
     """Motivo da recusa (`X-Pool-Reason`, ex. `window`, `setup_unavailable`, `host_cap`).
 
@@ -501,6 +660,12 @@ def schema(request, events):
             request[REQLOG_KEY]['schema'] = ev
     except Exception:
         pass
+
+
+def generation_tokens(request):
+    """Actual completion count from usage/terminal timings; None if upstream omitted it."""
+    value = request.get(REQLOG_KEY, {}).get('generation_tokens')
+    return int(value) if _number(value) and 0 <= value <= 2**31 - 1 else None
 
 
 def response(request, raw):

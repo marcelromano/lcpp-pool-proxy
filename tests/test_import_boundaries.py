@@ -101,8 +101,6 @@ def imported_targets(path: Path) -> list[tuple[int, str]]:
 
 def python_files(directory: Path) -> list[Path]:
     """Arquivos `.py` da arvore, ordenados uma vez por sessao (o `rglob` e' o custo)."""
-    if not directory.is_dir():
-        return []
     chave = (directory, directory.stat().st_mtime_ns)
     guardado = _FILES.get(chave)
     if guardado is None:

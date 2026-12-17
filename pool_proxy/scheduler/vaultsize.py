@@ -140,6 +140,18 @@ def owner_ok(directory: Any) -> bool:
     return True
 
 
+def retire_previous(sched: Any, rec: Any, replacement: Any) -> None:
+    """Release the previous generation after a successful save of a newer snapshot."""
+    old = sched._snapshot_file_of(rec)
+    if old is not None and isinstance(replacement, dict) and old.name != replacement.get("filename"):
+        sched.drop_snapshot_file(old.name)
+    if isinstance(rec.v4_cold, dict):
+        if sched.vault_cold is not None:
+            sched.vault_cold.drop(rec.v4_cold)
+        rec.v4_cold = None
+    rec.v4_codec_laps = 0
+
+
 def close_ceiling(sched: Any, cap: int, *, exclude: set[str]) -> int:
     """Fecha o teto do cofre no tamanho MEDIDO depois de um save; devolve o que sobrou.
 

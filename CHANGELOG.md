@@ -1,12 +1,5 @@
 # Changelog
 
-## Public refresh
-
-- Add modular scheduler shadow and active modes, including declared setup reconciliation
-  after GPU windows and an explainable pool plan endpoint.
-- Extend portable handoff and cold KV storage, in-stream admission waiting, and media
-  and embedding routing.
-- Expand deterministic scheduler tests and update configuration and operations guides.
 Human-readable summary of what changed for someone **using** the pool proxy. One section
 per **release**, not per commit: a commit message explains a change to the person reviewing
 the diff, a release section explains it to the person running the service.
@@ -837,7 +830,7 @@ staging instance).
 
 Nada aqui muda o que o pool faz; muda **quanto custa provar** que ele faz.
 
-- **A suite rapida (`-m fast`) roda em paralelo quando ha' `pytest-xdist`**:
+- **A suite rapida (`-m fast`) roda em paralelo quando ha' `pytest-xdist`**: 
   `tools/predeploy_gate.py` e `tools/revisar_lentos.py` passam `-n min(4, cpu) --dist loadfile`
   (o default deixa 2 nucleos para a producao que divide o CT; `--workers 0` ou
   `POOL_PYTEST_WORKERS=0` volta ao sequencial). `--dist loadfile` e' o modo certo para esta

@@ -136,12 +136,62 @@ async def test_persistent_ledger_blocks_ready(env, state):
         db.execute("INSERT INTO operations(op_id,owner,seq,epoch,action,payload,payload_hash,state,updated) "
                    "VALUES ('test-op',?,1,'epoch','save','{}','hash',?,?)",
                    (client.owner, state, time.time()))
-    assert (await command(p, wait_s=.03))[0] == 409
+    code, body = await command(p, wait_s=.03)
+    assert code == 409 and 'slotops_' + state in body['blockers']
     with client._db() as db:
         assert db.execute("SELECT state FROM operations WHERE op_id='test-op'").fetchone()[0] == state
         db.execute("UPDATE operations SET state='acked' WHERE op_id='test-op'")
     await asyncio.sleep(.06)
     assert (await command(p))[0] == 200
+
+
+@pytest.mark.parametrize('epoch', ['old', 'new'])
+async def test_drain_retires_only_proven_old_epoch(env, monkeypatch, caplog, epoch):
+    from pool_proxy.slotops import CAPABILITY
+
+    p = await env([Fake('a')], [{}])
+    st = p.app.pool.states['a']
+    handoff = p.app.cold_handoff
+    client = handoff.client_for_st(st)
+    filename = 'private-slot.bin'
+    owner = client.engine_owner or client.owner
+    op_id, *_ = client._record('old', 1, 'save', 0, filename,
+                               {'id_slot': 0, 'filename': filename}, engine_owner=owner)
+    with client._db() as db:
+        db.execute("UPDATE operations SET state='stale_epoch' WHERE op_id=?", (op_id,))
+    cleaned = []
+
+    async def capability(state, method, path, body):
+        assert (state, method, path) == (st, 'GET', '/slot-operations')
+        return {'capability': CAPABILITY, 'supported': True, 'engine_id': client.engine_id,
+                'engine_epoch': epoch, 'owner': owner, 'next_seq': 2,
+                'actions': ['save', 'restore', 'erase']}
+
+    monkeypatch.setattr(handoff, '_raw_req', capability)
+    monkeypatch.setattr(handoff, 'cleanup', cleaned.append)
+    code, body = await command(p)
+    with client._db() as db:
+        row = db.execute('SELECT state FROM operations WHERE op_id=?', (op_id,)).fetchone()
+    if epoch == 'new':
+        assert code == 200 and row[0] == 'aborted_epoch' and cleaned == [filename]
+    else:
+        assert code == 409 and row[0] == 'stale_epoch' and not cleaned
+        assert body['blockers'] == ['slotops_stale_epoch']
+        assert 'slotops_stale_epoch' in caplog.text
+        assert filename not in str(body) and filename not in caplog.text
+        await command(p, 'resume')
+
+
+async def test_409_reports_multiple_blockers(env):
+    p = await env([Fake('a')], [{}])
+    st = p.app.pool.states['a']
+    st.snapshot_done = asyncio.get_running_loop().create_future()
+    st.slot_dirty[0] = object()
+    st.handoff_busy = True
+    code, body = await command(p, wait_s=.03)
+    assert code == 409 and body['blockers'] == ['handoff_busy', 'slot_dirty', 'snapshot_pending']
+    await command(p, 'resume')
+    st.snapshot_done.set_result(None)
 
 
 async def test_disconnect_does_not_cancel_writer(env):

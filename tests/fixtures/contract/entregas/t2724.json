@@ -18,16 +18,5 @@
     "settings.units.scheduler.vault.pool.tmpfs_bytes",
     "settings.units.scheduler.vault.tmpfs_bytes",
     "settings.units.scheduler.vault.value.enabled"
-  ],
-  "changed": [
-    {
-      "caminho": "settings.units.scheduler.virtual_slots.enabled",
-      "antes": true,
-      "depois": false,
-      "bases": [
-        "live-control-host",
-        "canario-g4b"
-      ]
-    }
   ]
 }

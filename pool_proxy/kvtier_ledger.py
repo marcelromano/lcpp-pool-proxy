@@ -354,13 +354,84 @@ class LedgerTierAdapter(TierAdapter):
                 db.execute('DELETE FROM generations WHERE id=?', (row['id'],))
                 db.commit()
 
-    def readiness(self):
+    def _isolated_refs_locked(self, db, isolated_identities):
+        isolated_set = {
+            (eid, owner, endpoint.rstrip('/'))
+            for eid, owner, endpoint in (isolated_identities or ())
+            if eid and owner and endpoint
+        }
+        isolated_refs = set()
+        isolated_generations = set()
+        isolated_pins = set()
+        unisolated_unresolved = 0
+        rows = db.execute(
+            "SELECT ref, generation, pin, identity FROM operation_refs WHERE phase NOT IN ('acked','aborted_epoch')"
+        ).fetchall()
+        for row in rows:
+            matched = False
+            if isolated_set and row['identity']:
+                try:
+                    ident = json.loads(row['identity'])
+                except (TypeError, ValueError):
+                    ident = None
+                if isinstance(ident, dict):
+                    key = (
+                        ident.get('engine_id') or '',
+                        ident.get('owner') or '',
+                        (ident.get('endpoint') or '').rstrip('/'),
+                    )
+                    if key in isolated_set:
+                        matched = True
+            if matched:
+                isolated_refs.add(row['ref'])
+                if row['generation']:
+                    isolated_generations.add(row['generation'])
+                if row['pin']:
+                    isolated_pins.add(row['pin'])
+            else:
+                unisolated_unresolved += 1
+        return isolated_refs, isolated_generations, isolated_pins, unisolated_unresolved
+
+    def filter_unisolated_issues(self, issues, isolated_identities=None):
+        """Drop only `saving` recover issues owned by quarantined isolated backends."""
+        if not issues or not isolated_identities:
+            return list(issues or ())
         with self.store.lock() as db:
-            unresolved = db.execute("SELECT count(*) FROM operation_refs WHERE phase NOT IN ('acked','aborted_epoch')").fetchone()[0]
+            _refs, isolated_gens, _pins, _unisolated = self._isolated_refs_locked(
+                db, isolated_identities
+            )
+        return [
+            (gid, msg)
+            for gid, msg in issues
+            if not (msg == 'saving; exact engine/caller reconciliation required' and gid in isolated_gens)
+        ]
+
+    def readiness(self, isolated_identities=None):
+        with self.store.lock() as db:
+            _refs, isolated_gens, isolated_pins, unisolated_unresolved = self._isolated_refs_locked(
+                db, isolated_identities
+            )
+            reserved_rows = db.execute('SELECT id, reserved FROM generations WHERE reserved != 0').fetchall()
+            unisolated_reserved = sum(
+                row['reserved'] for row in reserved_rows if row['id'] not in isolated_gens
+            )
+            pin_rows = db.execute('SELECT token FROM pins').fetchall()
+            unisolated_pins = sum(
+                1 for row in pin_rows if row['token'] not in isolated_pins
+            )
+            unstable_rows = db.execute("SELECT id, state FROM generations WHERE state NOT IN ('hot','cold')").fetchall()
+            unisolated_unstable = any(
+                row['state'] != 'saving' or row['id'] not in isolated_gens
+                for row in unstable_rows
+            )
         stats = self.store.stats()
-        unstable = any(count for state, count in stats['states'].items() if state not in ('hot', 'cold'))
-        return not (unresolved or stats['reserved_bytes'] or stats['pins'] or unstable), {
-            **stats, 'unresolved_operations': unresolved}
+        ready = not (unisolated_unresolved or unisolated_reserved or unisolated_pins or unisolated_unstable)
+        return ready, {
+            **stats,
+            'unresolved_operations': unisolated_unresolved,
+            'quarantined_generations': len(isolated_gens),
+            'quarantined_pins': len(isolated_pins),
+        }
 
     def prometheus(self):
         ready, stats = self.readiness()

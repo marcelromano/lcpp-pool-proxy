@@ -40,8 +40,8 @@ setup, migracao quente, handoff legado e o custo de escrita do proprio tmpfs. O 
 
 Uso (do diretorio `containers/pool-proxy/`):
 
-    python tools/orcamento_replay.py --fit --log /tmp/request-log-control-host.jsonl.gz
-    python tools/orcamento_replay.py --log /tmp/request-log-control-host.jsonl.gz \
+    python tools/orcamento_replay.py --fit --log /tmp/request-log-CT-ID.jsonl.gz
+    python tools/orcamento_replay.py --log /tmp/request-log-CT-ID.jsonl.gz \
         --json /tmp/replay-t2724.json
     python tools/orcamento_replay.py --sintetico kvq --json /tmp/replay-kvq.json
 

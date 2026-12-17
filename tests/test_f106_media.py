@@ -481,6 +481,25 @@ async def test_comfy_video_is_batch_priority(tmp_path):
         await teardown(svc, client, extra)
 
 
+async def test_fence_recusa_troca_com_job_em_voo(tmp_path):
+    svc, client, state, extra = await build_comfy(tmp_path)
+    try:
+        state["block_history"] = True       # job fica em voo (sem finish) de proposito
+        r = await client.post("/pool/media/comfy/imagem/jobs",
+                              json={"workflow": "flux2-klein-4b-t2i", "prompt": {"1": {}}})
+        assert r.status == 202
+        job_id = (await r.json())["id"]
+        for _ in range(100):
+            if svc.backends["comfyui-3090"].inflight:
+                break
+            await asyncio.sleep(0.02)
+        assert svc.backends["comfyui-3090"].inflight
+        assert await svc.fence("u-3090") is False
+        assert await client.delete(f"/pool/media/comfy/jobs/{job_id}") is not None
+    finally:
+        await teardown(svc, client, extra)
+
+
 async def test_admit_window_budget_zero_is_immediate():
     from pool_proxy.config.media import MediaBackendCfg, MediaProductCfg
     broker = LocalCardBroker(lambda u: "window", {"u-3090": 8000})

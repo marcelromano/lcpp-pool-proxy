@@ -1,0 +1,8 @@
+{
+  "schema": "pool-entrega/2",
+  "entrega": "f936-a",
+  "base": "deploy/config-t2318-combined.yaml",
+  "motivo": "Declara S-Q4 como repouso modular. O atuador por slot continua desligado por padrao.",
+  "rollback": "Voltar modular para shadow. Nao mudar o setup fisico sem verificacao independente de ocupacao.",
+  "added": ["settings.units.modular.base"]
+}

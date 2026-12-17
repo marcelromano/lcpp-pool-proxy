@@ -537,7 +537,7 @@ pronto e nao tinha prazo. Um backend que aceita a conexao TCP e nunca responde (
 carregando de verdade, LXC parado sem RST) prendia o `await` para sempre: a instancia nao
 bindava, o log parava depois de `units: modo …` e o kill deixava `Unclosed connector` com as
 conexoes em voo — reproduzido em staging no control-host (`work/t2446/evidence/boot-hang-base.txt`)
-e ja' visto na t2441 (`work/t2441/evidence/control-host-boot-hang.log`, que resolveu desligando a
+e ja' visto na t2441 (`work/t2441/evidence/CT-ID-boot-hang.log`, que resolveu desligando a
 flag no staging). Dois prazos, os dois em `units.scheduler.virtual_slots`:
 
 ```yaml

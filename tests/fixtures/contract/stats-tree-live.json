@@ -237,6 +237,7 @@
       "healthy": "value",
       "last_ok_s": "value",
       "loading_s": "value",
+      "slotops_fenced": "value",
       "state": "value",
       "streak": "value"
     },
@@ -246,6 +247,7 @@
       "healthy": "value",
       "last_ok_s": "value",
       "loading_s": "value",
+      "slotops_fenced": "value",
       "state": "value",
       "streak": "value"
     },
@@ -255,6 +257,7 @@
       "healthy": "value",
       "last_ok_s": "value",
       "loading_s": "value",
+      "slotops_fenced": "value",
       "state": "value",
       "streak": "value"
     },
@@ -264,6 +267,7 @@
       "healthy": "value",
       "last_ok_s": "value",
       "loading_s": "value",
+      "slotops_fenced": "value",
       "state": "value",
       "streak": "value"
     },
@@ -273,6 +277,7 @@
       "healthy": "value",
       "last_ok_s": "value",
       "loading_s": "value",
+      "slotops_fenced": "value",
       "state": "value",
       "streak": "value"
     },
@@ -282,6 +287,7 @@
       "healthy": "value",
       "last_ok_s": "value",
       "loading_s": "value",
+      "slotops_fenced": "value",
       "state": "value",
       "streak": "value"
     },
@@ -291,6 +297,7 @@
       "healthy": "value",
       "last_ok_s": "value",
       "loading_s": "value",
+      "slotops_fenced": "value",
       "state": "value",
       "streak": "value"
     },
@@ -300,6 +307,7 @@
       "healthy": "value",
       "last_ok_s": "value",
       "loading_s": "value",
+      "slotops_fenced": "value",
       "state": "value",
       "streak": "value"
     },
@@ -309,6 +317,7 @@
       "healthy": "value",
       "last_ok_s": "value",
       "loading_s": "value",
+      "slotops_fenced": "value",
       "state": "value",
       "streak": "value"
     },
@@ -318,6 +327,7 @@
       "healthy": "value",
       "last_ok_s": "value",
       "loading_s": "value",
+      "slotops_fenced": "value",
       "state": "value",
       "streak": "value"
     },
@@ -327,6 +337,7 @@
       "healthy": "value",
       "last_ok_s": "value",
       "loading_s": "value",
+      "slotops_fenced": "value",
       "state": "value",
       "streak": "value"
     },
@@ -336,6 +347,7 @@
       "healthy": "value",
       "last_ok_s": "value",
       "loading_s": "value",
+      "slotops_fenced": "value",
       "state": "value",
       "streak": "value"
     }
@@ -473,15 +485,20 @@
     "modular": {
       "agree": "value",
       "applied": "value",
+      "base": "value",
       "diverge": "value",
       "divergences": "value",
       "failed": "value",
+      "held_reason": {
+        "[]": "empty"
+      },
       "held_unnamed": "value",
       "last": "value",
       "mode": "value",
       "named": {
         "[]": "value"
       },
+      "non_base_age_s": "value",
       "presets": {
         "[]": "value"
       },

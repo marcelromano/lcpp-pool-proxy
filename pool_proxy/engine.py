@@ -415,6 +415,13 @@ class EngineClient:
         _require_ok(reply)
         return reply.data if isinstance(reply.data, dict) else {}
 
+    def open_sse_chat(self, target: Target, body: Mapping[str, Any]):
+        """Open one SSE probe response; caller owns the deadline and consumes the stream."""
+        return self._session().post(
+            target.url.rstrip("/") + CHAT, allow_redirects=False,
+            headers={**target.headers, "Accept": "text/event-stream"}, json=dict(body),
+        )
+
     async def chat(self, target: Target, raw: bytes, headers: Mapping[str, str], *,
                    path: str = CHAT, timeout: float | None = None):
         """POST cru do repasse: devolve a **resposta viva** (streaming/erro de quem chama).

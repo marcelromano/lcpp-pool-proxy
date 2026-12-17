@@ -235,6 +235,8 @@ class App(TiersMixin, ProxyMixin, DirtyMixin, LowBandMixin, HealthSampleMixin,
 
         def health(ok: bool) -> None:
             if ok:
+                if getattr(st, "slotops_fenced", False):
+                    return
                 self.pool.mark_ok(st)
             else:
                 self.pool.mark_failure(st, hard=True, reason="mode_broken")
@@ -242,6 +244,7 @@ class App(TiersMixin, ProxyMixin, DirtyMixin, LowBandMixin, HealthSampleMixin,
         manager.nontext_enabled = self.cfg.settings.nontext_enabled
         # janela do handoff 35B: nada troca de modo no router enquanto ela esta aberta
         manager.maintenance_paused = lambda: st.paused
+        manager.external_fence = lambda: bool(getattr(st, "slotops_fenced", False))
         manager.block_switch = lambda: (self.swap35.blocking_switch() or st.paused or st.operation_blocked
             or bool(self.tier_worker and self.tier_worker.last_error))
         manager.before_unload = lambda: self._flush_dirty(st, list(st.slot_dirty), wait=0.0)
@@ -488,7 +491,10 @@ class App(TiersMixin, ProxyMixin, DirtyMixin, LowBandMixin, HealthSampleMixin,
             # t2098: alinha o modo do parque ao que ja esta de pe (somente leitura) e
             # so entao liga o worker de decisao. Com scheduler ligado, o GlobalScheduler
             # e o dono unico das trocas de modo (F4).
-            self.units.sync()
+            if self.cfg.settings.units.scheduler.modular_slots:
+                await self.units.sync_physical()
+            else:
+                self.units.sync()
             if self.scheduler is None:
                 self.units.start()
 
@@ -560,7 +566,7 @@ class App(TiersMixin, ProxyMixin, DirtyMixin, LowBandMixin, HealthSampleMixin,
         A reconciliacao e' observacao, mas rodava **antes** de o pool ficar pronto e sem teto:
         um `/slots` que aceita a conexao e nao responde (engine carregando de verdade, LXC
         parado sem RST) prendia o `await` para sempre — foi o que a t2441 viu como instancia
-        de staging "sem bind por >40 s" (`work/t2441/evidence/control-host-boot-hang.log`).
+        de staging "sem bind por >40 s" (`work/t2441/evidence/CT-ID-boot-hang.log`).
 
         Dois prazos, os dois em `units.scheduler.virtual_slots`: `reconcile_timeout_s` por
         leitura (no `slot_view`) e `boot_timeout_s` para o total. Estourar o total devolve 0
@@ -868,6 +874,7 @@ class App(TiersMixin, ProxyMixin, DirtyMixin, LowBandMixin, HealthSampleMixin,
             info.est_prompt_tokens, info.exact_tokens = pr.prompt_tokens, True
         for name, a in pr.backends.items():
             info.reuse[name], info.slot[name] = a.reuse, a.slot
+            info.prefix_share[name] = a.prefix_share_tokens   # F-1015: so o slot escolhido
 
     def _on_demand_wait_s(self, product: str | None) -> float | None:
         """Prazo de fila de quem espera uma troca automatica de setup (t2198/P1).
@@ -965,11 +972,12 @@ class App(TiersMixin, ProxyMixin, DirtyMixin, LowBandMixin, HealthSampleMixin,
     def _record_prefix(self, request: web.Request, info: RequestInfo | None, st: BackendState) -> None:
         """Grava `prefix_reusable_tokens` do backend escolhido e do melhor outro slot.
 
-        Fonte: `RequestInfo.reuse` preenchido pelo SlotProbe (patch exp24) na admissao. Backend
-        sem exp24 (router, engine antiga) fica `None` no registro, nunca 0 por omissao.
+        Fonte: `RequestInfo.reuse` do probe exp24; sem exp24 fica `None`, nunca 0 por omissao.
+        F-1015: `prefix_share_tokens` = `n_prefix_shared` do slot escolhido PELO PROBE, nao do lease.
         """
         if info is None or not info.reuse:
             return
+        request_log.prefix_share_tokens(request, info.prefix_share.get(st.cfg.name))
         product, scope = self._prefix_scope(info, st)
         backend = info.reuse.get(st.cfg.name)
         best_other = max(scope.values()) if scope else None
@@ -977,9 +985,7 @@ class App(TiersMixin, ProxyMixin, DirtyMixin, LowBandMixin, HealthSampleMixin,
             return
         request_log.prefix(request, backend=backend, best_other=best_other, product=product,
                            prompt_tokens=info.est_prompt_tokens if info.exact_tokens else None)
-        # t2377 item 6 (t2369 sug. 2): o mesmo numero no expositor, por origem/produto.
-        # `origin` = campaign quando o registro declara campanha; real caso contrario (mesma
-        # classificacao do `request_log_gate`). Sem `metrics` (objeto minimo de teste) nada quebra.
+        # t2377: mesmo numero no expositor; sem `metrics` nada quebra.
         metrics = getattr(self, "metrics", None)
         if metrics is not None:
             origin = "campaign" if request_log.get_origin(request).get("campaign") else "real"

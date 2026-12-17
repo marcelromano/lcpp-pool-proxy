@@ -36,12 +36,28 @@ gpu-run as before. Keep window+restore below TTL, or renew the lease explicitly.
 `GET /stats` includes `drain` by backend: paused, remaining TTL, inflight, queued and
 fenced. Engine health remains distinct from an intentional maintenance pause.
 
+## Native `gpu-run` KV evacuation (F-974)
+
+After the mandatory `/pool/gpu-window` fence and before starting the ticket
+command, `scripts/gpu-run` optionally calls `POST /pool/gpu-window/evacuate`,
+using the same executor token and `{ "unit": ..., "ticket": ... }`. This
+endpoint does **not** acquire a maintenance lease or grant permission to stop
+an engine. Failure (including a missing route on an older pool) is ignored.
+
+The pool skips immediately if the fence snapshot already rules out a single
+live window with a healthy single-GPU peer; it force-refreshes the queues before
+any save. Only idle, owned, persistable sessions covered by virtual slots are
+eligible. Saves go through the existing v4 handoff and vault index, subject to
+an eight-second server budget and a nine-second caller timeout. An oversized,
+busy or refused save does not delay admission beyond this optional budget; a
+warm restore is still subject to the ordinary product/layout checks.
+
 ## window_guard integration
 
 The MI50/RTX3090 `Board.drain_cmd` invokes
 `python3 /usr/local/lib/parkpipe/parkpipe/window.py pool-drain <backend> --until-drained`;
 `resume_cmd` invokes `pool-resume`. It uses root-only `/etc/servico.env containing
-`POOL_URL=http://192.0.2.201:8100` and the dedicated `POOL_DRAIN_KEY` (plain unquoted
+`POOL_URL=http://192.0.2.1:8100` and the dedicated `POOL_DRAIN_KEY` (plain unquoted
 values, no shell expansion). Provision through the secret-management procedure, never
 in this repository.
 

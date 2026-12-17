@@ -6,7 +6,7 @@ settings:
   probe_enabled: false
 backends:
   - name: rtx3090-router
-    url: http://192.0.2.66:8014
+    url: http://192.0.2.1:8014
     router: true
     vision: false
     np: 1

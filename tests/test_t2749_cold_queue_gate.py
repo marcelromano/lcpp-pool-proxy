@@ -332,7 +332,7 @@ _STATS = {
 
 _JOURNAL = """2026-12-06T01:27:25+0000 pool-proxy[1]: vaultcold: geracao v1-a demovida para v1-9 (1 bytes, drift)
 2026-12-06T01:30:00+0000 pool-proxy[1]: vaultcold: fila de escrita no teto (8 em voo, max_inflight=8); s9 cai no unlink()
-2026-12-06T02:00:00+0000 pool-proxy[1]: aiohttp.access 198.51.100.4 [06/Dec/2026:02:00:00 +0000] "POST /v1/chat/completions HTTP/1.1" 503 361 "-" "x"
+2026-12-06T02:00:00+0000 pool-proxy[1]: aiohttp.access 192.0.2.1 [06/Dec/2026:02:00:00 +0000] "POST /v1/chat/completions HTTP/1.1" 503 361 "-" "x"
 2026-12-06T13:30:00+0000 pool-proxy[1]: vaultcold: geracao v1-b em QUARENTENA (promote: sha256 divergente)
 """
 

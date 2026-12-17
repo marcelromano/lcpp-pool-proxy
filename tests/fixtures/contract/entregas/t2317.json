@@ -56,7 +56,7 @@
     "settings.units.products.inkling.models.0",
     "settings.units.scheduler.gpu_log_paths.rtx3090-inkling",
     "settings.units.scheduler.gpu_window_products.inkling.enabled",
-    "settings.units.scheduler.health_bridges.http://192.0.2.66:8011/health.engines.rtx3090-inkling"
+    "settings.units.scheduler.health_bridges.http://192.0.2.1:8011/health.engines.rtx3090-inkling"
   ],
   "removed": [
     {

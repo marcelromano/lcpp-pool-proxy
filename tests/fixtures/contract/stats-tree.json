@@ -93,6 +93,7 @@
       "healthy": "value",
       "last_ok_s": "value",
       "loading_s": "value",
+      "slotops_fenced": "value",
       "state": "value",
       "streak": "value"
     }

@@ -343,9 +343,9 @@ def _doc(**backup):
 
 def _leg(**kw):
     base = {'name': 'whisper-turbo-mi50', 'unit': 'u-mi50', 'host': 'root@mi50-host',
-            'service': 'whisper-turbo-mi50', 'url': 'http://192.0.2.65:8097',
+            'service': 'whisper-turbo-mi50', 'url': 'http://192.0.2.1:8097',
             'companion': 'amd-block-35b', 'setups': [], 'enabled': True,
-            'probe_url': 'http://192.0.2.167:8010/snapshot',
+            'probe_url': 'http://192.0.2.1:8010/snapshot',
             'min_free_mib': 2600, 'max_junction_c': 92}
     base.update(kw)
     return base

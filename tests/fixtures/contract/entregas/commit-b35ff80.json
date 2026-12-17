@@ -1,0 +1,12 @@
+{
+  "schema": "pool-entrega/2",
+  "entrega": "commit-b35ff80",
+  "base": "master 8feb63fef: deploy/config-t2318-combined.yaml",
+  "motivo": "F-937 (dono, 12/12): ativar o despacho do Qwen4 por pressão entre o par AMD e a 3090 (deploy e ativação autorizados após gate control-host e revisão agy).",
+  "rollback": "qwen4_pressure_balance: false (ou remover a chave) e redeploy do pool-proxy.",
+  "added": [
+    "settings.units.scheduler.qwen4_pressure_balance"
+  ],
+  "removed": [],
+  "changed": []
+}

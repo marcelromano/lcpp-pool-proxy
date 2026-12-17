@@ -393,6 +393,37 @@ async def _client(app):
     return client
 
 
+async def test_ordinary_setup_post_is_read_only_while_f864_owns_launch_lock(monkeypatch):
+    from types import SimpleNamespace
+    from pool_proxy.scheduler import SetupSwitchRefused
+
+    monkeypatch.setenv("POOL_SETUP_KEY", "setup-only")
+    sched, _park, _cfg = make_sched()
+    sched._f864_launch_lock = asyncio.Lock()
+    refusal = SetupSwitchRefused("cooperative_recovery_required", status=503)
+    sched.last_refusal = refusal
+    sched.unit_router = SimpleNamespace(pinned=True)
+    client = await _client(_app(sched))
+    headers = {"Authorization": "Bearer setup-only"}
+    try:
+        async with sched._f864_launch_lock:
+            # A no-op POST would still update `pinned` if admitted.
+            for setup in (sched.setup, "S-MIX"):
+                with pytest.raises(SetupSwitchRefused) as preflight:
+                    sched.preflight_setup_switch(setup)
+                assert preflight.value.status == 409
+                reply = await client.post("/pool/setup", headers=headers, json={"setup": setup})
+                assert reply.status == 409
+                assert (await reply.json())["error"]["reason"] == "cooperative_trial_active"
+            # Emulate an already accepted task starting after the lock was taken.
+            assert not await sched._run_setup_switch(sched.setup, "manual", pin=True)
+            assert sched.last_refusal is refusal
+            assert sched.unit_router.pinned is True and not sched._switch_tasks
+        assert sched.preflight_setup_switch(sched.setup)["noop"] is True
+    finally:
+        await client.close()
+
+
 async def test_pool_setup_endpoint_auth_e_agendamento(monkeypatch):
     monkeypatch.setenv("POOL_SETUP_KEY", "s3cr3t")
     sched, _park, _cfg = make_sched()

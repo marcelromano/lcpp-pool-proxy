@@ -1,0 +1,65 @@
+{
+  "schema": "module-size-ratchet/1",
+  "limits": {
+    "lines": 1000,
+    "bytes": 65536
+  },
+  "modules": {
+    "app.py": {
+      "lines": 1046,
+      "bytes": 56802
+    },
+    "coldcodec.py": {
+      "lines": 1083,
+      "bytes": 52264
+    },
+    "config/schema.py": {
+      "lines": 2132,
+      "bytes": 129149
+    },
+    "config/validate.py": {
+      "lines": 1978,
+      "bytes": 120091
+    },
+    "embed.py": {
+      "lines": 1022,
+      "bytes": 48530
+    },
+    "handoff.py": {
+      "lines": 1370,
+      "bytes": 71067
+    },
+    "kvtiers.py": {
+      "lines": 1539,
+      "bytes": 79032
+    },
+    "obs/metrics.py": {
+      "lines": 1951,
+      "bytes": 120805
+    },
+    "sessions.py": {
+      "lines": 1088,
+      "bytes": 54376
+    },
+    "slotops.py": {
+      "lines": 1109,
+      "bytes": 64919
+    },
+    "stt.py": {
+      "lines": 1569,
+      "bytes": 75966
+    },
+    "testjobs_runtime.py": {
+      "lines": 1156,
+      "bytes": 55007
+    },
+    "units.py": {
+      "lines": 2483,
+      "bytes": 120057
+    },
+    "vaultcold.py": {
+      "lines": 2299,
+      "bytes": 121933
+    }
+  }
+}
