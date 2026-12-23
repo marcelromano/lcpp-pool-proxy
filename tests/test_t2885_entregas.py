@@ -182,12 +182,14 @@ def test_as_contagens_do_catalogo_nao_mudaram_na_migracao():
     = S-COMFY-3090 com modular ACTIVE), total 707; F-936 P1 e A acrescentam uma
     folha cada (flag e base declarada), total 709; F-937 (commit-b35ff80) acrescenta 1
     (`scheduler.qwen4_pressure_balance`), total 710.
+    F-1146 (STT de 20/12) muda 2 folhas contra a viva do control-host (`companion` e `setups.0` da
+    perna 3090), entao as mudadas `live-CT-ID` vao de 15 a 17.
     Os outros cinco numeros (removidas/descartadas/mudadas) ficam congelados.
     """
     assert (len(acrescentadas()), len(removidas(base="live-t2275")),
             len(removidas(base="live-CT-ID")), len(descartadas()),
             len(mudancas(base="live-t2275")), len(mudancas(base="live-CT-ID"))) \
-        == (718, 8, 6, 6, 4, 15)  # F-964: seis folhas novas e novo escopo do canário
+        == (718, 8, 6, 6, 4, 17)  # F-964: seis folhas novas e novo escopo do canário
 
 
 # --------------------------------------------------- 3. promover entrega = escrever UM arquivo

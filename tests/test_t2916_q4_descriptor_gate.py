@@ -282,8 +282,8 @@ def test_as_duas_pontas_declaram_o_mesmo_perfil_especificativo():
     assert curto.handoff_preset == longo.handoff_preset
     assert curto.handoff_preset["spec-type"] == "draft-mtp"
     assert curto.handoff_state_format == longo.handoff_state_format
-    # e a `q4.env` do par entrega esse perfil (o wrapper do par liga `--spec-type draft-mtp`)
-    env = (ROOT / "containers" / "amd" / "hip-q4" / "q4.env").read_text(encoding="utf-8")
+    # e a `env-16.conf` do par entrega esse perfil (o wrapper do par liga `--spec-type draft-mtp`)
+    env = (ROOT / "containers" / "amd" / "hip-q4" / "env-16.conf").read_text(encoding="utf-8")
     assert "U_HIP_SPEC_TYPE=draft-mtp" in env
 
 
@@ -301,11 +301,11 @@ def test_validate_recusa_o_mesmo_contrato_com_preset_diferente(tmp_path):
 
 
 def test_o_preset_do_par_bate_com_o_qwen4_medido_e_nao_inventa_campo():
-    """`spec-type: draft-mtp` e' o UNICO campo novo; K/V/kv-unified continuam os do `q4.env`."""
+    """`spec-type: draft-mtp` e' o UNICO campo novo; K/V/kv-unified continuam os do `env-16.conf`."""
     cfg = cfgmod.load(str(COMBINED))
     longo = next(b for b in cfg.backends if b.name == LONGO)
     env = {}
-    for linha in (ROOT / "containers" / "amd" / "hip-q4" / "q4.env").read_text(
+    for linha in (ROOT / "containers" / "amd" / "hip-q4" / "env-16.conf").read_text(
             encoding="utf-8").splitlines():
         linha = linha.strip()
         if linha and not linha.startswith("#") and "=" in linha:

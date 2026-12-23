@@ -13,7 +13,7 @@ e SEMPRE devolver o 27B. Este processo e o unico que toca nos dois engines da 30
   * TTL + heartbeat: se o pool-proxy morrer no meio, o 27B volta sozinho;
   * falha ao devolver o 27B nao e silenciosa: arquivo de alarme + retentativa em background.
 
-API (bearer key, /etc/servico.env
+API (bearer key, /etc/example/env-03.conf):
   GET  /health                      estado resumido (sempre 200; `ok` diz se o 27B esta de pe)
   GET  /state                       estado detalhado + ultimos eventos do ledger
   POST /open    {request_id, ttl_s} abre a janela (para o 27B, sobe o 35B de prefill)
@@ -69,7 +69,7 @@ CFG = {
     "key": _env("CTL_KEY", ""),
     "prod_unit": _env("PROD_UNIT", "nvidia-ik"),
     "prod_url": _env("PROD_URL", "http://127.0.0.1:8001").rstrip("/"),
-    "prod_key_file": _env("PROD_KEY_FILE", "/etc/servico.env"),
+    "prod_key_file": _env("PROD_KEY_FILE", "/etc/example/env-05.conf"),
     "prod_key_var": _env("PROD_KEY_VAR", "NVIDIA_ENGINE_API_KEY"),
     "prod_model_path": _env("PROD_MODEL_PATH", ""),
     "prod_np": _envi("PROD_NP", 2),
@@ -583,7 +583,7 @@ class Control:
         return round((self.io.monotonic() - t0) * 1000, 1)
 
     def link_snapshot(self, filename):
-        """Mesmo tmpfs entre 221/220: hardlink do snapshot salvo pela origem para o diretorio
+        """Mesmo tmpfs entre rtx3090-host/mi50-host: hardlink do snapshot salvo pela origem para o diretorio
         do preset do destino (o engine resolve `slot_save_path + filename`)."""
         src_dir = self.cfg["prefill_save_dir"]
         dst_dir = self.cfg["target_link_dir"]

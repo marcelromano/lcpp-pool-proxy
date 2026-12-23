@@ -17,6 +17,10 @@ from ..obs import request_log
 from ..poolplan import PLAN_PATH
 from ..stt import OPENAI as STT_OPENAI, LEGACY as STT_LEGACY
 
+#: F-1139: prefixo registrado por `media/service.py::add_routes`. Essas rotas nao tem chave
+#: propria e algumas sobem engine/placa; por isso NAO entram na isencao do prefixo `/pool/`.
+MEDIA_PATH_PREFIX = "/pool/media/"
+
 
 class EndpointsMixin:
     #: ---- middlewares ---------------------------------------------------
@@ -64,13 +68,26 @@ class EndpointsMixin:
 
     @web.middleware
     async def _client_auth(self, request: web.Request, handler):
-        """Exige `Authorization: Bearer <chave>` se settings.client_key_env estiver definido (exceto /health)."""
+        """Exige `Authorization: Bearer <chave>` se settings.client_key_env estiver definido.
+
+        `/health` e' sempre aberto; o prefixo `/pool/` tem chave por handler (exceto
+        `/pool/plan`, que usa a do cliente), mas `/pool/media/*` usa a do cliente e e'
+        recusado com 403 quando nenhuma chave de cliente foi configurada (F-1139).
+        """
         env = self.cfg.settings.client_key_env
         # t1762/D7: o endpoint de jobs de teste tem chave PROPRIA (header x-pool-test-token);
         # nao aceita a chave do pool e nao e liberado por ela.
         # t2876/L3: `/pool/plan` e' LEITURA e nasce com a MESMA auth do `/stats` (a chave do
         # pool) — e' a excecao declarada ao prefixo `/pool/`, que tem uma chave por verbo.
-        if request.path.startswith("/pool/") and request.path != PLAN_PATH:
+        if request.path.startswith(MEDIA_PATH_PREFIX):
+            # F-1139: fail-closed. Sem `client_key_env` configurado as rotas de midia ficam
+            # inalvegaveis (403) em vez de herdarem a isencao do prefixo `/pool/`: ligar
+            # `media.enabled` nao pode abrir TTS/STT/Comfy na placa sem autenticacao.
+            if not env:
+                return web.json_response(
+                    {"error": {"message": "media endpoints require settings.client_key_env"}},
+                    status=403)
+        elif request.path.startswith("/pool/") and request.path != PLAN_PATH:
             return await handler(request)
         if env and request.path != "/health":
             want = os.environ.get(env, "")

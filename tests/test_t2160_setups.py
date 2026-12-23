@@ -156,10 +156,10 @@ def make_cfg(*, actuator: dict | None = None, modes_over: dict | None = None):
                 "actuator": actuator if actuator is not None else {
                     "enabled": True,
                     "engines": {
-                        "rtx3090-27b": {"host": "engine-221", "unit": "nvidia-ik"},
-                        "rtx3090-35b": {"host": "engine-221", "unit": "nvidia-ik-35b"},
-                        "rx-27b": {"host": "engine-229", "unit": "u-rx-27b"},
-                        "amd-block-35b": {"host": "engine-229", "unit": "u-hip-35b"},
+                        "rtx3090-27b": {"host": "engine-rtx3090", "unit": "nvidia-ik"},
+                        "rtx3090-35b": {"host": "engine-rtx3090", "unit": "nvidia-ik-35b"},
+                        "rx-27b": {"host": "engine-rx", "unit": "u-rx-27b"},
+                        "amd-block-35b": {"host": "engine-rx", "unit": "u-hip-35b"},
                     },
                 },
                 "handoff": {"enabled": True, "min_tokens": 8192, "state_version": 4,
@@ -206,10 +206,10 @@ def test_config_has_three_setups_and_actuator():
     assert units.default_mode == "S-AG"
     assert units.actuator.enabled is True
     assert {k: (v.host, v.unit) for k, v in units.actuator.engines.items()} == {
-        "rtx3090-27b": ("engine-221", "nvidia-ik"),
-        "rtx3090-35b": ("engine-221", "nvidia-ik-35b"),
-        "rx-27b": ("engine-229", "u-rx-27b"),
-        "amd-block-35b": ("engine-229", "u-hip-35b"),
+        "rtx3090-27b": ("engine-rtx3090", "nvidia-ik"),
+        "rtx3090-35b": ("engine-rtx3090", "nvidia-ik-35b"),
+        "rx-27b": ("engine-rx", "u-rx-27b"),
+        "amd-block-35b": ("engine-rx", "u-hip-35b"),
     }
     assert "35b" in [p.product for p in units.modes["S-35N"].placements]
 
@@ -240,7 +240,7 @@ def test_actuator_argv_substitui_sem_shell():
     assert act.enabled is True
     assert act.argv("start", "rtx3090-35b") == [
         "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
-        "engine-221", "unit", "start", "nvidia-ik-35b",
+        "engine-rtx3090", "unit", "start", "nvidia-ik-35b",
     ]
     assert act.argv("stop", "amd-block-35b")[-3:] == ["unit", "stop", "u-hip-35b"]
     assert act.argv("start", "amd-block-27b") is None       # backend sem engine mapeada

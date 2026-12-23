@@ -14,7 +14,7 @@
 #     1. no backend JÁ EXISTENTE `rtx3090-inkling-long` (lista `backends:`), as quatro folhas de handoff;
 #     2. em `settings.units.handoff.per_product`, o contrato do produto `inkling-long` (v5);
 #     3. FORA do pool (deploy do coordenador, não desta tarefa): o EnvironmentFile da unit
-#        `/etc/servico.env passa a levar `--slot-operation-owner proxy --slot-operation-engine-id
+#        `/etc/example/env-08.conf` passa a levar `--slot-operation-owner proxy --slot-operation-engine-id
 #        rtx3090-inkling-long` no `NVIDIA_IK_EXTRA_ARGS` (o `--slot-save-path /kvslots/handoff` já está lá).
 #
 # POR QUE ATRÁS DE FLAG / POR QUE A ORDEM IMPORTA

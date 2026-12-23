@@ -120,15 +120,24 @@ settings:
       unit: u-3090
       service: whisper-turbo
       # t2474: companheiro na MESMA placa — com ele em voo a perna recusa (como hoje).
-      companion: rtx3090-27b
+      # 20/12: sob S-Q4 o companheiro real e' o Qwen4 da 3090 (rtx3090-27b fica parado e
+      # `unavailable` recusaria a perna para sempre); rtx3090-q4 proofado no ticket
+      # whisper-q5-coexist (q5_0 ~1,1 GiB de pico ao lado do Qwen4, mesmo PID, health 200).
+      companion: rtx3090-q4
       # t2474: setups em que a perna pode rodar (`[]` = sem gate de setup).
+      # 20/12: apenas S-Q4 — o validador exige que CADA setup listado coloque o companheiro
+      # (rtx3090-q4) na unit da perna (u-3090); o S-MIX coloca o 27B, nao o q4 (rc=22 no
+      # parser do destino). Sob S-MIX a perna fica sem gate e cai no CPU (piso). Production
+      # atual e' S-Q4. Rollback: `setups: []` (sem gate de setup).
       setups:
-      - S-MIX
+      - S-Q4
       # t2474: TTL curto do sidecar (a política do idle é a da t2471/D-02, abaixo).
       idle_s: 120
       # t2471/D-02: o sidecar quente não é derrubado por ociosidade — é a janela que precisa
       # da VRAM. `idle_max_s` é o teto absoluto de segurança (o `fence` da troca de setup
       # continua derrubando na hora). Rollback: `idle_policy: idle` (comportamento da t2441).
+      # 20/12: mantido `window` (test_t2471 fixa o contrato); coexistência q5+Qwen4 provada
+      # no ticket whisper-q5-coexist (~1,1 GiB de pico, Qwen4 intacto).
       idle_policy: window
       # t2474: teto absoluto do sidecar quente (1800 s = 30 min).
       idle_max_s: 1800
@@ -143,12 +152,12 @@ settings:
       wait_busy_s: 10
       # t2447: o CPU corre em paralelo com a espera e é entregue no instante do prazo.
       hedge: true
-      # t2480/F-219: alerta de folga da placa do COMPANHEIRO com o sidecar quente. 4096 MiB é
-      # o mesmo `WHISPER_MIN_FREE_MIB` da unit do rtx3090-host: abaixo dele o próximo `start` do
-      # sidecar falharia (e o 27B pode estar a caminho do OOM). Só observa
-      # (`pool_stt_leg_warm_vram_low` no `/metrics` + warning no journal), não derruba nada.
+      # t2480/F-219: alerta de folga da placa do COMPANHEIRO com o sidecar quente. 20/12:
+      # 3 000 MiB (mesmo piso de subida da unit q5) — sob S-Q4 a 3090 tem ~3 400 MiB livres
+      # com o Qwen4 vivo; 4 096 geraria aviso permanente. Só observa (`pool_stt_leg_warm_vram_low`
+      # no `/metrics` + warning no journal), não derruba nada.
       # Rollback: `warm_min_free_mib: 0` (ou tirar a folha) + restart.
-      warm_min_free_mib: 4096
+      warm_min_free_mib: 3000
     # 2a perna: MI50 do mi50-host, SÓ quando a 3090 recusa/está fora. A placa é emprestada do
     # 35B do rx-host: TTL curto e portão de VRAM/junção próprios (t2474).
     backup:
@@ -187,7 +196,7 @@ settings:
   # embedder de GPU nao cabe quando o 35B ocupa a 3090 (`S-35N`, ~0,7 GiB livres): o pool
   # roteia por TAMANHO (`max_input_tokens` = `-ub` da unit) e por RECUSA (janela/`busy`/
   # portao/setup/start) para a CPU. Sem as duas units no rtx3090-host (allowlist do `engine-ctl` do
-  # 221) o produto fica em `start_failed` e enche o canal de alerta.
+  # rtx3090-host) o produto fica em `start_failed` e enche o canal de alerta.
   # O bloco e' o MESMO conteudo de `deploy/embed-on-demand.snippet.yaml` (comparado folha a
   # folha em `tests/test_t2654_embed.py`).
   embed:
@@ -228,7 +237,7 @@ settings:
         name: bge-m3-cpu
         url: http://192.0.2.1:8198
         host: root@rtx3090-host
-        unit: cpu-221
+        unit: cpu-rtx3090
         service: bge-m3-embed-cpu
         device: cpu
         companion: ''
@@ -255,7 +264,7 @@ settings:
   # t2992 (F-106t): VOZ sob demanda pelo pool — E1 do desenho `midia-pool-impl-20261210`.
   # ComfyUI (E2/E3) fica FORA de proposito: sem `products.imagem`, sem `comfyui-pool@*`
   # ligado, nenhum workflow e' aceito. O pool e' o dono do lease de UM backend de voz
-  # (`estudio-voz-lease@<backend>` no estudio (226), oneshot NUNCA enabled) e o estudio-voz so'
+  # (`estudio-voz-lease@<backend>` no estudio (estudio-host), oneshot NUNCA enabled) e o estudio-voz so'
   # carrega o backend com o lease (ou com a janela manual `voz`, caminho antigo da E5).
   #
   # `cards.u-3090: 4600` = teto do que a midia pode prometer na 3090 DIVIDIDA com o LLM
@@ -564,7 +573,7 @@ settings:
       # t2851: produto do setup `S-Q4` (Qwen4 35B-A3B GSQ-RCO IQ3_XXS + cabeca MTP de 07/12,
       # `--spec-draft-n-max 3`; pacote `containers/amd/hip-q4/`). `ctx_min` e' o ctx POR SLOT
       # real da engine (`-c 524288 -np 2 --no-kv-unified` = 262 144/slot). NAO reduzir: e' o
-      # contrato por request que o `q4.env` entrega.
+      # contrato por request que o `env-16.conf` entrega.
       qwen4:
         # F-792: mesmo contexto por slot nas duas pontas, com np 1 na 3090 e np 2 no par.
         ctx_min: 262144
@@ -598,7 +607,7 @@ settings:
         # A allowlist do `engine-ctl` do rtx3090-host tem de casar (`scripts/engine-ctl.sh`).
         rtx3090-inkling: {host: root@rtx3090-host, unit: nvidia-ik-inkling}
         # t2811: engine do PERFIL LONGO (2×262 144/slot, `--kvq`). Unit propria
-        # (`nvidia-ik-inkling-long`), env proprio (`/etc/servico.env e
+        # (`nvidia-ik-inkling-long`), env proprio (`/etc/example/env-08.conf`) e
         # `Conflicts=` com as outras tres da :8001 — o atuador ordena stop -> start.
         rtx3090-inkling-long: {host: root@rtx3090-host, unit: nvidia-ik-inkling-long}
         # t2916: a ponta CURTA do Qwen4 (setup `S-Q4`). A allowlist do `engine-ctl` do rtx3090-host
@@ -1020,7 +1029,7 @@ settings:
         # ROLLBACK DECLARADO (o 27B NAO sai do repo nem do CT):
         #   1. no pool: devolver a folha deste modo para
         #      `- {product: "27b", backend: rtx3090-27b, units: [u-3090], model: mi50-27b, ctx: 131072}`
-        #      (o backend `rtx3090-27b`, a unit `nvidia-ik` e o env `/etc/servico.env continuam
+        #      (o backend `rtx3090-27b`, a unit `nvidia-ik` e o env `/etc/example/env-04.conf` continuam
         #      intactos: nada nesta tarefa os toca);
         #   2. na 3090: `systemctl stop nvidia-ik-q4` (o atuador do proximo setup sobe o que o modo
         #      declarar) e, se o `S-MIX` for o setup desejado, `POST /pool/setup S-MIX` sobe a
@@ -1575,7 +1584,7 @@ backends:
   # t2216: np 2 (era 4) — o np4/c196608 da t2196 morreu por OOM do cgroup do rx-host com 2
   # sessoes pelo pool (t2213 §4.4). Com np 2 e `U_FN_CTX=98304` o ctx/KV POR SLOT nao muda
   # (49 152) e o KV total cai de 4 735 para ~2 397 MiB; `--cache-ram` 4096 e margem de arena
-  # 22 528 MiB fecham o orcamento de RAM (ver containers/amd/rx-flashnext/flashnext.env).
+  # 22 528 MiB fecham o orcamento de RAM (ver env-17.conf).
   url: http://192.0.2.1:8003
   key_env: POOL_KEY_RX
   vision: false
@@ -1857,7 +1866,7 @@ backends:
   # t2852/F-693 — CONTRATO DE ESTADO DA FAMILIA `inkling-long` (aplicado em 08/12, junto com a
   # promocao do `libllama 5dc9d8c8` sobre o payload t2849 e as duas flags
   # `--slot-operation-owner proxy --slot-operation-engine-id rtx3090-inkling-long` no
-  # /etc/servico.env Ate a t2841 este bloco NAO declarava handoff de proposito
+  # /etc/example/env-08.conf). Ate a t2841 este bloco NAO declarava handoff de proposito
   # (a familia respondia 501 em `/slot-operations`) e a sessao voltava FRIA na troca de perfil.
   #
   # O que mudou, medido: (a) os dois payloads do rtx3090-host SEMPRE tiveram as flags
@@ -1899,12 +1908,12 @@ backends:
   # `--mmproj` os dois pedidos dao HTTP 500 (o corpo do RCO nao tem torre de visao). O mesmo
   # argv com o projetor NAO muda a cadeia de texto (`dec512b` sha `039ac2c9…` nos tres bracos =
   # o sha do produto sem projetor na t2848) nem o passo (112,57 tok/s = o numero da t2848).
-  # O `q4.env` entrega `U_HIP_MMPROJ_GPU=0` (projetor na CPU): ZERO de VRAM (RX fica nos 15 918
+  # O `env-16.conf` entrega `U_HIP_MMPROJ_GPU=0` (projetor na CPU): ZERO de VRAM (RX fica nos 15 918
   # MiB do preset sem projetor) e a latencia medida e' MENOR que na placa (2,08/5,16 s, com o
   # init do `mtmd` na 1a imagem, e +1 108 MiB na RX: 17 026). Imagem multi-tile nao foi medida
-  # — o knob e' aquela folha do `q4.env`.
+  # — o knob e' aquela folha do `env-16.conf`.
   vision: true
-  # ctx POR SLOT: `-c 524288 -np 2 --no-kv-unified` = 262 144/slot (o que o `q4.env` declara e
+  # ctx POR SLOT: `-c 524288 -np 2 --no-kv-unified` = 262 144/slot (o que o `env-16.conf` declara e
   # o que a cerimonia da t2848 mediu). O pool compara prompt+max_tokens com este numero.
   ctx_max: 262144
   np: 1
@@ -1942,11 +1951,11 @@ backends:
   # `unif/g6` entrar (com o patch de state-layout, se o dono quiser a prova de layout), esta
   # folha muda de valor junto com o `/props` medido — e' a folha de identidade do par.
   #
-  # `handoff_preset` = o do `q4.env` (K `q8_0`, V `q4_0`, `--no-kv-unified`; `-ctxcp 0` porque o
+  # `handoff_preset` = o do `env-16.conf` (K `q8_0`, V `q4_0`, `--no-kv-unified`; `-ctxcp 0` porque o
   # `create_checkpoint` do `qwen4exp` da illegal memory access, `t2682`). O destino exige que o
   # preset do modelo carregado declare cada opcao (`handoff.py:489`).
   #
-  # t2916: `spec-type: draft-mtp` entra no preset DECLARADO (o `q4.env` entrega
+  # t2916: `spec-type: draft-mtp` entra no preset DECLARADO (o `env-16.conf` entrega
   # `U_HIP_SPEC_TYPE=draft-mtp` com `U_HIP_DRAFT_N_MAX=3`) e `handoff_require_descriptor: true`
   # passa a comparar o `state_layout_descriptor` das duas pontas antes do POST: e' nele que o
   # perfil especulativo aparece (`rs_seq=3;rs_replay=1`) e e' ele que muda quando uma ponta sobe

@@ -12,7 +12,7 @@ Tudo aqui é CPU: sem GPU, sem ssh, sem deploy. O que este módulo prova:
    (o `/models` é o mesmo mount nos três CTs, então o caminho é literalmente igual), o MESMO
    `handoff_preset` (`K q8_0`, `V q4_0`, `--no-kv-unified`) e o MESMO `handoff_state_format` —
    sem isso o `contract_for`/`compare_layout` recusa antes do POST;
-2. **o preset declarado é o do `q4.env` que a engine do par recebe** (a config não pode prometer
+2. **o preset declarado é o do `env-16.conf` que a engine do par recebe** (a config não pode prometer
    um KV que o wrapper não entrega) e o env é DENSO: nenhuma variável de kvq;
 3. **o contrato declarado casa com o `/props` MEDIDO** do binário promovido do par
    (`/opt/fork-unif-g6-t2856`, fixture `fixtures/state-contract-qwen4-hip-t2856.json`):
@@ -111,11 +111,11 @@ def test_a_prova_de_identidade_do_engine_fica_desligada_ate_a_janela_pareada():
 
 
 # ---------------------------------------------------------------------------
-# 2. o preset declarado é o do `q4.env` (e o env é denso)
+# 2. o preset declarado é o do `env-16.conf` (e o env é denso)
 # ---------------------------------------------------------------------------
 
 
-def _env(nome: str = "q4.env") -> dict[str, str]:
+def _env(nome: str = "env-16.conf") -> dict[str, str]:
     out: dict[str, str] = {}
     for linha in (Q4 / nome).read_text(encoding="utf-8").splitlines():
         linha = linha.strip()
@@ -145,11 +145,11 @@ def test_o_preset_declarado_e_o_que_o_wrapper_do_par_entrega():
 
 def test_o_env_do_par_e_denso_nao_tem_kvq():
     """Sem `--kvq` em HIP: o Qwen4 recusa o modo e o caminho é denso->denso de propósito."""
-    texto = (Q4 / "q4.env").read_text(encoding="utf-8")
+    texto = (Q4 / "env-16.conf").read_text(encoding="utf-8")
     for linha in texto.splitlines():
         if linha.strip().startswith("#"):
             continue
-        assert "KVQ" not in linha.upper(), f"o q4.env não pode ligar kvq: {linha!r}"
+        assert "KVQ" not in linha.upper(), f"o env-16.conf não pode ligar kvq: {linha!r}"
     wrapper = (Q4 / "exec-q4.sh").read_text(encoding="utf-8")
     ligados = [l for l in wrapper.splitlines()
                if "--kvq" in l and not l.lstrip().startswith("#")]
@@ -296,13 +296,13 @@ def test_os_checkpoints_ficam_no_default_porque_sao_eles_que_reusam_o_prefixo():
     * default (32): repetido 8,2 s e pós-restore 8,0 s com `prompt_n 4` contra 40,8 s frio —
       o prefixo volta sem re-prefill, que é o critério da fase-0.
 
-    Logo o `q4.env` não pode desligar checkpoints e o wrapper não pode fixar `0`: o crash de
+    Logo o `env-16.conf` não pode desligar checkpoints e o wrapper não pode fixar `0`: o crash de
     `create_checkpoint` (t2682) não se aplica ao build promovido (t2856) — o default é o que a
     produção usa hoje.
     """
     env = _env()
     valor = env.get("U_HIP_CTX_CHECKPOINTS")
-    assert valor in (None, ""), f"q4.env desliga/força checkpoints: {valor!r}"
+    assert valor in (None, ""), f"env-16.conf desliga/força checkpoints: {valor!r}"
     wrapper = (Q4 / "exec-q4.sh").read_text(encoding="utf-8")
     zero = [l for l in wrapper.splitlines()
             if "--ctx-checkpoints" in l and not l.lstrip().startswith("#")]

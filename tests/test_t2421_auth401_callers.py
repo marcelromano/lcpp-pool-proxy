@@ -278,7 +278,7 @@ def test_mode_manager_epoch_is_declared_unknown_until_the_app_wires_it():
 
 # ------------------------------------------------------ swap35: o par origem/destino
 class SwapCtl(FakeCtl):
-    """`CtlClient` falso: o `/engine` vem pelo ctl do prefill (loopback no 221)."""
+    """`CtlClient` falso: o `/engine` vem pelo ctl do prefill (loopback no rtx3090-host)."""
 
     def __init__(self, **kw):
         super().__init__(**kw)

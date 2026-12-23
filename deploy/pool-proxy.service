@@ -5,7 +5,7 @@ Wants=network-online.target
 
 [Service]
 Type=exec
-EnvironmentFile=/etc/servico.env
+EnvironmentFile=/etc/example/env-01.conf
 ExecStart=/opt/pool-proxy/.venv/bin/python -m pool_proxy -c /opt/pool-proxy/deploy/config-park.yaml
 WorkingDirectory=/opt/pool-proxy
 Restart=on-failure

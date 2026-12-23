@@ -549,7 +549,7 @@ backends:
   # t2216: np 2 (era 4) — o np4/c196608 da t2196 morreu por OOM do cgroup do rx-host com 2
   # sessoes pelo pool (t2213 §4.4). Com np 2 e `U_FN_CTX=98304` o ctx/KV POR SLOT nao muda
   # (49 152) e o KV total cai de 4 735 para ~2 397 MiB; `--cache-ram` 4096 e margem de arena
-  # 22 528 MiB fecham o orcamento de RAM (ver containers/amd/rx-flashnext/flashnext.env).
+  # 22 528 MiB fecham o orcamento de RAM (ver env-17.conf).
   url: http://192.0.2.1:8003
   key_env: POOL_KEY_RX
   vision: false

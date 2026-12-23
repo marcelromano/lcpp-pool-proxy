@@ -48,7 +48,9 @@ backends:
     vision: true
 ```
 
-`config.example.yaml` is a working starting point with the most common blocks commented out.
+`config.example.yaml` is a minimal valid example: two direct engines, a few routing settings
+and one commented router backend. Optional blocks (`units`, `scheduler`, `vault`, `stt`,
+`embed`, `media`, `testjobs`) are not shown there; see the sections below for each of them.
 
 ---
 
@@ -212,13 +214,19 @@ A política preserva a afinidade quando o KV residente paga a espera estimada, c
 | `schema_normalize` | `true` | Repair tool/response JSON Schemas before forwarding. `false` = one-key rollback. |
 | `schema_minmax_cap` | `1000` | Clamp for `minItems`/`maxItems` style bounds the engine cannot convert. |
 | `model_body_defaults` | `{}` | Per-model body defaults injected with `setdefault` (client always wins). |
-| `client_key_env` | `""` | Name of the env var holding the bearer key clients must present. Empty = no client auth. |
+| `client_key_env` | `""` | Name of the env var holding the bearer key clients must present. Empty = no client auth on most routes; `/pool/media/*` refuses with `403` instead (F-1139). |
 | `nontext_enabled` | `false` | Enable `/v1/embeddings` and `/v1/ocr` proxying. |
 | `nontext_routes` | `{}` | Route → upstream configuration for non-text products. |
 | `nontext_wait_s`, `nontext_max_queue` | `600`, `32` | Wait and queue bounds for non-text work. |
 | `contention_handoff` | `false` | Enable the hot/contention handoff (keeps a conversation on its slot). |
 | `contention_disable_file` | `<state>/contention.disabled` | File kill switch for it; its presence disables the feature. |
 | `contention_slot_sticky` | `true` | Next turn inherits the conversation's slot instead of the LRU slot. |
+
+With `settings.media.enabled: true`, set `client_key_env` to a real environment variable:
+all five `/pool/media/*` routes use the client key and fail closed with
+`403` with an explicit JSON error while it is empty. The other `/pool/*` routes keep
+their own handler keys, and `/pool/plan` keeps the client key. See the
+[authentication-by-route table](../SECURITY.md#authentication-by-route).
 
 ## `settings` — cold handoff (27B shape)
 
@@ -608,7 +616,7 @@ afirmando que o slot não tem KV (evicção do `--cache-ram`, restore que não r
 troca de epoch). Antes isso era tratado como "sem leitura" e o despejo tentava salvar o slot
 vazio: journal `sem_tokens (kv_vazio: …)` a cada troca de slot do 27B e, no caminho do despejo,
 `park_failed` → 503 num pedido que só precisava seguir frio. Agora o slot é liberado sem save
-(`pool_scheduler_virtual_eviction{result="discarded",reason="empty"}`,
+(`pool_scheduler_virtual_evictions_total{result="discarded",reason="empty"}`,
 `/stats.scheduler.virtual_slots.stats.discarded_empty`) e o `/slots` conhecido-vazio **não** entra
 mais no fallback do registro. A leitura só acontece com `min_park_tokens > 0`; com `0` (rollback)
 o caminho é o anterior (sem `/slots` no despejo).

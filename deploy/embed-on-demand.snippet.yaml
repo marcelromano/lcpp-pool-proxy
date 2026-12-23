@@ -90,7 +90,7 @@ settings:
         name: bge-m3-cpu
         url: http://192.0.2.1:8198    # rtx3090-host, :8198 (mesmo GGUF, sem placa)
         host: root@rtx3090-host
-        unit: cpu-221                    # nome lógico (a perna não disputa placa)
+        unit: cpu-rtx3090                    # nome lógico (a perna não disputa placa)
         service: bge-m3-embed-cpu        # unit PRÓPRIA (scripts/openviking/)
         device: cpu
         companion: ""                    # sem placa compartilhada

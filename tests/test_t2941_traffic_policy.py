@@ -633,9 +633,9 @@ def make_cfg(traffic: dict) -> cfgmod.Config:
                 b["handoff_model_path"] = gguf
                 b["handoff_gguf_path"] = gguf
     raw["settings"]["units"]["actuator"] = {"enabled": True, "engines": {
-        "rtx3090-27b": {"host": "engine-221", "unit": "nvidia-ik"},
-        "rx-27b": {"host": "engine-229", "unit": "u-rx-27b"},
-        "amd-block-35b": {"host": "engine-229", "unit": "u-hip-35b"},
+        "rtx3090-27b": {"host": "engine-rtx3090", "unit": "nvidia-ik"},
+        "rx-27b": {"host": "engine-rx", "unit": "u-rx-27b"},
+        "amd-block-35b": {"host": "engine-rx", "unit": "u-hip-35b"},
     }}
     return cfgmod.from_dict(raw)
 

@@ -1,6 +1,6 @@
 """Fiacao do executor de GPU co-localizado no pool (t1767).
 
-O executor de verdade fica no mi50-host/221; aqui ele e um servico aiohttp em processo que reproduz o
+O executor de verdade fica no mi50-host/rtx3090-host; aqui ele e um servico aiohttp em processo que reproduz o
 contrato (`/health`, `/v1/jobs`, log, abort). Nada toca rede externa nem `/opt`: o que se prova e
 que o pool (a) so admite job de GPU com executor de pe e fila do `gpu-run` livre, (b) manda o
 comando/budget/resume certos, (c) streama o log, (d) preempta pelo executor e retoma com

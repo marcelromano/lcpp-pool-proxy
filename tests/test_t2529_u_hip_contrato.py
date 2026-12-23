@@ -26,7 +26,7 @@ O que FICA no arquivo do produto (nao e' duplicata: e' contrato so' daquele prod
 * 35B (`tests/test_t2143_u_hip_35b.py`): a config do pool `S-MIX`/`config-units-hip35b.yaml`,
   o piso de ctx 380 000, `ctx` por slot em todos os configs AMD e o `U_HIP_PP_OFF`;
 * 27B (`tests/test_t2179_hip27b.py`): a proposta de setup `S-AG`, atuador/ponte de saude,
-  contrato v4 do backend `amd-block-27b`, slot-ops (`27b.slotops.env` + drop-in) e o `-ts`
+  contrato v4 do backend `amd-block-27b`, slot-ops (`env-13.conf` + drop-in) e o `-ts`
   explicito.
 """
 from __future__ import annotations

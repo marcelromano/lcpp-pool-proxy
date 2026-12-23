@@ -78,9 +78,9 @@ def make_cfg(load: dict | None = None, *, sobre: dict | None = None) -> cfgmod.C
         },
         "modes": _modes(),
         "actuator": {"enabled": True, "engines": {
-            "rtx3090-27b": {"host": "engine-221", "unit": "nvidia-ik"},
-            "rx-27b": {"host": "engine-229", "unit": "u-rx-27b"},
-            "amd-block-35b": {"host": "engine-229", "unit": "u-hip-35b"},
+            "rtx3090-27b": {"host": "engine-rtx3090", "unit": "nvidia-ik"},
+            "rx-27b": {"host": "engine-rx", "unit": "u-rx-27b"},
+            "amd-block-35b": {"host": "engine-rx", "unit": "u-hip-35b"},
         }},
         "handoff": {"enabled": True, "min_tokens": 8192, "state_version": 4,
                     "cache_type_k": "q8_0", "cache_type_v": "q4_0"},

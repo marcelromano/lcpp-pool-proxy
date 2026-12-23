@@ -1,0 +1,428 @@
+openapi: 3.0.3
+info:
+  title: pool-proxy
+  version: "1.0.0"
+  description: >
+    One OpenAI-compatible front door for a bench of llama-server engines. The proxy
+    admits, routes and manages KV residency; the engines generate. Test-job and media
+    routes exist only when their configuration blocks are enabled. The client bearer
+    key is optional on most routes and mandatory on every `/pool/media/*` operation.
+servers:
+  - url: http://localhost:8100
+security:
+  - clientKey: []
+tags:
+  - name: inference
+  - name: observation
+  - name: maintenance
+  - name: testjobs
+  - name: media
+paths:
+  /v1/chat/completions:
+    post:
+      tags: [inference]
+      summary: Chat turn admitted by the pool
+      description: >
+        The request body is passed upstream with `id_slot` injected and `cache_prompt`
+        forced to true in the default `slot_pick: proxy` mode.
+      operationId: chat
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChatRequest'
+      responses:
+        "200": {description: Engine response (JSON or text/event-stream)}
+        "400": {description: Invalid JSON}
+        "404": {description: Explicit nontext mode without a route}
+        "503": {$ref: '#/components/responses/NotReady'}
+  /v1/embeddings:
+    post:
+      tags: [inference]
+      summary: Embeddings (on-demand embedder or nontext passthrough)
+      operationId: embeddings
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, required: [model, input]}
+      responses:
+        "200": {description: Vectors}
+        "404": {description: Nontext model or route not configured}
+        "429": {description: Embedder queue full}
+        "502": {description: Dimension mismatch}
+        "503": {$ref: '#/components/responses/NotReady'}
+  /v1/ocr:
+    post:
+      tags: [inference]
+      summary: Nontext passthrough for OCR
+      operationId: ocr
+      responses:
+        "200": {description: Product result}
+        "404": {description: Nontext disabled or route not declared}
+  /v1/audio/transcriptions:
+    post:
+      tags: [inference]
+      summary: Speech to text
+      operationId: stt
+      responses:
+        "200": {description: Transcription}
+        "503": {$ref: '#/components/responses/NotReady'}
+  /inference:
+    post:
+      tags: [inference]
+      summary: Speech to text (legacy route)
+      operationId: sttLegacy
+      responses:
+        "200": {description: Transcription}
+  /v1/models:
+    get:
+      tags: [observation]
+      summary: Advertised models
+      operationId: models
+      responses:
+        "200":
+          description: OpenAI-style list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  object: {type: string, example: list}
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: {type: string}
+                        object: {type: string}
+                        owned_by: {type: string}
+  /health:
+    get:
+      tags: [observation]
+      summary: Readiness probe (always open)
+      description: >
+        Returns 200 when a backend is healthy; 503 when none is ready, startup has not
+        finished, or the KV tier worker reported a last error.
+      operationId: health
+      security: []
+      responses:
+        "200": {description: At least one healthy backend}
+        "503": {description: Starting, KV tier worker error, or no backend up}
+  /metrics:
+    get:
+      tags: [observation]
+      summary: Prometheus text exposition
+      operationId: metrics
+      responses:
+        "200":
+          description: pool_* series
+          content:
+            text/plain: {}
+  /stats:
+    get:
+      tags: [observation]
+      summary: JSON snapshot of the pool
+      operationId: stats
+      parameters:
+        - {name: recent, in: query, schema: {type: integer, default: 20, maximum: 100}}
+      responses:
+        "200":
+          description: >
+            Blocks for drain, health, flags, units, scheduler, seats, STT, embed,
+            tiers, phases, budget and startup.
+  /slots:
+    get:
+      tags: [observation]
+      summary: Per-session residency
+      operationId: slots
+      responses:
+        "200": {description: "Sessions with resident=vram|host|absent and a board snapshot"}
+        "503": {$ref: '#/components/responses/NotReady'}
+  /pool/drain:
+    post:
+      tags: [maintenance]
+      summary: Drain one backend
+      description: >
+        The `/pool/` prefix is not an authentication boundary. This handler checks its
+        own key. The client bearer key is not accepted here.
+      operationId: drain
+      security: [{drainKey: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                backend: {type: string}
+                engine_id: {type: string}
+                ttl_s: {type: number, default: 3600}
+                wait_s: {type: number, default: 300}
+      responses:
+        "200": {description: Drained}
+        "400": {description: Invalid request}
+        "401": {description: Missing or wrong drain key}
+        "409": {description: Not drained before the deadline; blockers listed in the body}
+  /pool/resume:
+    post:
+      tags: [maintenance]
+      summary: Hand a board back to the pool
+      operationId: resume
+      security: [{drainKey: []}]
+      responses:
+        "200": {description: Resumed}
+        "401": {description: Missing or wrong drain key}
+  /pool/setup:
+    get:
+      tags: [maintenance]
+      summary: Current setup state
+      operationId: setupGet
+      security: [{setupKey: []}, {drainKey: []}]
+      responses:
+        "200": {description: Active setup, modes and pin}
+        "401": {description: Missing or wrong setup key}
+    post:
+      tags: [maintenance]
+      summary: Switch setup, or run the F-864 operation
+      description: >
+        A normal switch is accepted with 202 and runs in the background; follow it in
+        `/stats` under `scheduler.setup`, `scheduler.switching` and
+        `scheduler.last_switch`. With `X-Pool-Operation: f864` the body must be exactly
+        `{"f864_cycles": 1}` or `{"f864_cycles": 5}`, the peer must be a loopback address,
+        and only `f864Key` is accepted (not the setup or drain key). That variant returns
+        200 on success, 400 for an invalid body, 401 for a missing or wrong f864 key,
+        409 when the peer is not loopback, and 503 when the trial cannot run.
+      operationId: setupPost
+      security: [{setupKey: []}, {drainKey: []}, {f864Key: []}]
+      parameters:
+        - {name: X-Pool-Operation, in: header, schema: {type: string, enum: [f864]}}
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                setup: {type: string, example: example-setup-a}
+                reason: {type: string}
+                f864_cycles: {type: integer, enum: [1, 5]}
+      responses:
+        "200": {description: F-864 trial completed}
+        "202": {description: Setup switch accepted; follow it in `/stats`}
+        "400": {description: Unknown setup or invalid F-864 body}
+        "401": {description: Missing or wrong key for the selected operation}
+        "409": {description: Switch refused right now; see Retry-After}
+        "503": {description: Switch already in progress, rollback, or F-864 trial unavailable}
+  /pool/vault/purge:
+    post:
+      tags: [maintenance]
+      summary: Discard vault snapshots (dry run by default)
+      operationId: vaultPurge
+      security: [{drainKey: []}]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                backend: {type: string}
+                product: {type: string}
+                family: {type: string}
+                state_layout: {type: string}
+                older_than: {type: string}
+                dry_run: {type: boolean, default: true}
+      responses:
+        "200": {description: What would be deleted, or the purge result}
+        "401": {description: Missing or wrong drain key}
+  /pool/plan:
+    get:
+      tags: [observation]
+      summary: Read-only prediction of the admission decision
+      description: >
+        The only `/pool/` path covered by the client bearer key. It is conditional on
+        `settings.client_key_env` being configured.
+      operationId: plan
+      parameters:
+        - {name: product, in: query, schema: {type: string}}
+        - {name: backend, in: query, schema: {type: string}}
+        - {name: setup, in: query, schema: {type: string}}
+        - {name: tokens, in: query, schema: {type: integer}}
+        - {name: max_tokens, in: query, schema: {type: integer, default: 512}}
+      responses:
+        "200": {description: What the pool would do now, with dry_run=true}
+        "404": {description: plan_endpoint disabled}
+  /pool/testjobs:
+    get:
+      tags: [testjobs]
+      summary: Test-job status
+      operationId: testjobsStatus
+      security: [{testjobsToken: []}]
+      responses:
+        "200": {description: Status}
+        "401": {description: Missing or wrong test-job token}
+    post:
+      tags: [testjobs]
+      summary: Submit a test job
+      operationId: testjobsSubmit
+      security: [{testjobsToken: []}]
+      responses:
+        "202": {description: Job accepted}
+        "401": {description: Missing or wrong test-job token}
+  /pool/testjobs/{job_id}:
+    delete:
+      tags: [testjobs]
+      summary: Abort a test job
+      operationId: testjobsAbort
+      security: [{testjobsToken: []}]
+      parameters:
+        - {name: job_id, in: path, required: true, schema: {type: string}}
+      responses:
+        "200": {description: Aborted}
+        "401": {description: Missing or wrong test-job token}
+  /pool/gpu-window:
+    post:
+      tags: [testjobs]
+      summary: Synchronous fence for a bench reservation
+      operationId: gpuWindow
+      security: [{testjobsToken: []}]
+      responses:
+        "200": {description: Reservation acknowledged}
+        "401": {description: Missing or wrong test-job token}
+  /pool/gpu-window/evacuate:
+    post:
+      tags: [testjobs]
+      summary: Evacuate a board for a reservation
+      operationId: gpuWindowEvacuate
+      security: [{testjobsToken: []}]
+      responses:
+        "200": {description: Evacuated}
+        "401": {description: Missing or wrong test-job token}
+  /pool/stats:
+    get:
+      tags: [testjobs]
+      summary: Read-only stats slice for the executor token
+      operationId: poolStats
+      security: [{testjobsToken: []}]
+      responses:
+        "200": {description: Stats slice}
+        "401": {description: Missing or wrong test-job token}
+  /v1/audio/speech:
+    post:
+      tags: [media]
+      summary: Text to speech
+      description: >
+        The client bearer key is conditional here: this route is outside `/pool/` and
+        uses the ordinary client-key rule.
+      operationId: tts
+      responses:
+        "200": {description: Audio}
+        "401": {description: Missing or wrong client key when one is configured}
+  /pool/media/v1/audio/transcriptions:
+    post:
+      tags: [media]
+      summary: Media speech to text
+      description: >
+        The client bearer key is mandatory on every `/pool/media/*` operation. The
+        process refuses to start with an enabled media block unless
+        `settings.client_key_env` names a variable with a non-empty value.
+      operationId: mediaStt
+      security: [{clientKey: []}]
+      responses:
+        "200": {description: Transcription}
+        "401": {description: Missing or wrong client key}
+        "403": {description: No client key configured for a media block}
+  /pool/media/comfy/{product}/jobs:
+    post:
+      tags: [media]
+      summary: Submit a ComfyUI job
+      description: >
+        The client bearer key is mandatory. The request can start a backend and enqueue
+        work on an engine.
+      operationId: comfySubmit
+      security: [{clientKey: []}]
+      parameters:
+        - {name: product, in: path, required: true, schema: {type: string}}
+      responses:
+        "202": {description: Job accepted; headers X-Pool-Job and Location}
+        "400": {description: Invalid body}
+        "401": {description: Missing or wrong client key}
+        "403": {description: No client key configured for a media block}
+        "404": {description: Unknown product}
+  /pool/media/comfy/jobs/{job_id}:
+    get:
+      tags: [media]
+      summary: Read a ComfyUI job
+      operationId: comfyJob
+      security: [{clientKey: []}]
+      parameters:
+        - {name: job_id, in: path, required: true, schema: {type: string}}
+      responses:
+        "200": {description: Job state}
+        "401": {description: Missing or wrong client key}
+        "403": {description: No client key configured for a media block}
+        "404": {description: Unknown job}
+    delete:
+      tags: [media]
+      summary: Cancel a ComfyUI job
+      operationId: comfyCancel
+      security: [{clientKey: []}]
+      parameters:
+        - {name: job_id, in: path, required: true, schema: {type: string}}
+      responses:
+        "200": {description: Cancelled}
+        "401": {description: Missing or wrong client key}
+        "403": {description: No client key configured for a media block}
+  /pool/media/stats:
+    get:
+      tags: [media]
+      summary: Media product statistics
+      operationId: mediaStats
+      security: [{clientKey: []}]
+      responses:
+        "200": {description: Products, backends, queues and leases}
+        "401": {description: Missing or wrong client key}
+        "403": {description: No client key configured for a media block}
+components:
+  securitySchemes:
+    clientKey:
+      type: http
+      scheme: bearer
+      description: >
+        Client key named by `settings.client_key_env`. Optional on most routes when the
+        setting is empty; mandatory on every `/pool/media/*` operation, which answers 403
+        when no key is configured and 401 when the bearer is missing or wrong.
+    drainKey:
+      type: http
+      scheme: bearer
+      description: POOL_DRAIN_KEY, checked by the handler.
+    setupKey:
+      type: http
+      scheme: bearer
+      description: POOL_SETUP_KEY; POOL_DRAIN_KEY is also accepted.
+    f864Key:
+      type: http
+      scheme: bearer
+      description: >
+        POOL_F864_KEY, required only by the `X-Pool-Operation: f864` variant of
+        `POST /pool/setup`, together with a loopback peer.
+    testjobsToken:
+      type: apiKey
+      in: header
+      name: x-pool-test-token
+      description: Configurable test-job header and token (`settings.testjobs`).
+  schemas:
+    ChatRequest:
+      type: object
+      required: [messages]
+      properties:
+        model: {type: string}
+        messages: {type: array, items: {type: object}}
+        stream: {type: boolean, default: false}
+        max_tokens: {type: integer}
+        tools: {type: array, items: {type: object}}
+        response_format: {type: object}
+  responses:
+    NotReady:
+      description: >
+        No capacity right now. The response carries Retry-After and X-Pool-Reason.

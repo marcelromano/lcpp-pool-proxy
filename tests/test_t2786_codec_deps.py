@@ -231,6 +231,7 @@ def _config_com_bf16(tmp_path: Path) -> Path:
 def test_cli_recusa_subir_com_chave_sem_backend(tmp_path, monkeypatch):
     from pool_proxy import cli
     _sem_backend(monkeypatch)
+    monkeypatch.setenv("POOL_CLIENT_KEY", "test-client-key")
     monkeypatch.delenv(codec_backend.ENV, raising=False)
     monkeypatch.setattr(cli.vault_guard, "acquire", lambda cfg: None)
 
@@ -247,6 +248,7 @@ def test_cli_recusa_subir_com_chave_sem_backend(tmp_path, monkeypatch):
 def test_cli_sobe_com_rollback_explicito(tmp_path, monkeypatch):
     from pool_proxy import cli
     _sem_backend(monkeypatch)
+    monkeypatch.setenv("POOL_CLIENT_KEY", "test-client-key")
     monkeypatch.setenv(codec_backend.ENV, "0")
     monkeypatch.setattr(cli.vault_guard, "acquire", lambda cfg: None)
     chamou = {"n": 0}
@@ -265,6 +267,7 @@ def test_cli_sobe_com_a_config_viva(monkeypatch):
     """A producao de hoje (nenhuma chave de codec) nao pode ser barrada pela guarda nova."""
     from pool_proxy import cli
     _sem_backend(monkeypatch)
+    monkeypatch.setenv("POOL_CLIENT_KEY", "test-client-key")
     monkeypatch.setattr(cli.vault_guard, "acquire", lambda cfg: None)
     chamou = {"n": 0}
     monkeypatch.setattr(cli.web, "run_app",

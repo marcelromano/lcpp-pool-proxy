@@ -106,7 +106,7 @@ def cpu_profile(url, **over):
     """Perfil da perna de CPU (o que a config do deploy declara em `on_demand.fallback`)."""
     p = EmbedOnDemandCfg(
         enabled=True, name="bge-m3-cpu", url=url, host="root@127.0.0.1",
-        unit="cpu-221", service="bge-m3-embed-cpu", device="cpu",
+        unit="cpu-rtx3090", service="bge-m3-embed-cpu", device="cpu",
         companion="", setups=[], ready_s=1.5, inference_s=5.0, wait_s=1.0,
         wait_window_s=0.0, wait_busy_s=0.0, idle_s=0.6, idle_policy="idle",
         probe_url="", min_free_mib=0, min_free_inflight_mib=0, max_junction_c=0.0,
@@ -361,7 +361,7 @@ def _cfg(**embed):
 
 
 CPU = {"enabled": False, "url": "http://192.0.2.1:8198", "host": "root@rtx3090-host",
-       "unit": "cpu-221", "service": "bge-m3-embed-cpu", "device": "cpu",
+       "unit": "cpu-rtx3090", "service": "bge-m3-embed-cpu", "device": "cpu",
        "companion": "", "setups": []}
 
 

@@ -19,7 +19,7 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 fetch_metrics() {
-    config=/etc/servico.env
+    config=/etc/example/env-01.conf
     # Reject symlinks, special files and writable parent directories.
     [ ! -L "$config" ] && [ -f "$config" ] || return 1
     [ "$(/usr/bin/stat -c '%u:%a' "$config")" = 0:600 ] || return 1

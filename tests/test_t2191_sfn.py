@@ -93,7 +93,7 @@ def test_backend_rx_flashnext_aponta_para_a_unit_e_a_porta_certas():
     # t2216: ctx_max e' o ctx POR SLOT da engine (98304/2 = 49 152) e np 2 e' a admissao
     # (max_concurrency do backend: `Semaphore(np)` no BackendState). O np 4/c196608 da t2196
     # fechava no bench direto mas morreu por OOM do cgroup com 2 sessoes pelo pool
-    # (t2213 §4.4): o orcamento de RAM vive em containers/amd/rx-flashnext/flashnext.env.
+    # (t2213 §4.4): o orcamento de RAM vive em env-17.conf.
     assert be.ctx_max == 49152
     assert be.np == 2
     assert be.models == ["qwen3.8-flashnext"]

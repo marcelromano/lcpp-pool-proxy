@@ -13,7 +13,7 @@ Desenho (P1 do brief; detalhe em `ai_docs/reports/data-diag/t2299-g4b-p0-p2.md`)
   em `host` (snapshot v4 no cofre, `unit-*.bin` em `/kvslots/handoff`) ou `absent`.
   Nunca ha sessao parcialmente residente: o `llama_state_seq` v4 e indivisivel.
 * `np` e `ctx` **nao mudam**. O ganho e capacidade de sessao (N > np), nao ctx por slot.
-  A trava do parque (`containers/amd/hip-35b/35b.env`: `U_HIP_CTX=786432`, `U_HIP_NP=3`)
+  A trava do parque (`env-10.conf`: `U_HIP_CTX=786432`, `U_HIP_NP=3`)
   e um invariante testado, nao um ajuste desta politica.
 * despejo **CLOCK** (relogio de segunda chance) por placa, com bit de referencia ligado
   a cada requisicao atendida. A mao varre so residentes **sem tarefa** (`is_evictable`):

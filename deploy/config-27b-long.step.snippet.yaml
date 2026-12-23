@@ -29,7 +29,7 @@
 #      `27b-long` (é o que faz o `switch_setup` conseguir parar/subir a unit e o board ver a
 #      placa; sem elas a troca morre em `start_failed` ou o board nasce ABSENT).
 #   Fora do pool (deploy do coordenador, não desta tarefa): a unit `nvidia-ik-long.service`
-#   + `/etc/servico.env (`scripts/nvidia-ik-long-apply.sh --go`), a allowlist do
+#   + `/etc/example/env-06.conf` (`scripts/nvidia-ik-long-apply.sh --go`), a allowlist do
 #   `engine-ctl` no rtx3090-host e a ponte de saúde do rtx3090-host — os dois últimos já estão no repo.
 #
 # ROLLBACK = remover as folhas (o snippet inteiro). Nenhuma folha existente muda de valor

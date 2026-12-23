@@ -4,11 +4,11 @@ Não houve acesso a the lab host/CT nem leitura de segredos reais. Cópias de t3
 
 ## Contrato de configuração e segurança
 
-`/etc/servico.env é DADO: cada linha deve começar com nome ASCII válido `[A-Za-z_][A-Za-z0-9_]*=`. Exatamente uma ocorrência de `POOL_CLIENT_KEY`, valor literal não vazio `[A-Za-z0-9_./+=-]`; LF final opcional. Linhas vazias, comentários, export, espaços iniciais, nomes inválidos e ausência de `=` rejeitam TODO o arquivo. NUL/CR rejeitam globalmente, inclusive outras linhas. Valores dos outros nomes são ignorados byte a byte: não copiados para variáveis do parser, avaliados, expandidos, exportados ou emitidos. Aspas, espaços, crases, ponto-e-vírgula e `$()` nesses valores são dados opacos. Limite global 16 KiB (inclui nomes, valores e LF).
+`/etc/example/env-01.conf` é DADO: cada linha deve começar com nome ASCII válido `[A-Za-z_][A-Za-z0-9_]*=`. Exatamente uma ocorrência de `POOL_CLIENT_KEY`, valor literal não vazio `[A-Za-z0-9_./+=-]`; LF final opcional. Linhas vazias, comentários, export, espaços iniciais, nomes inválidos e ausência de `=` rejeitam TODO o arquivo. NUL/CR rejeitam globalmente, inclusive outras linhas. Valores dos outros nomes são ignorados byte a byte: não copiados para variáveis do parser, avaliados, expandidos, exportados ou emitidos. Aspas, espaços, crases, ponto-e-vírgula e `$()` nesses valores são dados opacos. Limite global 16 KiB (inclui nomes, valores e LF).
 
 Verificação somente de nomes (não comprova o restante do contrato; executar somente com autorização, não executado aqui):
 ```sh
-sudo awk 'match($0,/^[A-Za-z_][A-Za-z0-9_]*=/) {print substr($0,1,RLENGTH-1); next} {bad=1} END {exit bad}' /etc/servico.env
+sudo awk 'match($0,/^[A-Za-z_][A-Za-z0-9_]*=/) {print substr($0,1,RLENGTH-1); next} {bad=1} END {exit bad}' /etc/example/env-01.conf
 ```
 O comando imprime apenas nomes válidos, nunca valores ou linhas inválidas. Não usar cat/source/env para diagnóstico.
 

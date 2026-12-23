@@ -80,7 +80,7 @@ class CtlClient:
             raise CtlError(f"{type(exc).__name__}", status=None) from None
 
     async def engine(self, method, path, body=None, timeout=None):
-        """Chamada ao engine 35B atraves do ctl (loopback no 221, so com a janela aberta)."""
+        """Chamada ao engine 35B atraves do ctl (loopback no rtx3090-host, so com a janela aberta)."""
         return await self.call(method, "/engine" + path, body, timeout=timeout)
 
 
@@ -563,7 +563,7 @@ class Swap35:
                 raise Handoff35Error("save", f"n_saved={n_saved} n_written={saved.get('n_written')}")
             if await self._state_pair(mgr) != state_pair:
                 raise Handoff35Error('state_epoch_changed')
-            # 4) hardlink para o diretorio do preset do destino (tmpfs compartilhado 220/221/223)
+            # 4) hardlink para o diretorio do preset do destino (tmpfs compartilhado mi50-host/rtx3090-host/control-host)
             t = time.monotonic()
             if self._tiers():
                 await self.app.cold_handoff.transfer(filename, int(saved['n_written']))

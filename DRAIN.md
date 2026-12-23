@@ -56,7 +56,7 @@ warm restore is still subject to the ordinary product/layout checks.
 
 The MI50/RTX3090 `Board.drain_cmd` invokes
 `python3 /usr/local/lib/parkpipe/parkpipe/window.py pool-drain <backend> --until-drained`;
-`resume_cmd` invokes `pool-resume`. It uses root-only `/etc/servico.env containing
+`resume_cmd` invokes `pool-resume`. It uses root-only `/etc/example/env-02.conf` containing
 `POOL_URL=http://192.0.2.1:8100` and the dedicated `POOL_DRAIN_KEY` (plain unquoted
 values, no shell expansion). Provision through the secret-management procedure, never
 in this repository.
@@ -77,14 +77,14 @@ keeps the backend paused until repair/TTL. Missing credential, network failure/t
 or old server 404 logs a **degraded** fallback to the legacy local slots guard. This
 explicit availability fallback cannot prove pool writers/ACK clear and retains the
 legacy race between idle sampling and stop. Set `PARKPIPE_POOL_DRAIN_STRICT=1` in
-`/etc/servico.env (or the hook process environment, which takes precedence)
+`/etc/example/env-02.conf` (or the hook process environment, which takes precedence)
 to refuse missing credentials, network/timeout and old-server 404 instead of falling
 back. The default remains legacy-compatible; strict mode still requires local idle
 proof after a successful pool barrier. Resume failures are also reported nonzero;
 never unpause an unhealthy engine just to satisfy the hook. HTTP 400/401/409/500 is
 not silently degraded in either mode.
 
-Install the pool endpoint/key first, then window.py on mi50-host/221 via the deploy slices.
+Install the pool endpoint/key first, then window.py on mi50-host/rtx3090-host via the deploy slices.
 Ensure the installed canonical parkpipe is on PYTHONPATH for the hook subprocess too.
 No extra Python package/module needs installation. Task-local window.py copies are not
 updated by canonical deploy. Never test these verbs against production without an

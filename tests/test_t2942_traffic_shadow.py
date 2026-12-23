@@ -282,9 +282,9 @@ def _sched(*, mode: str = "shadow", on_demand: dict | None = OD_Q4,
                 b["handoff_model_path"] = gguf
                 b["handoff_gguf_path"] = gguf
     raw["settings"]["units"]["actuator"] = {"enabled": True, "engines": {
-        "rtx3090-27b": {"host": "engine-221", "unit": "nvidia-ik"},
-        "rx-27b": {"host": "engine-229", "unit": "u-rx-27b"},
-        "amd-block-35b": {"host": "engine-229", "unit": "u-hip-35b"},
+        "rtx3090-27b": {"host": "engine-rtx3090", "unit": "nvidia-ik"},
+        "rx-27b": {"host": "engine-rx", "unit": "u-rx-27b"},
+        "amd-block-35b": {"host": "engine-rx", "unit": "u-hip-35b"},
     }}
     clock = FakeClock()
     park = Park(clock)

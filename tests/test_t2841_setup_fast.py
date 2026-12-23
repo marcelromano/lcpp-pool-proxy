@@ -42,7 +42,7 @@ class FakeActuator:
                  start_ok=True, active_times=0, prefetch_exc=None) -> None:
         self.cfg = ActuatorCfg(
             enabled=True, start_timeout_s=5.0, stop_timeout_s=5.0, action_timeout_s=5.0,
-            engines={b: ActuatorEngineCfg(host="engine-221", unit=f"u-{b}") for b in engines})
+            engines={b: ActuatorEngineCfg(host="engine-rtx3090", unit=f"u-{b}") for b in engines})
         self.events: list[tuple] = []
         self.prefetch_ok = prefetch_ok
         self.stop_ok = stop_ok
@@ -220,10 +220,10 @@ async def test_atuador_do_prefetch_usa_o_mesmo_command_de_unit():
     argv = actuator  # o duplo nao tem argv; o calculo e' do EngineActuator real
     real = EngineActuator(ActuatorCfg(
         enabled=True,
-        engines={"b1": ActuatorEngineCfg(host="engine-221", unit="nvidia-ik-inkling")}))
+        engines={"b1": ActuatorEngineCfg(host="engine-rtx3090", unit="nvidia-ik-inkling")}))
     assert real.prefetch_argv("b1") == [
         "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
-        "engine-221", "unit", "prefetch", "nvidia-ik-inkling"]
+        "engine-rtx3090", "unit", "prefetch", "nvidia-ik-inkling"]
     assert real.prefetch_argv("inexistente") is None
     with pytest.raises(ValueError):
         real.argv("reload", "b1")

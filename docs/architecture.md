@@ -209,6 +209,9 @@ sequenceDiagram
 1. **Entry.** `POST /v1/chat/completions` (plus `/v1/embeddings`, `/v1/ocr`,
    `/v1/audio/transcriptions` and `/inference` on the STT side). Middlewares count the request
    and, if `settings.client_key_env` is set, require a bearer key — `/health` is always open.
+   The `/pool/` prefix is not an auth boundary: `/pool/plan` uses the client key and the
+   media routes (`/pool/media/*`) require it, answering `403` when no key
+   is configured (F-1139). Full matrix: [SECURITY.md](../SECURITY.md#authentication-by-route).
 2. **Normalization.** JSON Schemas in `tools` / `response_format` are repaired before
    forwarding (`schema_normalize`); a client that pins a slot keeps it.
 3. **RequestInfo.** Token estimate (`chars_per_token`, or exact tokens when the probe can
@@ -216,19 +219,27 @@ sequenceDiagram
    (foreground vs **low**).
 4. **Probe.** With `probe_enabled`, the proxy asks the engine which blocks each slot already
    holds, then computes the **reusable prefix** per slot. Results are cached for
-   `probe_slots_ttl_s`; a slow probe is dropped, never awaited into the request path.
+   `probe_slots_ttl_s`. The `/slots` read goes through the engine's own queue, so it is
+   awaited with a short deadline (`probe_slots_timeout_s`): a slow probe times out and the
+   backend is treated as having no prefix evidence for this request.
 5. **Route decision.** See [why this backend](#why-this-backend-x-pool-reason).
 6. **Gate.** For a router-mode backend, `ModeManager.enter()` makes the request wait until the
    model it asked for is loaded (bounded by `switch_timeout_s`), or the backend is dropped from
    this attempt.
 7. **Queue and lease.** The scheduler admits the request against a board, honouring `np`,
-   unified-KV capacity, context contract (`ctx_min`), product and window constraints. Timeout
-   becomes a spill to the `overflow` backend, then a 503 with `Retry-After`.
+   unified-KV capacity, context contract (`ctx_min`), product and window constraints. On the
+   scheduler path a queue timeout ends in `503` with `Retry-After` and
+   `X-Pool-Reason: queue_timeout`. On the direct path (no scheduler) the pool may first spill
+   the request to the `overflow` backend (`Pool.spill_target`) and retry there. A *predictive*
+   spill also exists in both: when the estimated wait exceeds `spill_after_s` and an overflow
+   backend is eligible, `Pool.route` sends it there immediately.
 8. **Residency.** If the session's KV is parked in the vault instead of on a slot, it is
    restored before the turn (see [virtual slots](#virtual-slots-sessions-above-np)).
-9. **Forward.** The raw request body is sent upstream, with `id_slot` injected when the client
-   did not pin one and the chosen slot has reusable prefix. Streaming responses are proxied as
-   they arrive; a client disconnect closes the upstream connection.
+9. **Forward.** The raw request body is sent upstream, with `id_slot` injected and
+   `cache_prompt: true` forced. The only exception is a backend configured with
+   `slot_pick: engine` when the proxy has no prefix proof for this session: then the slot is
+   left to the engine (LCP similarity) and the client's `cache_prompt` is preserved. Streaming
+   responses are proxied as they arrive; a client disconnect closes the upstream connection.
 10. **After the turn.** Usage and timings (`cache_n`, `draft_n_accepted`, …) are folded into
     metrics and the request log. The slot may be marked **dirty** (save deferred), and a low-band
     session snapshot may be written.
@@ -504,7 +515,7 @@ session state:  vram  ──park──►  host  ──restore──►  vram
   sitting on the same board.
 - **A slot the engine already emptied is not a refusal** (t2520). `/slots` saying
   `kv_capacity.used_cells: 0` is data, not doubt: the pool releases the slot without a save
-  (`pool_scheduler_virtual_eviction{result="discarded",reason="empty"}`,
+  (`pool_scheduler_virtual_evictions_total{result="discarded",reason="empty"}`,
   `/stats.scheduler.virtual_slots.stats.discarded_empty`) and the arriving request proceeds
   cold. Trying to save that slot produced the 01/12 journal line
   `sem_tokens (kv_vazio: ...)` on every slot rotation of the 27B and, on the eviction path, a
@@ -801,7 +812,7 @@ credential. Field names and derivations are documented in [operations](operation
 
 | Surface | Contract |
 |---|---|
-| Routes | `/v1/chat/completions`, `/v1/embeddings`, `/v1/ocr`, `/v1/audio/transcriptions`, `/inference`, `/v1/models`, `/health`, `/metrics`, `/stats`, `/slots`, `/pool/plan`, `/pool/drain`, `/pool/resume`, `/pool/setup` (+ `/pool/testjobs*` when enabled) |
+| Routes | `/v1/chat/completions`, `/v1/embeddings`, `/v1/ocr`, `/v1/audio/transcriptions`, `/inference`, `/v1/models`, `/health`, `/metrics`, `/stats`, `/slots`, `/pool/plan`, `/pool/drain`, `/pool/resume`, `/pool/setup` (+ `/pool/testjobs*` and `/pool/media/*` when enabled; media requires the client key) |
 | Response headers | `X-Pool-Backend`, `X-Pool-Reason`, `X-Pool-STT-Backend`, `X-Pool-Embed-Backend`, `Retry-After` on 503 |
 | Request headers | `x-session-id`, `x-pool-priority: low`, `x-no-kv-persist`, `x-park-campaign`, `x-pool-model-group`, `x-pool-test-token` |
 | Body | Passed through unchanged except for `id_slot` injection (only when the client did not pin it) and configured per-model body defaults |

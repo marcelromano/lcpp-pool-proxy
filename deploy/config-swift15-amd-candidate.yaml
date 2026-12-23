@@ -11,8 +11,8 @@
 # 18,91 GiB pico) vale, e a MI50 solo continua fora do orcamento (~18,8 GiB > 15,98).
 #
 # O QUE A JANELA PRECISA TROCAR JUNTO (senao o pool so ve `model_path_mismatch`):
-#   * rx-host (RX): `27b.swift15.candidate.env` -> `U_RX_MODEL`/`U_RX_MMPROJ`
-#     (`containers/amd/rx-27b/27b.swift15.candidate.env`);
+#   * rx-host (RX): `env-15.conf` -> `U_RX_MODEL`/`U_RX_MMPROJ`
+#     (`env-15.conf`);
 #   * mi50-host (MI50 router): secao `[mi50-27b]` do preset
 #     (`containers/amd/mi50-router/etc/models.swift15.candidate.ini`);
 #   * rtx3090-host (3090): nada — ja roda o Swift 1.5.

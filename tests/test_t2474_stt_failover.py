@@ -368,7 +368,9 @@ def test_live_config_has_the_backup_leg_and_one_engine_on():
         'u-mi50', 'idle', 0.0, False)
     assert (backup.min_free_mib, backup.min_free_inflight_mib, backup.max_junction_c) == (
         2600, 600, 92)
-    assert cfg.settings.stt.on_demand.companion == 'rtx3090-27b'
+    # F-1146 (dono, 20/12): sob S-Q4 o companheiro e' o Qwen4 da 3090, e S-Q4 e' o unico setup.
+    assert cfg.settings.stt.on_demand.companion == 'rtx3090-q4'
+    assert cfg.settings.stt.on_demand.setups == ['S-Q4']
 
 
 def test_backup_leg_with_gate_and_no_setup_is_valid():

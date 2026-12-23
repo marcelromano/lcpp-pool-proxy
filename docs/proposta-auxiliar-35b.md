@@ -104,18 +104,19 @@ que o item 2a desta tarefa (vítima mais barata) tem dentro do 27B, sem precisar
 
 ## Como medir a aceitação (quando/se for aplicado)
 
-1. `pool_scheduler_virtual_eviction{backend="rtx3090-27b",result!="discarded"}` e
+1. `pool_scheduler_virtual_evictions_total{backend="rtx3090-27b",result!="discarded"}` e
    `/stats.scheduler.virtual_slots.stats.parks` **antes/depois** na mesma janela de 2 h:
    esperado cair para perto de 0 com 2 sessões de worker residentes.
 2. `pool_route_decisions_total` por backend: `rtx3090-27b` deixa de receber as auxiliares;
    `amd-block-35b` ganha a fatia (é o rótulo que o painel já agrega).
 3. `pool_scheduler_product_fallbacks_total{product="35b",fallback="27b"}`: com a config
-   aplicada, deve ficar **0 no S-MIX** (35B montado) e contar 1 por chamada auxiliar nos
+   aplicada, deve ficar **0 no example-setup-a** (35B montado) e contar 1 por chamada auxiliar nos
    setups onde o 35B não está (o 503 que o cliente antes via). É o número que diz se o
    fallback foi exercitado por indisponibilidade real e não por config errada.
-3. Latência p95 das auxiliares (`pool_http_request_duration_seconds{route="/v1/chat/completions"}`)
+4. Latência p95 das auxiliares (`pool_request_duration_seconds{route="/v1/chat/completions"}`)
+   e taxa de requisições (`pool_http_requests_total{route="/v1/chat/completions"}`)
    e `X-Pool-Backend` da resposta: 35B na maioria, sem 503.
-4. `/stats.scheduler.vault.saves` do 35B não deve crescer na mesma proporção: as auxiliares
+5. `/stats.scheduler.vault.saves` do 35B não deve crescer na mesma proporção: as auxiliares
    são one-shots (`min_park_tokens`) e o 35B tem slot livre.
 
 ## Riscos e mitigação
