@@ -19,14 +19,22 @@ import uuid
 
 from aiohttp import web
 
+from .. import key_binding
 from ..clock import SYSTEM as SYSTEM_CLOCK
 from ..engine import KvCapacity, UpstreamDown
 from ..modes import ModelUnavailable
 from ..obs import request_log
+from ..pd import PdMixin
 from ..postsave import PRIORITY_KEY
 from ..routing.pool import QueueTimeout
+from ..routing.request_info import RequestInfo
 
 log = logging.getLogger("pool_proxy")
+
+
+def _pd_lote_models(cfg) -> dict:
+    pd = getattr(getattr(cfg, "settings", None), "pd", None)
+    return dict(getattr(pd, "lote_models", None) or {})
 
 
 def slot_payload(body: dict, *, slot: int, reuse_tokens: int, slot_pick: str = "proxy") -> dict:
@@ -54,7 +62,7 @@ def slot_payload(body: dict, *, slot: int, reuse_tokens: int, slot_pick: str = "
     return payload
 
 
-class AdmissionMixin:
+class AdmissionMixin(PdMixin):
 
     def _seat_book(self):
         """t2720/F-591: o `SeatBook` da admissao por assento, criado sob demanda.
@@ -74,6 +82,101 @@ class AdmissionMixin:
         book = SeatBook(cfg.settings, clock=getattr(getattr(self, "clock", None), "now", None))
         self._seats = book
         return book
+
+    def _key_context(self, request):
+        return key_binding.bind_request(self, request)
+
+    def _mark_private_session(self, session_id: str | None, conv_sid: str | None = None,
+                              *, persist_sid: bool = True) -> None:
+        """P-010: persiste a marca pelo id do scheduler e purga cofre/indice/frio vivos.
+
+        A marca vem antes (o `recover` do boot a rele depois de inserir a sessao) e a purga
+        roda mesmo se o sqlite da marca falhar: o pedido cai, o KV nao fica.
+        """
+        privacy = getattr(self, "kv_privacy", None)
+        scheduler = getattr(self, "scheduler", None)
+        try:
+            if privacy is not None:
+                if session_id and persist_sid:
+                    privacy.mark('session', session_id)
+                if conv_sid:
+                    privacy.mark('session', conv_sid)
+        finally:
+            if scheduler is not None:
+                for sid in dict.fromkeys((session_id, conv_sid)):
+                    if sid:
+                        scheduler.mark_session_private(sid)
+
+    def _purge_refused_header_enabled(self) -> bool:
+        """P-012: recusa antes da fila com `x-session-id` explicito purga/marca (default OFF)."""
+        settings = getattr(getattr(self, "cfg", None), "settings", None)
+        return bool(getattr(getattr(settings, "privacy", None),
+                           "purge_refused_by_session_header", False))
+
+    def _apply_private_pending(self, info) -> None:
+        """P-012 (flag OFF): aplica a marca/purga adiada ao id explicito quando o pedido
+        avanca para a fila/despacho, depois das recusas que nao leem o corpo."""
+        pending = getattr(info, "_private_pending", None)
+        if pending is None:
+            return
+        info._private_pending = None
+        sid, conv_sid, persist_sid = pending
+        self._mark_private_session(sid, conv_sid, persist_sid=persist_sid)
+
+    def _note_private(self, request, session_id: str | None, conv_sid: str | None = None,
+                      *, private: bool = False, durable: bool = True, info=None) -> bool:
+        """O turno e' privado (cabecalho ou marca)? Se for, purga e marca a sessao.
+
+        `x-session-id` so' ganha marca persistida com o cabecalho no pedido: a marca herdada
+        do hash da conversa protege o turno, mas nao torna privada para sempre a sessao de
+        outro cliente que comecou com as mesmas mensagens. `durable=False`: id sintetico.
+        P-012: com a flag OFF, o id explicito so' e' marcado/purgo depois que o pedido e'
+        aceito (`_apply_private_pending`); o hash da conversa continua marcado na hora, como
+        no master.
+        """
+        explicit = request.headers.get("x-no-kv-persist") == "1"
+        ctx = key_binding.bind_request(self, request, info)
+        privacy = getattr(self, "kv_privacy", None)
+        raw_hdr = (request.headers.get("x-session-id") or "").strip()
+        if not (private or explicit or key_binding.session_private(
+                privacy, info, session_id, conv_sid, extra_ids=(raw_hdr,))):
+            return False
+        persist_sid = explicit and durable
+        hdr_sid = key_binding.bound_header(ctx, raw_hdr)
+        if hdr_sid and not self._purge_refused_header_enabled():
+            if privacy is not None and conv_sid and conv_sid != hdr_sid:
+                privacy.mark('session', conv_sid)   # como o master: hash marcado no parse
+            if info is not None:
+                info._private_pending = (session_id, conv_sid, persist_sid)
+            return True
+        self._mark_private_session(session_id, conv_sid, persist_sid=persist_sid)
+        return True
+
+    async def _purge_private_early(self, request, ctx=None) -> str:
+        """P-010: purga antes das recusas que nao leem o corpo; devolve o `x-session-id`.
+
+        Sem o cabecalho de sessao o id do scheduler sai da conversa: so' nesse caso, e so'
+        quando o pool vai recusar sem parse (startup/tier), o corpo e' lido aqui.
+        P-012: com a flag OFF o id explicito nao e' tocado nesta recusa antecipada.
+        """
+        ctx = ctx if ctx is not None else key_binding.bind_request(self, request)
+        raw_hdr = (request.headers.get("x-session-id") or "").strip()
+        hdr_sid = key_binding.bound_header(ctx, raw_hdr)
+        if hdr_sid:
+            if self._purge_refused_header_enabled():
+                self._note_private(request, hdr_sid)
+        elif request.headers.get("x-no-kv-persist") == "1" and (
+                not self._started or getattr(getattr(self, "tier_worker", None),
+                                             "last_error", None)):
+            try:
+                info = RequestInfo.from_body(json.loads(await request.read()),
+                                             self.cfg.settings, key_ctx=ctx)
+            except (ValueError, TypeError, AttributeError):
+                return hdr_sid            # corpo invalido: nao ha' sessao a purgar
+            conv_sid = self.sessions.sid(info)
+            self._note_private(request, conv_sid or (info.chain[0] if info.chain else None),
+                               info=info)
+        return hdr_sid
 
     def _scheduled_agentic(self, request, info, product, is_low):
         if is_low:
@@ -174,6 +277,7 @@ class AdmissionMixin:
 
     async def _chat_scheduled(self, request, raw, body, info, *, is_low: bool = False):
         """Roteamento pelo GlobalScheduler (R0): fila global por sessao e migracao v4."""
+        ctx = key_binding.bind_request(self, request, info)
         # `QueueTimeout` ja' vem do topo do modulo; os tres tipos da fila global vem do
         # `scheduler/` **nesta funcao** (import tardio, como no `app.py` historico) —
         # excecao declarada da regra N3, ver `tests/test_import_boundaries.py`.
@@ -225,14 +329,21 @@ class AdmissionMixin:
                                          "X-Pool-Reason": "no_loaded_board"},
                 )
             product = escolhido
+        raw_hdr = request.headers.get("x-session-id") or ""
         session_id = (
-            request.headers.get("x-session-id")
+            (key_binding.bound_header(ctx, raw_hdr) if raw_hdr else "")
             or self.sessions.sid(info)
             or (info.chain[0] if info.chain else f"anon-{uuid.uuid4().hex[:12]}")
         )
         # t2401 item 1: a sessao que o scheduler conhece (inclui o fallback anonimo) tambem
         # vai ao request-log — inclusive nas linhas de 503, que saem antes da admissao.
         request_log.session(request, session_id)
+        sessions = getattr(self, "sessions", None)
+        conv_sid = sessions.sid(info) if sessions is not None else None
+        AdmissionMixin._note_private(         # pela classe: ha' App duble sem o mixin
+            self, request, session_id, conv_sid, private=getattr(info, "no_kv_persist", False),
+            durable=bool(request.headers.get("x-session-id") or getattr(info, "chain", None)),
+            info=info)
         # t2160: modelo que NAO EXISTE no setup ativo (ex.: 35B pedido em S-AG) e recusado
         # na hora com erro claro + Retry-After, em vez de esperar o timeout da fila global e
         # devolver "timeout na fila". A sessao do modelo que saiu do parque termina o turno
@@ -320,7 +431,8 @@ class AdmissionMixin:
             tj_exclude = set()
         if self.swap35.active:
             await self.swap35.wait_free(info)
-        protected = bool(info.no_kv_persist or self.kv_privacy.session(self.sessions.sid(info)))
+        protected = bool(getattr(info, "no_kv_persist", False) or key_binding.session_private(
+            self.kv_privacy, info, self.sessions.sid(info), session_id))
         if not is_low and not protected and not (windows is not None and windows.active):
             # S15: ordem unica dos planejadores de handoff (`routing/handoff_chain.py`).
             handoff_resp = await self.handoff_chain.attempt(request, raw, body, info)
@@ -328,6 +440,8 @@ class AdmissionMixin:
                 return handoff_resp
         agentic = self._scheduled_agentic(request, info, product, is_low)
         prio = Priority.AGENTIC_BATCH if agentic else Priority.INTERACTIVE
+        pd_classe = _pd_lote_models(getattr(self, "cfg", None)).get(info.model) or (
+            "lote" if prio != Priority.INTERACTIVE else "interativo")
         req_id = (request.headers.get("x-request-id") or "").strip() or None
         # L1/t2877: espera in-band. Abre AQUI (depois dos handoffs, que podem responder com o
         # proprio stream) e so' com `stream: true` + `settings.wait_stream_s > 0`: a tarefa
@@ -372,7 +486,7 @@ class AdmissionMixin:
                 request, raw, body, info, product=product, session_id=session_id,
                 prio=prio, req_id=req_id, exclude=exclude,
                 on_demand_wait=prazo_fila, protected=protected, seats=seats,
-                started=inicio, seat_cap=teto, log_id=log_id)
+                started=inicio, seat_cap=teto, log_id=log_id, pd_classe=pd_classe)
             if not recusado or tentativa + 1 >= tentativas:
                 return resposta
             # Assento perdido: o engine recusou por capacidade. Espera viavel = existe
@@ -395,9 +509,15 @@ class AdmissionMixin:
             exclude = exclude | {recusado}
         return resposta
 
+    async def _pd_before_prefill(self, st, info) -> None:
+        pd = getattr(getattr(getattr(self, "cfg", None), "settings", None), "pd", None)
+        if pd is None or not getattr(pd, "enabled", False) or getattr(pd, "mode", "off") != "auto":
+            return
+        await self.pd.ensure_pd_before_prefill(st, getattr(info, "est_prompt_tokens", 0))
+
     async def _dispatch_scheduled(self, request, raw, body, info, *, product, session_id,
                                   prio, req_id, exclude, on_demand_wait, protected, seats,
-                                  started, seat_cap, log_id):
+                                  started, seat_cap, log_id, pd_classe="interativo"):
         """Um despacho pelo `GlobalScheduler`: submit -> acquire -> forward (t2720/P3).
 
         Devolve `(resposta, backend_recusado)`; `backend_recusado` nao vazio = a engine
@@ -407,12 +527,13 @@ class AdmissionMixin:
         linha por linha.
         """
         from ..scheduler import BackpressureReject, QueueTimeoutError
+        defer_private = getattr(info, "_private_pending", None) is not None
         try:
             lease = await self.scheduler.submit(
                 session_id, product, info.est_prompt_tokens, info.max_tokens,
                 priority=prio, request_id=req_id, exclude=exclude,
                 no_kv_persist=protected, require_cache_n=True,
-                timeout_s=on_demand_wait,
+                timeout_s=on_demand_wait, defer_private_mark=defer_private,
             )
         except ValueError as exc:
             return web.json_response({"error": {"message": str(exc)}}, status=409), ""
@@ -475,8 +596,9 @@ class AdmissionMixin:
             permit_cap = seats.admit_timeout(st, info, None) if seats is not None else None
             permit_timeout = (seats.admit_timeout(st, info, permit_wait)
                               if seats is not None else permit_wait)
-            await self.pool.acquire(st, priority=request.get(PRIORITY_KEY),
-                                    timeout_s=permit_timeout)
+            await self._pd_before_prefill(st, info)
+            permit = await self.pool.acquire(st, priority=request.get(PRIORITY_KEY),
+                                    timeout_s=permit_timeout, classe=pd_classe)
         except BaseException as exc:
             if mode_lease is not None:
                 mode_lease.release()
@@ -507,6 +629,22 @@ class AdmissionMixin:
         st.slot_busy.add(lease.slot)
         t0 = self.clock.now()
         status, ok = "error", False
+        turn_owned = False
+
+        def release_owned(final_status, final_ok):
+            held, leases = [permit], ([mode_lease] if mode_lease is not None else [])
+            if self.tiers or self.contention.enabled():
+                self.contention.retain_pending(st, held, leases)
+            if held:
+                st.slot_busy.discard(lease.slot)
+            for item in leases:
+                item.release()
+            dt = self.clock.now() - t0
+            for item in held:
+                self.pool.release(item, dt if final_ok else None)
+            lease.release()
+            self.metrics.request(st.cfg.name, final_status, dt)
+
         try:
             dirty_slots = [
                 k for k in dict.fromkeys([lease.slot, *list(st.slot_dirty)])
@@ -521,11 +659,13 @@ class AdmissionMixin:
             if st.cfg.router and lease.model:
                 payload_dict["model"] = lease.model
             payload = json.dumps(payload_dict, ensure_ascii=False).encode()
+            self._apply_private_pending(info)   # P-012: submit aceitou o pedido; vai ao motor
             resp, status, cache_n = await self._forward(request, st, reason, payload)
             ok = True
             ok_2xx = str(status).startswith("2")
             if lease.migrated:
                 self.scheduler.confirm_migration(lease, cache_n, ok=ok_2xx)
+            request_log.migration_econ(request, getattr(lease, "econ_decision", None))
             if ok_2xx:
                 # t2616/C12: se a sessao perdeu o KV numa migracao fria e este e' o turno que
                 # volta, marca o request: o `timings.prompt_ms` dele vira
@@ -538,15 +678,38 @@ class AdmissionMixin:
                 st.slot_sid[lease.slot] = session_id
                 st.slot_seq += 1
                 st.slot_used[lease.slot] = st.slot_seq
-                if not info.no_kv_persist:
-                    decode = (request_log.generation_tokens(request)
-                              if product == "qwen4" and not protected
-                              and self.cfg.settings.units.scheduler.qwen4_observed_decode else None)
-                    if decode is None:
-                        await self.scheduler.complete_turn(lease, info.est_prompt_tokens + info.max_tokens)
-                    else:
-                        self.scheduler.note_turn_decode(lease, decode)
-                        await self.scheduler.complete_turn(lease, info.est_prompt_tokens + decode)
+                if not info.no_kv_persist and not protected:
+                    response_complete = bool(
+                        getattr(request, 'get', lambda *a: None)('pool_response_complete'))
+                    response_started = bool(
+                        getattr(request, 'get', lambda *a: None)('pool_response_started'))
+                    if not (response_started and not response_complete):
+                        decode = (request_log.generation_tokens(request)
+                                  if product == "qwen4" and not protected
+                                  and self.cfg.settings.units.scheduler.qwen4_observed_decode else None)
+                        if decode is None:
+                            total_tokens = info.est_prompt_tokens + info.max_tokens
+                        else:
+                            self.scheduler.note_turn_decode(lease, decode)
+                            total_tokens = info.est_prompt_tokens + decode
+                        turn_status, turn_ok = status, ok
+
+                        async def _turn_save():
+                            try:
+                                await self.scheduler.complete_turn(lease, total_tokens)
+                            finally:
+                                release_owned(turn_status, turn_ok)
+
+                        turn_task = asyncio.create_task(_turn_save())
+                        turn_owned = True
+                        tracker = getattr(getattr(self, 'contention', None), 'postsaves', None)
+                        track_turn = getattr(tracker, 'track_turn', None)
+                        if track_turn is not None:
+                            track_turn(turn_task)
+                        if response_complete:
+                            await asyncio.shield(turn_task)
+                        else:
+                            await turn_task
             return resp, ""
         except KvCapacity as exc:
             ok = True
@@ -574,21 +737,13 @@ class AdmissionMixin:
             status = "client_cancel"
             raise
         finally:
-            held, leases = [st], ([mode_lease] if mode_lease is not None else [])
-            if self.tiers or self.contention.enabled():
-                self.contention.retain_pending(st, held, leases)
-            if held:
-                st.slot_busy.discard(lease.slot)
-            for item in leases:
-                item.release()
-            dt = self.clock.now() - t0
-            for item in held:
-                self.pool.release(item, dt if ok else None)
-            lease.release()
-            self.metrics.request(st.cfg.name, status, dt)
+            if not turn_owned:
+                release_owned(status, ok)
 
     async def _chat_ready(self, request, raw, body, info):
+        ctx = key_binding.bind_request(self, request, info)
         is_low = request.headers.get(self.cfg.settings.low_priority_header, "").lower() == "low"
+        pd_classe = _pd_lote_models(getattr(self, "cfg", None)).get(info.model) or "interativo"
         # F-999: reserva REAL de saida lida do RequestInfo (max_tokens do cliente/default
         # da config), no ponto em que o scheduler tambem a usa para admissao. O id ja' foi
         # registrado na borda HTTP (ou no wait_stream quando o pool gera o UUID); aqui nao
@@ -613,8 +768,13 @@ class AdmissionMixin:
         if self.swap35.active:
             # pedido que nao e o 35B espera a janela na fila curta, sem forcar troca de modo
             await self.swap35.wait_free(info)
-        protected = (request.headers.get('x-no-kv-persist') == '1' or
-                     self.kv_privacy.session(self.sessions.sid(info)))
+        raw_hdr = request.headers.get('x-session-id') or ''
+        hdr_eff = key_binding.bound_header(ctx, raw_hdr) if raw_hdr else ''
+        protected = (getattr(info, 'no_kv_persist', False)
+                     or request.headers.get('x-no-kv-persist') == '1'
+                     or key_binding.session_private(
+                         self.kv_privacy, info, self.sessions.sid(info),
+                         hdr_eff or self.sessions.sid(info)))
         handoff_resp = None
         if not protected:
             # S15: a ordem (contention -> cold -> swap35) mora num dono so':
@@ -667,8 +827,9 @@ class AdmissionMixin:
             try:
                 # t2720/P3: com a admissao por assento ligada, a espera por um slot tem o teto
                 # derivado do custo real (None = prazo de hoje, `queue_timeout_s`).
-                await self.pool.acquire(st, priority=request.get(PRIORITY_KEY),
-                                        timeout_s=self._seat_timeout(st, info))
+                await self._pd_before_prefill(st, info)
+                permit = await self.pool.acquire(st, priority=request.get(PRIORITY_KEY),
+                                                 timeout_s=self._seat_timeout(st, info), classe=pd_classe)
                 # L1/t2877: saiu o slot — o emissor de espera para antes do primeiro chunk.
                 self._wait_stream_admit(request)
             except asyncio.CancelledError:
@@ -693,8 +854,9 @@ class AdmissionMixin:
                 st, reason = dec
                 self.metrics.decision(st.cfg.name, reason)
                 try:
-                    await self.pool.acquire(st, priority=request.get(PRIORITY_KEY),
-                                            timeout_s=self._seat_timeout(st, info))
+                    await self._pd_before_prefill(st, info)
+                    permit = await self.pool.acquire(st, priority=request.get(PRIORITY_KEY),
+                                                     timeout_s=self._seat_timeout(st, info), classe=pd_classe)
                 except QueueTimeout:
                     self.metrics.request(st.cfg.name, "queue_timeout", self.cfg.settings.queue_timeout_s)
                     break
@@ -713,6 +875,7 @@ class AdmissionMixin:
                 if lease is not None:
                     payload = self._with_model(payload, body, st.modes.resolve(info.model))
                 await self._flush_dirty(st, [k for k in list(st.slot_dirty) if k not in st.slot_busy])
+                self._apply_private_pending(info)   # P-012: pedido aceito; vai ao motor
                 resp, status, cache_n = await self._forward(request, st, reason, payload)
                 ok = True
                 if status.startswith("2"):
@@ -721,8 +884,9 @@ class AdmissionMixin:
                     if hot_slot is not None:
                         detached = await self.contention.postsaves.defer(
                             request, resp, st, info, hot_slot,
-                            lambda st=st, slot=hot_slot, lease=lease, t=t0, status=status, ok=ok:
-                            self._foreground_release(st, slot, lease, t, status, ok))
+                            lambda st=st, slot=hot_slot, lease=lease, t=t0, status=status, ok=ok,
+                                   pc=pd_classe, permit=permit:
+                            self._foreground_release(st, slot, lease, t, status, ok, pc, permit))
                 if st.cfg.np == 1:
                     st.slot_sid = {0: self.sessions.sid(info)}
                 elif hot_slot is not None:
@@ -764,15 +928,16 @@ class AdmissionMixin:
                 raise
             finally:
                 if not detached:
-                    self._foreground_release(st, hot_slot, lease, t0, status, ok)
+                    self._foreground_release(st, hot_slot, lease, t0, status, ok, pd_classe, permit)
         if kv_orig is not None:
             return kv_orig
         return web.json_response({"error": {"message": f"pool indisponivel: {last_err}"}}, status=503,
                                  headers={"Retry-After": "5",
                                           "X-Pool-Reason": "upstream_error"})
 
-    def _foreground_release(self, st, slot, lease, t0, status, ok):
-        held, leases = [st], [lease] if lease is not None else []
+    def _foreground_release(self, st, slot, lease, t0, status, ok, classe="interativo", permit=None):
+        held = [permit if permit is not None else self.pool.new_permit(st, classe)]
+        leases = [lease] if lease is not None else []
         if slot is not None:
             self.contention.retain_pending(st, held, leases)
             if held:

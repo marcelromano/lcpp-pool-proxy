@@ -149,6 +149,8 @@ class BoardState:
     engine_epoch: str | None = None
     slotops_epoch: str | None = None
     slot_pick: str = "proxy"
+    #: Politica 1: save de checkpoint em voo nesta placa (nao despacha turno novo).
+    checkpointing: bool = False
     # Atomic (product, session) reservations, including before owner binding.
     # Unlike _inflight_sessions (vault protection), these let admission enforce
     # serialization only across proxy-mode destinations of the same product.
@@ -462,7 +464,7 @@ collector), admissao RAM/CPU e o texto do motivo por placa que o 503 publica."""
         new_boards: dict[str, BoardState] = {}
         for pl in self.placements_for_setup(setup):
             if pl.backend in new_boards:
-                continue  # router multi-produto (ex.: mi50-router em M-sep) tem 1 BoardState
+                continue  # router multi-produto (ex.: backend-u em M-sep) tem 1 BoardState
             b = self._build_board(setup, pl)
             if self.ops is not None:
                 b.unit_present = all(bool(self.ops.unit_available(u)) for u in pl.units)
@@ -526,6 +528,7 @@ collector), admissao RAM/CPU e o texto do motivo por placa que o 503 publica."""
         b = self.boards.get(backend)
         if b is None:
             return 0
+        self.note_epoch_invalidation(backend, reason, old_epoch, new_epoch)
         cleared = 0
         for s in range(b.slots_total):
             if b.slot_sessions.get(s) is not None or b.slot_tokens.get(s, 0) > 0:
@@ -560,6 +563,31 @@ collector), admissao RAM/CPU e o texto do motivo por placa que o 503 publica."""
             self._notify_waiters()
         return parked + cold
 
+    def note_epoch_invalidation(self, backend: str, reason: str,
+                                old_epoch: str | None, new_epoch: str | None) -> dict | None:
+        """Strata (flags opt-in): descarte de `slot_held`/`/slots.held_tokens` da epoch antiga.
+
+        A Strata be4367b6 NAO zera esses campos no restart: depois de observar outra
+        `engine_epoch` o pool nao pode confiar neles como prova de residencia/posse. O
+        `invalidate_board_sessions` ja' limpou `slot_sessions`/`slot_tokens`/virt; aqui
+        limpa o cache de `/slots` e registra o motivo. No fork/default e' no-op.
+        """
+        from ..strata import epoch_invalidation_record, strata_flags
+        if not strata_flags(self.backends_cfg.get(backend)):
+            return None
+        rec = epoch_invalidation_record(backend, reason, old_epoch, new_epoch)
+        reg = getattr(self, "epoch_invalidations", None)
+        if reg is None:
+            reg = self.epoch_invalidations = []
+        reg.append(rec)
+        cache = getattr(getattr(self, "probe", None), "_slots_cache", None)
+        if isinstance(cache, dict):
+            cache.pop(backend, None)
+        log.warning("scheduler: backend=%s epoch %s->%s (%s): slot_held e "
+                    "/slots.held_tokens antigos descartados",
+                    backend, old_epoch or "-", new_epoch or "-", reason)
+        return rec
+
     def update_board_health(self, backend: str, sample: BoardHealthSample) -> None:
         b = self.boards.get(backend)
         if b is None:
@@ -574,15 +602,23 @@ collector), admissao RAM/CPU e o texto do motivo por placa que o 503 publica."""
         if sample.thermal is not None:
             b.thermal = sample.thermal
         if sample.engine_epoch:
-            if b.engine_epoch is None:
+            old_epoch = b.engine_epoch
+            if old_epoch is None:
+                # Strata: a placa pode ter sessoes residentes antes do primeiro sample de
+                # saude; a epoch de origem vem do ledger de slot-operations (opt-in).
+                from ..strata import ledger_epoch, strata_flags
+                cfg_b = self.backends_cfg.get(backend)
+                if strata_flags(cfg_b) and (any(b.slot_sessions.values())
+                                            or any(b.slot_tokens.values())):
+                    old_epoch = ledger_epoch(cfg_b, backend)
+            if old_epoch is None or old_epoch == sample.engine_epoch:
                 b.engine_epoch = sample.engine_epoch
-            elif sample.engine_epoch != b.engine_epoch:
-                old_epoch = b.engine_epoch
-                b.engine_epoch = sample.engine_epoch
+            else:
                 # F-995: janela gpu-run observada => salvar antes de limpar o slot.
                 # O save v4 e' assincrono; quando ha' ticket real ele corre no loop do
                 # scheduler e a invalidacao acontece no fim da tarefa. Sem window ticket,
                 # a invalidacao antiga (sincrona, fail-closed) segue intacta.
+                b.engine_epoch = sample.engine_epoch
                 defer = getattr(self, "_defer_window_epoch_park", None)
                 if defer is None or not defer(
                         backend, "health_epoch_changed", old_epoch, sample.engine_epoch):
@@ -778,6 +814,8 @@ collector), admissao RAM/CPU e o texto do motivo por placa que o 503 publica."""
                 return (0, 0)          # slot vazio/desconhecido: nada a salvar
             if self._inflight_sessions.get(sid):
                 return None            # em voo: nunca
+            if self._slot_owner_is_stale(board, slot, sid):
+                return eviction_rank(0, empty=True)   # posse velha local: libera sem save
             rec = self.vault.get(sid)
             vrec = self.virt.get(sid)
             tokens = max(int(getattr(rec, "tokens", 0) or 0),
@@ -786,9 +824,10 @@ collector), admissao RAM/CPU e o texto do motivo por placa que o 503 publica."""
             nbytes = int(getattr(rec, "v4_bytes", 0) or 0)
             empty = (rec is None and vrec is None
                      and int(board.slot_tokens.get(slot, 0) or 0) <= 0)
-            if vrec is not None and not vrec.movable:
-                return None            # no_kv_persist: nao sai da VRAM
-            return eviction_rank(tokens, empty=empty, min_park=min_park, nbytes=nbytes)
+            private = bool((vrec is not None and not vrec.movable)
+                           or (rec is not None and getattr(rec, "no_kv_persist", False)))
+            return eviction_rank(tokens, empty=empty, min_park=min_park, nbytes=nbytes,
+                                 private=private)
 
         return rank
 

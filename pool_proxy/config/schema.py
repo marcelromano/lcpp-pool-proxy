@@ -8,8 +8,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Any
-
 from ..obs.paths import state_path
+from .schema_helpers import SettingsMethods, checkpoint_view as _checkpoint_view
 
 
 @dataclass
@@ -101,8 +101,7 @@ class BackendCfg:
     handoff_require_descriptor: bool = False
     #: t2616/C10: a identidade do handoff (`model_path`, `ctx_slot`/`np` e o sha256 do GGUF)
     #: sai da CONFIG hoje (`units.endpoint_facts`). Duas copias do mesmo arquivo em paths
-    #: diferentes — ou dois quants de forma identica — passam no gate e o restore carrega KV
-    #: alheio. Valores:
+    #: diferentes — ou dois quants de forma identica — passam no gate e o restore carrega KV alheio. Valores:
     #:   `off`     — comportamento anterior (identidade so' da config);
     #:   `prefer`  — usa o que a engine PROVA em `/props` quando ela publica `model_path` e o
     #:               ctx/slot real; sem prova, cai na config;
@@ -110,6 +109,13 @@ class BackendCfg:
     #:               real >= o configurado, `endpoint_facts` devolve `None` (migracao/restore
     #:               recusados com motivo, em vez de restaurar KV no modelo errado).
     handoff_engine_identity: str = "off"
+    strata_dialect: bool = False  # engine.strata_dialect: /apply-template 404 usa /tokenize nativo de chat (Strata), OFF por padrao
+    health_readiness_path: str = ""  # health.readiness_path: GET alternativo (ex.: /pool/readiness), vazio = /health
+    health_loaded_field: str = ""  # health.loaded_field: campo booleano do 200 (false = loading), vazio = desligado
+    slotops_strata_compat: bool = False  # slotops.strata_compat: condemned=failed, 400/501 unsupported=no_slot_save e erase recusado=erase_unsupported
+    prefill_completion_path: str = "/completion"  # prefill.completion_path: /completion ou /v1/completions
+    state_contract_require_published: bool = False  # state_contract.require_published: exige contrato em /props e /slot-operations
+    engine_kind: str = ""  # engine.kind: ""/"fork" (llama.cpp) ou "strata" (hibrida: exige contrato publicado; handoff so entre o mesmo kind)
 
 
 @dataclass
@@ -382,7 +388,7 @@ class VaultIndexCfg:
 
     O indice do cofre (`SessionVault`) e' em memoria: todo restart do pool esquece as
     sessoes e o `prune_orphan_snapshots` apaga os `unit-*.bin` 60 s depois (88 snapshots
-    em 7 dias, medido na t2501 §1.2). Com `enabled`, cada snapshot indexado e' gravado em
+    em 7 dias). Com `enabled`, cada snapshot indexado e' gravado em
     `snapshot_index` (`kind='session'`) num sqlite proprio dentro do diretorio do cofre e o
     boot **recupera** as sessoes antes de qualquer poda.
 
@@ -390,7 +396,6 @@ class VaultIndexCfg:
     apagar KV bom), o que nao e' inerte; o criterio de ligar esta' no RESULT da t2503.
     Qualquer erro de leitura/escrita cai no comportamento anterior (nada de novo e'
     apagado por causa do indice).
-
     `dir` vazio = `<estado do processo>/vault-index` (disco, nao o tmpfs do cofre): o
     indice tem de sobreviver ao restart do processo **e** ao remount do `/kvslots`, e o
     tmpfs de 32 GiB e' o recurso escasso que a feature existe para aliviar.
@@ -400,9 +405,10 @@ class VaultIndexCfg:
     journal para agregar 7 dias.
     """
     enabled: bool = False
+    location: bool = False  # G19 (OFF)
     history: bool = True
-    dir: str = ""                    # vazio = `<estado>/vault-index`
-    max_rows: int = 20000             # teto de linhas do historico (poda as mais velhas)
+    dir: str = ""  # vazio = `<estado>/vault-index`
+    max_rows: int = 20000  # teto de linhas do historico (poda as mais velhas)
     #: t2509 #4: carencia da poda de orfaos (`prune_orphan_snapshots`) quando o indice
     #: esta' ligado. `0` = automatico: **300 s** com o indice (o padrao de 60 s continua
     #: com ele desligado). Com o indice, a posse e' decidida pela lista gravada no sqlite,
@@ -558,16 +564,8 @@ class VaultColdCfg:
     #: recorrente, com as linhas q8_0 atravessando verbatim. E' a combinacao aprovada por
     #: margem na t2753 (2,491x no 35B contra 1,664x do corte puro); rollback = `none`.
     codec_recurrent: str = "none"
-    #: t2738: quantos checkpoints de contexto (`SCKP`) do apendice o frio retem. `all`
-    #: (default) = comportamento de hoje; `last` = so' o de maior `pos_max`. Cada checkpoint
-    #: carrega uma copia inteira do estado recorrente (72,8 MB no 35B; 36,4 MB com `bf16`),
-    #: e o blob real do 35B tem 3 deles = 218,4 MB (45 %) de epochs proximos do mesmo prompt.
-    #: t2741: `last` **nao exige codec**. Com `codec: none` o corte vira `trim_checkpoints`:
-    #: copia de bytes do apendice (485,6 -> 340,0 MB no 35B, 1,4281x) sem recomprimir linha
-    #: nenhuma, logo sem `codec_laps` e sem o erro que compoe a partir da 4a volta (t2738
-    #: §3.2/§5). Com codec ligado o mesmo corte viaja dentro do envelope `KVQC`.
-    #: t2759: com `codec_recurrent: bf16` (envelope cru) o corte tambem viaja no envelope —
-    #: na pratica os dois passos se somam numa chave so'.
+    #: t2738: `SCKP` retidos: `all` (default) ou `last` (maior `pos_max`; sem codec vira
+    #: `trim_checkpoints`, sem recompressao; com `codec_recurrent: bf16` (t2759) vai no envelope).
     codec_checkpoints: str = "all"
 
 
@@ -780,33 +778,6 @@ class VaultCfg:
         }
 
 
-def _checkpoint_view(limits: dict | None, vault_max_bytes: int) -> tuple[dict, int, bool | None]:
-    """t2720: `checkpoint_limits` no orcamento, sem contar o mesmo espaco duas vezes.
-
-    Devolve `(limits saneados, soma dos tetos, ok)`. `ok` e' `None` quando nenhum limite foi
-    declarado (nada a conferir), `True` quando cada teto por produto cabe no cofre inteiro e
-    `False` quando algum promete um blob maior que o proprio `vault.max_bytes` — nesse caso o
-    gate do `checkpoint` (t2616/C8) deixaria passar um save que o cofre nao guarda.
-    Valores invalidos nao derrubam a leitura: sao descartados (a validacao de config ja'
-    reprova a forma em `config/validate.py`).
-    """
-    out: dict[str, dict] = {}
-    for produto, entry in dict(limits or {}).items():
-        if not isinstance(entry, dict):
-            continue
-        try:
-            teto = max(0, int(entry.get("max_bytes", 0) or 0))
-            intervalo = max(0.0, float(entry.get("min_interval_s", 0) or 0.0))
-        except (TypeError, ValueError):
-            continue
-        out[str(produto)] = {"max_bytes": teto, "min_interval_s": intervalo}
-    if not out:
-        return {}, 0, None
-    total = sum(entry["max_bytes"] for entry in out.values())
-    ok = all(entry["max_bytes"] <= int(vault_max_bytes) for entry in out.values())
-    return out, total, bool(ok)
-
-
 @dataclass
 class VirtSlotsCfg:
     """G4b/t2299: N sessoes acima de `np` (sessoes virtuais), DESLIGADO por padrao.
@@ -943,6 +914,9 @@ class SchedulerCfg:
     batch_max_wait_boost_s: float = 30.0
     max_consecutive_interactive: int = 4
     migration_saturation_wait_s: float = 5.0
+    #: MIGRACAO-KV: decisao migrar x recomputar x esperar (`scheduler/migrate_econ.py`).
+    #: Vazio/`mode: off` = comportamento atual. `shadow` so' registra no request-log.
+    migration_econ: dict = field(default_factory=dict)
     qwen4_pressure_balance: bool = False
     # F-943: use observed output size for pressure only, never for context admission.
     qwen4_observed_decode: bool = False
@@ -962,6 +936,9 @@ class SchedulerCfg:
     #: VRAM e o proximo despejo/troca de setup salva de novo, como antes do turno.
     #: `min_interval_s` limita a frequencia do save completo (0 = todo turno).
     checkpoint_limits: dict[str, dict] = field(default_factory=dict)
+    checkpoint_defer_busy: bool = False  #: Politica 1 (T5, OFF): adia o save do turno com fila/vizinho na placa
+    checkpoint_defer_max_s: float = 60.0  #: Teto (s) sem copia sob vizinho/fila (0 = salva sempre)
+    checkpoint_idle_delay_s: float = 0.0  #: Prazo (s) sem novo uso com a placa ociosa (0 = imediato)
     require_engine_on_gpu: bool = True
     health_fail_closed: bool = False
     rx_thermal_gate: bool = True
@@ -1171,23 +1148,10 @@ class OnDemandSetupCfg:
     #: (t2840: quando a montagem foi no `fallback_setup`, a volta por `back_prev` continua
     #: sendo o `back_setup` — o fallback e' alternativa de entrada, nao degrau de preset.)
     back_prev: bool = False
-    #: t2840 (F-522): setup ALTERNATIVO de ENTRADA, usado quando o `setup` principal nao pode
-    #: subir AGORA — a placa dele esta' cercada por uma janela `gpu-run` (o
-    #: `switch_setup(blocked_starts)` recusa o start e o pedido levava 503, medido em 07/12) —
-    #: e o perfil continua dono da volta (`back_setup`). Diferente de `setup` (que decide o
-    #: par de setups do perfil): o fallback e' um destino a mais, com o mesmo produto e o
-    #: mesmo `back_setup`; a volta por `idle_s`/`on-demand-back` vale igual nos dois.
-    #:
-    #: Medido (t2840 §3): o `S-INK-35` (Inkling na 3090) e' o setup de menor latencia por
-    #: turno, mas depende da 3090; o `S-INK-MI50-AUX` (Inkling na MI50 + 27B na 3090) serve
-    #: o mesmo produto quando a 3090 esta' cercada, ao custo de ctx/slot menor (32 768) e
-    #: decode ~2,5x menor. Vazio = comportamento anterior (uma opcao, so' o `setup`).
-    #:
-    #: Compoe com a cadeia de presets da t2839: `fallback_setup` = "a placa do `setup` esta'
-    #: cercada, sirva o MESMO produto na outra placa"; `extra_setups`/`back_prev` = "o MESMO
-    #: produto tem outro degrau de contexto e a volta devolve o degrau de origem". Um pedido
-    #: grande com a 3090 cercada usa o fallback (entrada) e, quando a 3090 voltar, a escada de
-    #: presets segue valendo dentro do produto.
+    #: t2840 (F-522): setup ALTERNATIVO de ENTRADA quando a placa do `setup` esta' cercada
+    #: por janela `gpu-run`; mesmo produto/`back_setup`, volta por `idle_s`/`on-demand-back`.
+    #: Vazio = comportamento anterior (so' o `setup`); compoe com `extra_setups`/`back_prev`
+    #: da t2839 (o fallback e' alternativa de entrada, nao degrau de preset).
     fallback_setup: str = ""
     # ---- fila-pool-switch (09/12): alavancas do tempo de troca, todas opt-in ----------
     #: Piso so' da ENTRADA no setup sob demanda, contado do fim da troca anterior. `-1` =
@@ -1841,13 +1805,46 @@ class MediaCfg:
     ])
     #: VRAM utilizavel por placa (MiB) para o lease; ausente = preset de `media/presets.py`.
     cards: dict[str, int] = field(default_factory=dict)
-    backends: dict[str, MediaBackendCfg] = field(default_factory=dict)  # chave = nome
+    backends: dict[str, MediaBackendCfg] = field(default_factory=dict)  # identificador do backend
     products: dict[str, MediaProductCfg] = field(default_factory=dict)
 
 
+@dataclass
+class PdLimitsCfg:
+    n_batch: int = 0                 # n_batch da engine (0 = sem fonte)
+    n_ubatch: int = 0                # n_ubatch da engine (1 <= ubatch <= batch)
+
 
 @dataclass
-class Settings:
+class PdCfg:
+    """Bloco `/pd` (teto de prompt no lote misto); default desligado."""
+    enabled: bool = False            # kill switch de boot; false = zero chamadas /pd
+    kill_file: str = field(default_factory=lambda: state_path("pd.disabled"))  # kill switch runtime
+    tick_s: float = 1.0              # intervalo do laco por backend (s)
+    timeout_s: float = 0.8           # prazo por chamada GET/POST /pd (s)
+    recheck_s: float = 300.0         # reteste de engine sem suporte (s)
+    max_prompt_tok: int = 0          # teto configuravel; 0 = so' o espaco do lote
+    limites: dict[str, PdLimitsCfg] = field(default_factory=dict)  # por backend
+    lote_models: dict[str, str] = field(default_factory=dict)      # modelo -> classe
+    share: dict[str, int] = field(default_factory=dict)            # classe -> share 0..95 (default 0)
+    mode: str = "off"                # share automatico: off|on|auto
+    share_on: int = 25               # share aplicado em mode on/auto (0..95)
+    min_prefill_tokens: int = 4096   # piso de prefill longo (mode auto)
+    min_dwell_s: float = 15.0        # tempo minimo ligado antes de desligar (mode auto)
+    cooldown_s: float = 10.0         # espera minima entre toggles (mode auto)
+    http_timeout_s: float | None = None  # timeout do POST /pd do share; None = timeout_s
+
+
+@dataclass
+class PrivacyCfg:
+    purge_refused_by_session_header: bool = False  # P-012: recusa antes da fila com x-session-id explicito purga/marca sob esse id
+    key_binding: str = "off"  # P-014: sessao vinculada a chave do cliente (off|transition|strict; strict exige client_key_env e pk1/k1)
+
+
+@dataclass
+class Settings(SettingsMethods):
+    privacy: PrivacyCfg = field(default_factory=PrivacyCfg)
+    pd: PdCfg = field(default_factory=PdCfg)  # bloco /pd (default desligado)
     stt: SttCfg = field(default_factory=SttCfg)
     embed: EmbedCfg = field(default_factory=EmbedCfg)
     # F-106: produtos de midia (TTS/STT/ComfyUI) sob demanda. Default desligado.
@@ -2047,7 +2044,7 @@ class Settings:
     low_handoff: bool = False            # faixa low: prefill do que falta na origem do handoff (3090), decode no destino
     low_handoff_min_tokens: int = 8192
     low_handoff_est_factor: float = 1.0  # estimativa sem tokenizar sai 30-40% abaixo do real em contexto de agente
-    low_handoff_wait_s: float = 0.0       # espera a origem ociosa (turnos low na 3090 duram segundos; prefill frio nas MI50, minutos)   # tokens a prefillar no destino (estimativa - estado restauravel) para valer
+    low_handoff_wait_s: float = 0.0       # espera a origem ociosa (turnos low na 3090 duram segundos; prefill frio nas MI50, minutos)
     low_session_min_free_bytes: int = 2 * 1024**3  # folga minima no tmpfs antes de salvar (LEGADO: ver min_free_bytes)
     #: t2509 #7 (sugestao #7 da t2501): a folga do tmpfs em UM lugar. `0` = nao declarada:
     #: o valor sai de `units.scheduler.vault.min_free_bytes` (quando difere do default) ou
@@ -2075,14 +2072,12 @@ class Settings:
     schema_normalize: bool = True
     schema_minmax_cap: int = 1000       # teto medido: maxItems 1000 ok, 2000 = 400 do conversor
     #: t2423/F-095: defaults de CORPO por modelo da fachada (`alias -> {campo: valor}`),
-    #: injetados no `chat()` com `setdefault` — **o cliente sempre vence**, a mesma
-    #: semantica do `extra_body` do render do :4000 (t1524). Uso vigente:
-    #: `inkling-2-mini-doc: {"speculative.n_max": 1}` — o MESMO engine do `inkling-2-mini`
-    #: (sem segunda engine, preset intacto) com profundidade de draft 1, que a t2399 mediu
-    #: como o otimo de documento longo (+9,7% sobre sem draft contra -14,7% do n=4).
+    #: injetados no `chat()` com `setdefault` — **o cliente sempre vence** (t1524). Uso
+    #: vigente: `inkling-2-mini-doc: {"speculative.n_max": 1}` (mesmo engine, draft 1,
+    #: +9,7% em documento longo contra -14,7% do n=4 medido na t2399).
     model_body_defaults: dict[str, dict[str, object]] = field(default_factory=dict)
     client_key_env: str = ""          # variavel com a chave exigida dos clientes (vazio = sem auth)
-    plan_endpoint: bool = True        # t2876/L3: `GET /pool/plan` = previsao READ-ONLY da decisao ("o que aconteceria se eu pedisse X agora"); false = a rota responde 404 e nada e' calculado (kill switch). Auth = a do `/stats` (`client_key_env`), nunca dreno/setup
+    plan_endpoint: bool = True        # t2876/L3: `GET /pool/plan` = previsao READ-ONLY; false = rota 404 (kill switch)
     nontext_routes: dict[str, dict[str, str]] = field(default_factory=dict)
     nontext_wait_s: float = 600.0
     nontext_max_queue: int = 32
@@ -2108,19 +2103,6 @@ class Settings:
     testjobs: TestJobsCfg = field(default_factory=TestJobsCfg)
     # t2098/R7: router de unidade do arranjo 3090 + RX + 1 MI50. Inerte sem `enabled`.
     units: UnitsCfg = field(default_factory=UnitsCfg)
-
-    def handoff_prefill_budget_s(self, tokens: int, prefill_tps: float) -> float:
-        """Orcamento de tempo do prefill+save da origem do handoff.
-
-        handoff_timeout_s continua sendo o limite POR chamada HTTP (e o piso deste orcamento);
-        o prefill de um prompt grande (~130k tokens) nao cabe nele: 130k a 629 t/s = 207 s e a
-        240 s o orcamento ja era 86% consumido (t1385/t1393). O orcamento cresce com o numero
-        EXATO de tokens e com a taxa de prefill medida do backend, com margem configuravel.
-        """
-        if tokens <= 0 or prefill_tps <= 0:
-            return self.handoff_timeout_s
-        need = tokens / prefill_tps * self.handoff_prefill_margin + self.handoff_stage_overhead_s
-        return max(self.handoff_timeout_s, need)
 
 
 @dataclass

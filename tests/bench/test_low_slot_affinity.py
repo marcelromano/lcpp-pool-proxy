@@ -5,7 +5,7 @@ Reprodução do gargalo medido na t1843: a escolha de slot por conversa existia 
 primeira. No caminho low o probe (`/slots` exp24) era descartado quando o prefixo reaproveitável
 era menor que `low_session_min_tokens` (8192) — e, junto com ele, o `slot_sid` — então o LRU
 alternava os slots (`id_slot 0,1,0,1,0`) e cada turno refazia o prefill do contexto inteiro
-(~10,7k tokens/turno nas MI50).
+(~10,7k tokens/turno nas backend-e).
 
 O cenário modela a engine com o contrato exp24 (`exp24=True`: `prefix_hash` em blocos +
 `n_cached_tokens` + `/v1/chat/completions/input_tokens`), np=2, e manda uma conversa multi-turno

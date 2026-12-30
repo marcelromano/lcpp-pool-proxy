@@ -24,9 +24,9 @@ Onde cada caso antigo passou a ser coberto (nada de cobertura perdida):
 O que FICA no arquivo do produto (nao e' duplicata: e' contrato so' daquele produto):
 
 * 35B (`tests/test_t2143_u_hip_35b.py`): a config do pool `S-MIX`/`config-units-hip35b.yaml`,
-  o piso de ctx 380 000, `ctx` por slot em todos os configs AMD e o `U_HIP_PP_OFF`;
+  o piso de ctx 380 000, `ctx` por slot em todos os configs AMD e o `backend-cw`;
 * 27B (`tests/test_t2179_hip27b.py`): a proposta de setup `S-AG`, atuador/ponte de saude,
-  contrato v4 do backend `amd-block-27b`, slot-ops (`27b.slotops.env` + drop-in) e o `-ts`
+  contrato v4 do backend `backend-a`, slot-ops (`env-13.conf` + drop-in) e o `-ts`
   explicito.
 """
 from __future__ import annotations
@@ -168,7 +168,7 @@ def test_wrapper_recusa_tensile_incompleto(nome, p, tmp_path):
 
 @pytest.mark.parametrize("nome,p", PACOTE_PARAMS, ids=[n for n, _ in PACOTE_PARAMS])
 def test_wrapper_espera_vram_e_desiste(nome, p, tmp_path):
-    """A RX com 15 GiB usados (a MI50 livre) e' o caso do 35B; o 27B usa 18 GiB."""
+    """A RX com 15 GiB usados (a backend-e livre) e' o caso do 35B; o 27B usa 18 GiB."""
     usado = 15 * 2 ** 30 if nome == "35b" else 18 * 2 ** 30
     env = pin_env(p, base_env(p, tmp_path, bindir=fake_engine(tmp_path),
                               drm=fake_drm(tmp_path, rx_used_b=usado)))

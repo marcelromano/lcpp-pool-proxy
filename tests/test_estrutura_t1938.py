@@ -96,7 +96,7 @@ def test_p09_residuos_fora_do_pacote():
     # a bancada manual foi preservada, fora do pacote de producao
     for nome in ("ckpt.sh", "config-3090-router.yaml", "drive-switch.py", "rt3090.sh", "rtmi50.ini"):
         assert (BASE / "bench" / "real" / nome).is_file(), nome
-    # o preset das MI50 lido pelo teste de config de producao aponta para o lugar novo
+    # o preset das backend-e lido pelo teste de config de producao aponta para o lugar novo
     texto = (BASE / "tests" / "test_mi50_modes.py").read_text(encoding="utf-8")
     assert '"..", "bench", "real", "rtmi50.ini"' in texto
     # nada no runtime referencia a ferramenta offline removida

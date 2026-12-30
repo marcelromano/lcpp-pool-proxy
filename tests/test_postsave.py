@@ -113,7 +113,7 @@ async def test_handoff_response_flushes_and_background_holds_only_one_destinatio
         p, a, b = await setup_pair(np=2)
         s = p.app.cfg.settings
         s.low_session = True
-        s.low_session_save_from = ['3090','mi50']
+        s.low_session_save_from = ['3090','backend-e']
         s.low_session_min_tokens = 8192
         s.low_session_min_free_bytes = 0
         s.contention_handoff = True
@@ -132,8 +132,8 @@ async def test_handoff_response_flushes_and_background_holds_only_one_destinatio
     task = asyncio.create_task(p.chat(messages))
     try:
         await asyncio.wait_for(started.wait(), 10)
-        assert (await asyncio.wait_for(task, 5))[0:3] == (200,'mi50',reason)
-        target = p.app.pool.states['mi50']
+        assert (await asyncio.wait_for(task, 5))[0:3] == (200,'backend-e',reason)
+        target = p.app.pool.states['backend-e']
         assert target.inflight == 1 and target.sem._value == 1 and target.slot_busy == {0}
         assert target.snapshot_done is not None
     finally:

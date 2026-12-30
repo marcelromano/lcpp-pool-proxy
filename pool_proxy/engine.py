@@ -34,7 +34,7 @@ from typing import Any, Callable, Mapping
 import aiohttp
 
 __all__ = [
-    "APPLY_TEMPLATE", "CHAT", "COMPLETION", "HEALTH", "INPUT_TOKENS", "MODELS", "PROPS", "SLOTS",
+    "APPLY_TEMPLATE", "CHAT", "COMPLETION", "HEALTH", "INPUT_TOKENS", "MODELS", "PD", "PROPS", "SLOTS",
     "TOKENIZE",
     "Capability", "EngineClient", "EngineFail", "Failure", "Health", "KvCapacity", "Reply",
     "Target", "Timeouts", "UpstreamDown", "auth_headers", "classify", "health_loading",
@@ -44,6 +44,7 @@ __all__ = [
 # ---- vocabulario do fio ---------------------------------------------------------------
 SLOTS = "/slots"
 PROPS = "/props"
+PD = "/pd"
 MODELS = "/models"
 TOKENIZE = "/tokenize"
 APPLY_TEMPLATE = "/apply-template"
@@ -208,6 +209,7 @@ class Timeouts:
     connect: float = 5.0            # Settings.connect_timeout_s (sock_connect da sessao)
     health: float = 5.0            # Settings.health_timeout_s
     slots: float = 0.8             # Settings.probe_slots_timeout_s
+    pd: float = 0.8                # Settings.pd.timeout_s
     tokenize: float = 3.0          # Settings.probe_tokenize_timeout_s (apply-template tambem)
     handoff: float = 180.0         # Settings.handoff_timeout_s
     op: float = 60.0               # BackendCfg.mode_policy.op_timeout_s (gerencia do router)
@@ -215,7 +217,7 @@ class Timeouts:
     @classmethod
     def from_settings(cls, s) -> "Timeouts":
         return cls(connect=float(s.connect_timeout_s), health=float(s.health_timeout_s),
-                   slots=float(s.probe_slots_timeout_s),
+                   slots=float(s.probe_slots_timeout_s), pd=float(s.pd.timeout_s),
                    tokenize=float(s.probe_tokenize_timeout_s),
                    handoff=float(s.handoff_timeout_s))
 
@@ -250,6 +252,8 @@ class Health:
     reason: str = "ok"
     loading: bool = False
     progress: float | None = None
+    #: 200 de engine viva e ociosa (`loaded:false`): roteavel, a proxima requisicao recarrega.
+    idle_unloaded: bool = False
 
     @property
     def state(self) -> str:
@@ -388,28 +392,58 @@ class EngineClient:
         return Capability(ok=True, known=True, slots=data,
                           has_exp24=any(isinstance(s, dict) and "prefix_hash" in s for s in data))
 
-    async def health(self, target: Target, *, timeout: float | None = None) -> Health:
+    async def pd_get(self, target: Target, *, timeout: float | None = None,
+                     model: str | None = None, routed: bool = True) -> Reply:
+        """Le `GET /pd` (contrato `/pd` do fork/Strata); o chamador decide status/corpo."""
+        return await self.request(target, "GET", PD, timeout=self._budget(timeout, "pd"),
+                                  model=model, routed=routed, parse="maybe")
+
+    async def pd_post(self, target: Target, body: Mapping[str, Any], *,
+                      timeout: float | None = None, model: str | None = None,
+                      routed: bool = True) -> Reply:
+        """Aplica `POST /pd` (`mode=static`, `share=0`, so' `max_prompt_tok`)."""
+        return await self.request(target, "POST", PD, json_body=dict(body),
+                                  timeout=self._budget(timeout, "pd"), model=model,
+                                  routed=routed, parse="maybe")
+
+    async def health(self, target: Target, *, timeout: float | None = None,
+                     path: str = HEALTH, loaded_field: str = "") -> Health:
         """Amostra de saude: `ok`+`status`, ou `reason` (`timeout`/nome da excecao/`http_N`).
 
         t2869: o corpo do nao-200 passa a ser lido (ate' `HEALTH_BODY_MAX`, nunca logado)
         para separar a engine **carregando** (`503` + `Loading model`) de uma falha de
         verdade. `reason` continua o vocabulario de sempre (`http_503` inclusive no caso de
         carga) — o que muda e' `state`, que passa a ter `loading`.
+
+        `path`/`loaded_field` sao o opt-in Strata por backend: um 200 so' e' `ok` quando o
+        corpo prova readiness; default (`/health`, sem campo) mantem o caminho de sempre.
         """
         try:
-            reply = await self.request(target, "GET", HEALTH, parse="none",
+            reply = await self.request(target, "GET", path, parse="none",
                                        max_body=HEALTH_BODY_MAX,
                                        timeout=self._budget(timeout, "health"))
         except EngineFail as exc:
             return Health(False, 0, exc.failure.as_reason())
-        return Health(reply.ok, reply.status, "ok" if reply.ok else f"http_{reply.status}",
-                      health_loading(reply.status, text=reply.text))
+        loading = health_loading(reply.status, text=reply.text)
+        if reply.ok and (path != HEALTH or loaded_field):
+            try:
+                data = json.loads(reply.text) if reply.text else None
+            except ValueError:
+                data = None
+            verdict = health_readiness(data, loaded_field=loaded_field)
+            if verdict == "ok":
+                return Health(True, reply.status, "ok")
+            if verdict in ("loading", "unloaded"):
+                return Health(False, reply.status, f"http_{reply.status}", loading=True,
+                              idle_unloaded=verdict == "unloaded")
+            return Health(False, reply.status, "readiness_fail")
+        return Health(reply.ok, reply.status, "ok" if reply.ok else f"http_{reply.status}", loading)
 
     # -- endpoints de escrita -----------------------------------------------------------
     async def completion(self, target: Target, body: Mapping[str, Any], *,
                          timeout: float | None = None, model: str | None = None,
-                         routed: bool = True) -> dict:
-        reply = await self.request(target, "POST", COMPLETION, json_body=dict(body),
+                         routed: bool = True, path: str = COMPLETION) -> dict:
+        reply = await self.request(target, "POST", path, json_body=dict(body),
                                    timeout=self._budget(timeout, "handoff"), model=model,
                                    routed=routed)
         _require_ok(reply)
@@ -493,6 +527,37 @@ def health_loading(status: int, *, data: Any = None, text: str = "") -> bool:
         return False
     msg = loading_message(data, text)
     return bool(msg) and msg.strip().lower().startswith(LOADING_MESSAGE)
+
+
+def health_readiness(data: Any, *, loaded_field: str = "") -> str:
+    """`ok`/`unloaded`/`loading`/`fail` do corpo JSON de readiness de um 200 (fail-closed).
+
+    Com `loaded_field` o booleano manda; sem ele vale `loaded` e o `stage` de
+    `/pool/readiness`: `unloaded` (ocioso, roteavel; proxima requisicao recarrega), `loading`
+    (carga ativa) ou `ok`. Campo ausente, tipo errado ou contradicao nunca viram `ok`.
+    """
+    if not isinstance(data, dict):
+        return "fail"
+    if data.get("status") in ("error", "failed") or data.get("stage") == "failed":
+        return "fail"
+    if loaded_field:
+        value = data.get(loaded_field)
+        return "ok" if value is True else "unloaded" if value is False else "fail"
+    stage = data.get("stage")
+    loaded = data.get("loaded")
+    if type(loaded) is bool:
+        if not loaded:
+            if stage in ("loading", "unloading"):
+                return "loading"
+            return "unloaded" if stage in (None, "unloaded") else "fail"
+        return "ok" if stage in (None, "ready", "serving", "draining") else "fail"
+    if stage in ("ready", "serving", "draining"):
+        return "ok"
+    if stage == "unloaded":
+        return "unloaded"
+    if stage in ("loading", "unloading"):
+        return "loading"
+    return "fail"
 
 
 async def _read_reply(r, parse: str, max_body: int | None = None) -> Reply:

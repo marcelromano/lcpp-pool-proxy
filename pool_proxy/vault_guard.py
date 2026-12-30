@@ -198,7 +198,7 @@ def dir_has_foreign_owner(directory: str | os.PathLike, *, timeout_s: float = 0.
     path = Path(directory)
     if not str(directory) or not path.is_dir():
         return False
-    if str(path.resolve()) in _HELD:              # nos somos o dono: nao e' estrangeiro
+    if str(path.resolve()) in _HELD:              # nos somos o dono: ${PUBLIC_VALUE_002}' estrangeiro
         return False
     try:
         fd = os.open(_owner_path(path), os.O_RDWR)
@@ -494,7 +494,7 @@ def acquire(cfg: Any, *, instance: str = "", state_dir: str | None = None) -> Va
                 f"de novo."
             )
             log.error("vault_guard: %s", msg)
-            raise VaultOwnerConflict(msg, directory=str(directory), owner=owner)
+            raise VaultOwnerConflict(msg, directory=str(directory), **{'owner':owner})
         info = {
             "pid": os.getpid(),
             "instance": instance,

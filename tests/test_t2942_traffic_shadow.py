@@ -275,21 +275,21 @@ def _sched(*, mode: str = "shadow", on_demand: dict | None = OD_Q4,
     if load_switch is not None:
         extra["load_switch"] = load_switch
     raw = _raw(traffic=traffic, policy="traffic", extra=extra)
-    for backend, gguf in (("rtx3090-27b", GGUF_27B), ("rx-27b", GGUF_27B),
-                          ("amd-block-35b", GGUF_35B_IQ4)):
+    for backend, gguf in (("backend-au", GGUF_27B), ("rx-27b", GGUF_27B),
+                          ("backend-b", GGUF_35B_IQ4)):
         for b in raw["backends"]:
             if b["name"] == backend:
                 b["handoff_model_path"] = gguf
                 b["handoff_gguf_path"] = gguf
     raw["settings"]["units"]["actuator"] = {"enabled": True, "engines": {
-        "rtx3090-27b": {"host": "engine-221", "unit": "nvidia-ik"},
-        "rx-27b": {"host": "engine-229", "unit": "u-rx-27b"},
-        "amd-block-35b": {"host": "engine-229", "unit": "u-hip-35b"},
+        "backend-au": {"host": "engine-backend-at", "unit": "backend-ae"},
+        "rx-27b": {"host": "engine-rx", "unit": "u-rx-27b"},
+        "backend-b": {"host": "engine-rx", "unit": "backend-ch"},
     }}
     clock = FakeClock()
     park = Park(clock)
-    park.ready["amd-block-35b"] = True
-    for nome in ("rtx3090-q4", "amd-block-q4"):
+    park.ready["backend-b"] = True
+    for nome in ("backend-cd", "backend-d"):
         park.ready[nome] = True
     cfg = cfgmod.from_dict(raw)
     sched = GlobalScheduler(
@@ -333,7 +333,7 @@ async def test_sombra_convive_com_on_demand_e_so_o_dono_troca():
     task = None
     sched, park, clock = _sched()
     assert sched.traffic is not None and sched.on_demand is not None
-    # a sombra nao silencia o dono: nao e' dona de nada
+    # a sombra nao silencia o dono: ${PUBLIC_VALUE_002}' dona de nada
     assert sched.traffic_owns is False
     # a janela da sombra tem de ter evidencia ANTES da troca do dono: e' isso que a etapa 1
     # do desenho mede (ela opinou? concordou?), nao um "no_decision" por chegar atrasada

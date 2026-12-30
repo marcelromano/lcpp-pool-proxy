@@ -306,11 +306,11 @@ def test_determinismo_entre_processos(tmp_path):
 def test_cofre_com_codec_demove_e_promove(tmp_path):
     hot = tmp_path / "hot"
     hot.mkdir()
-    info = _blob(hot / "unit-rtx3090-27b-0-abc.bin", cells=64, ext=0)
+    info = _blob(hot / "unit-backend-av.bin", cells=64, ext=0)
     cold = _cold(hot, codec="tq3", codec_first_n=8, codec_last_n=8)
     cold.start()
     try:
-        rec = _Rec("sess-1", board="rtx3090-27b", slot=0)
+        rec = _Rec("sess-1", board="backend-au", slot=0)
         assert cold.demote(rec, Path(info["path"]), "lru") == DEFERRED
         assert cold.wait_idle(30.0)
         done = cold.drain()
@@ -403,7 +403,7 @@ def test_config_valida_a_tag_do_codec():
 
     def raw(**cold):
         return {"models": ["local/pool"],
-                "backends": [{"name": "rtx3090-27b", "url": "http://127.0.0.1:8001",
+                "backends": [{"name": "backend-au", "url": "http://127.0.0.1:8001",
                               "np": 1, "ctx_max": 131072}],
                 "settings": {"units": {"scheduler": {"vault": {"cold": cold}}}}}
 

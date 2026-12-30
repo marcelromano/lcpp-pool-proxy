@@ -5,7 +5,7 @@ The key is a dedicated environment variable on the pool service, **not** the cli
 or testjobs token. Missing key disables both verbs (401). Never log or put it in argv.
 These routes are independent of `testjobs.enabled`.
 
-JSON: `{"backend":"mi50-router","ttl_s":3600,"wait_s":300}`.
+JSON: `{"backend":"backend-u","ttl_s":3600,"wait_s":300}`.
 Alternatively select `engine_id` using an exact configured direct/child engine ID.
 If both selectors are supplied they must resolve to the same unique backend. Selecting
 one child pauses the **whole router backend**, since its GPU is shared by the modes.
@@ -54,9 +54,9 @@ warm restore is still subject to the ordinary product/layout checks.
 
 ## window_guard integration
 
-The MI50/RTX3090 `Board.drain_cmd` invokes
+The backend-e/backend-at `Board.drain_cmd` invokes
 `python3 /usr/local/lib/parkpipe/parkpipe/window.py pool-drain <backend> --until-drained`;
-`resume_cmd` invokes `pool-resume`. It uses root-only `/etc/servico.env containing
+`resume_cmd` invokes `pool-resume`. It uses root-only `/etc/example/env-02.conf` containing
 `POOL_URL=http://192.0.2.1:8100` and the dedicated `POOL_DRAIN_KEY` (plain unquoted
 values, no shell expansion). Provision through the secret-management procedure, never
 in this repository.
@@ -77,14 +77,14 @@ keeps the backend paused until repair/TTL. Missing credential, network failure/t
 or old server 404 logs a **degraded** fallback to the legacy local slots guard. This
 explicit availability fallback cannot prove pool writers/ACK clear and retains the
 legacy race between idle sampling and stop. Set `PARKPIPE_POOL_DRAIN_STRICT=1` in
-`/etc/servico.env (or the hook process environment, which takes precedence)
+`/etc/example/env-02.conf` (or the hook process environment, which takes precedence)
 to refuse missing credentials, network/timeout and old-server 404 instead of falling
 back. The default remains legacy-compatible; strict mode still requires local idle
 proof after a successful pool barrier. Resume failures are also reported nonzero;
 never unpause an unhealthy engine just to satisfy the hook. HTTP 400/401/409/500 is
 not silently degraded in either mode.
 
-Install the pool endpoint/key first, then window.py on mi50-host/221 via the deploy slices.
+Install the pool endpoint/key first, then window.py on backend-r/backend-bz via the deploy slices.
 Ensure the installed canonical parkpipe is on PYTHONPATH for the hook subprocess too.
 No extra Python package/module needs installation. Task-local window.py copies are not
 updated by canonical deploy. Never test these verbs against production without an

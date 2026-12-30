@@ -57,14 +57,14 @@ def test_tierstore_reserve_and_publish_marks_private_generations(tmp_path):
 def test_demote_one_and_locked_refuse_fail_closed_on_slot_key(tmp_path, monkeypatch):
     monkeypatch.setenv('POOL_PROXY_STATE_DIR', str(tmp_path / 'state'))
     privacy = KVPrivacy()
-    # Mark slot wildcard for mi50-router (mimicking t1689 scenario)
-    privacy.mark('slot', 'mi50-router:*')
+    # Mark slot wildcard for backend-u (mimicking t1689 scenario)
+    privacy.mark('slot', 'backend-u:*')
 
     hot, cold = tmp_path / 'hot', tmp_path / 'cold'
     store = TierStore(hot, cold, cap=10 * 1024**2, cold_cap=20 * 1024**2, privacy=privacy)
 
     t0 = 1_000_000.0
-    key = 'pp-mi50-35b-slot1.bin'
+    key = 'pp-backend-n.bin'
 
     # Generation saved without explicit is_private flag (e.g. legacy or unflagged)
     gid, stage = store.reserve(16384, enforced=True, is_private=False)
@@ -95,13 +95,13 @@ def test_demote_one_and_locked_refuse_fail_closed_on_slot_key(tmp_path, monkeypa
 def test_ttl_hot_expires_slot_private_generation_never_to_cold(tmp_path, monkeypatch):
     monkeypatch.setenv('POOL_PROXY_STATE_DIR', str(tmp_path / 'state'))
     privacy = KVPrivacy()
-    privacy.mark('slot', 'mi50-router:2')
+    privacy.mark('slot', 'backend-u:2')
 
     hot, cold = tmp_path / 'hot', tmp_path / 'cold'
     store = TierStore(hot, cold, cap=10 * 1024**2, cold_cap=20 * 1024**2, hot_ttl_s=100, cold_ttl_s=500, privacy=privacy)
 
     t0 = 1_000_000.0
-    key = 'pp-mi50-27b-slot2.bin'
+    key = 'pp-backend-k.bin'
 
     gid, stage = store.reserve(16384, enforced=True, is_private=True)
     create_trio(stage, fill=b'm')
@@ -122,15 +122,15 @@ def test_ttl_hot_expires_slot_private_generation_never_to_cold(tmp_path, monkeyp
 async def test_mode_switch_skips_private_slots(tmp_path, monkeypatch):
     monkeypatch.setenv('POOL_PROXY_STATE_DIR', str(tmp_path / 'state'))
     privacy = KVPrivacy()
-    privacy.mark('slot', 'mi50-router:1')
+    privacy.mark('slot', 'backend-u:1')
 
-    cfg = BackendCfg(name='mi50-router', url='http://127.0.0.1:8001',
-                     modes={'m35': ['mi50-35b'], 'm27': ['mi50-27b']})
+    cfg = BackendCfg(name='backend-u', url='http://127.0.0.1:8001',
+                     modes={'m35': ['backend-l'], 'm27': ['backend-h']})
     ctl = MagicMock()
     ctl.kv_privacy = privacy
     ctl.tiers = None
     ctl.pending_operation_models = MagicMock(return_value=set())
-    ctl.list_models = AsyncMock(return_value={'mi50-35b': ModelState('mi50-35b', 'loaded')})
+    ctl.list_models = AsyncMock(return_value={'backend-l': ModelState('backend-l', 'loaded')})
     ctl.slots = AsyncMock(return_value=[
         {'id': 0, 'n_prompt_tokens': 5000, 'n_cached_tokens': 5000},
         {'id': 1, 'n_prompt_tokens': 5000, 'n_cached_tokens': 5000},
@@ -140,20 +140,20 @@ async def test_mode_switch_skips_private_slots(tmp_path, monkeypatch):
     # slot must still bypass discovery and all writers.
     ctl.slotop_request.return_value = AsyncMock(return_value={})
     ctl.slot_operations_for.return_value._get_capability = AsyncMock(
-        return_value={'engine_epoch': 'legacy-child', 'engine_id': 'mi50-35b'})
+        return_value={'engine_epoch': 'legacy-child', 'engine_id': 'backend-l'})
 
     mgr = ModeManager(cfg, ctl, kv_privacy=privacy)
     mgr.mode = 'm35'
 
     # Run _save on loaded models
-    await mgr._save({'mi50-35b'})
+    await mgr._save({'backend-l'})
 
     # Slot 0 should be saved, slot 1 MUST be skipped because it is marked private!
     assert ctl.slot_save.call_count == 1
     args, kwargs = ctl.slot_save.call_args
-    assert args[0] == 'mi50-35b'
+    assert args[0] == 'backend-l'
     assert args[1] == 0  # Only slot 0 saved!
-    assert ('mi50-35b', 1) not in mgr.saved
+    assert ('backend-l', 1) not in mgr.saved
 
 
 @pytest.mark.asyncio

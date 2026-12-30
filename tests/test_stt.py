@@ -172,7 +172,7 @@ def test_gpu_requires_disjoint_unit_and_real_queue():
     stt = doc['settings']['stt']['on_demand']
     stt['enabled'] = True
     assert from_dict(doc).settings.stt.on_demand.enabled
-    stt['service'] = 'nvidia-ik'
+    stt['service'] = 'backend-ae'
     with pytest.raises(ValueError, match='unit própria'):
         from_dict(doc)
     stt['service'] = 'whisper-turbo'

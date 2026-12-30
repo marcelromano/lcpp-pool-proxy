@@ -10,7 +10,7 @@ from __future__ import annotations
 CARD_VRAM_MIB = {
     "u-3090": 24_576,   # RTX 3090 24 GB (ComfyUI usa a placa inteira com lease exclusivo)
     "u-rx": 20_464,     # RX 7900 XT (medido no S-INK-AMD, t2693)
-    "u-mi50": 16_368,   # MI50 16 GB (medido no S-INK-AMD, t2693)
+    "u-backend-e": 16_368,   # backend-e 16 GB (medido no S-INK-AMD, t2693)
 }
 
 #: Pico declarado por workload (MiB) e placas onde e' viavel hoje.
@@ -26,7 +26,7 @@ WORKLOADS = {
     "tts-piper":         {"vram_mib": 0, "cards": [], "cpu": True},
     "stt-whisper-fw":    {"vram_mib": 3_993, "cards": ["u-3090"], "cpu": True},
     # imagem/video: pico de USO DA PLACA com offload nativo, medido na 3090 em 2026-09-28
-    # (`estudio-voz/comfyui-workflows/README.md`). RX/MI50 = E4 (nao medido; so' declarado).
+    # (`estudio-voz/comfyui-workflows/README.md`). RX/backend-e = E4 (nao medido; so' declarado).
     "comfy-flux2-klein-4b":  {"vram_mib": 19_354, "cards": ["u-3090", "u-rx"], "cpu": False},
     "comfy-flux2-klein-9b":  {"vram_mib": 22_118, "cards": ["u-3090"], "cpu": False},
     "comfy-qwen-image":      {"vram_mib": 24_269, "cards": ["u-3090"], "cpu": False},

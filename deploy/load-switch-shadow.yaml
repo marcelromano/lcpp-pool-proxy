@@ -46,8 +46,8 @@ units:
     # ---- piso do 35B (decisao do dono em 01/12) ---------------------------
     # `floor_ctx`/`floor_np` recusam um setup que deixe o 35B abaixo do piso autorizado.
     # HOJE os dois ficam 0: o 35B do S-MIX declara 262 144 tokens/slot (np 2), e o piso
-    # np 2/ctx 380k so' foi autorizado para o 35B em fallback na MI50 (F-417), que ainda
+    # np 2/ctx 380k so' foi autorizado para o 35B em fallback na backend-e (F-417), que ainda
     # nao foi medido. Escrever 380000 aqui faria o detector recusar TODA troca
-    # (`floor_ctx:35b:amd-block-35b:262144`) — e' a trava funcionando, nao um defeito.
+    # (`floor_ctx:35b:backend-b:262144`) — e' a trava funcionando, nao um defeito.
     floor_ctx: 0
     floor_np: 0

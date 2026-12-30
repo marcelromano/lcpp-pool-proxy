@@ -74,13 +74,13 @@ async def test_image_without_vision_backend_is_503(env):
 
 
 async def test_long_cold_prompt_goes_to_highest_prefill(env):
-    a, b = Fake("mi50"), Fake("rtx")
+    a, b = Fake("backend-e"), Fake("rtx")
     p = await env([a, b], [{"prefill_tps": 140, "decode_tps": 200}, {"prefill_tps": 1000, "decode_tps": 30}],
                   long_prompt_tokens=1000)
     st, backend, reason, _ = await p.chat([{"role": "user", "content": "x" * 10000}], body={"max_tokens": 50})
     assert (backend, reason) == ("rtx", "long_cold")
     # curto: custo domina e escolhe o de decode rapido
-    assert (await p.chat(U, body={"max_tokens": 500}))[1] == "mi50"
+    assert (await p.chat(U, body={"max_tokens": 500}))[1] == "backend-e"
 
 
 async def test_context_limit_excludes_backend(env):

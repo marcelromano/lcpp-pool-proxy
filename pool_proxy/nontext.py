@@ -43,7 +43,7 @@ class NonText:
         self.queued += 1
         ent = st.modes.record_low(model)
         lease = None
-        held = False
+        permit = None
         deadline = time.monotonic() + s.nontext_wait_s
         try:
             while time.monotonic() < deadline:
@@ -63,10 +63,10 @@ class NonText:
                         await st.sem.acquire()
                         st.inflight += 1
                         st.low_inflight += 1
-                        held = True
+                        permit = app.pool.new_permit(st)
                         break
                 await asyncio.sleep(min(0.1, max(0, deadline - time.monotonic())))
-            if not held:
+            if permit is None:
                 raise web.HTTPServiceUnavailable(text="nontext queue timeout", headers={"Retry-After": "5"})
             payload = json.dumps({**body, "model": model}, ensure_ascii=False).encode()
             from .app import UpstreamDown, KvCapacity
@@ -81,7 +81,7 @@ class NonText:
         finally:
             ent[2] = False
             self.queued -= 1
-            if held:
-                app.pool.release(st, None, low=True)
+            if permit is not None:
+                app.pool.release(permit, None, low=True)
             if lease is not None:
                 lease.release()

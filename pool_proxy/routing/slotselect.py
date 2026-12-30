@@ -6,7 +6,7 @@ diferentes para a mesma evidencia: o primeiro caminho aceitava qualquer `reuse >
 o segundo exigia `reuse >= low_session_min_tokens` (8192) e, quando o probe lia os slots e o
 prefixo era menor que isso, descartava o probe E o registro interno (`slot_sid`) e caia no
 LRU: `id_slot 0,1,0,1,0` e prefill completo do contexto a cada turno (o `prompt_n` de ~10,7k
-tokens/turno medido nas MI50, t1843).
+tokens/turno medido nas backend-e, t1843).
 
 O modulo e' puro (sem I/O, sem config, sem relogio): recebe o que o chamador ja' leu e devolve
 a decisao com a evidencia que a sustentou. Contrato:

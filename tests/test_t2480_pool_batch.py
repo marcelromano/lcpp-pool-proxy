@@ -11,7 +11,7 @@ engine subindo); as etapas ja' concluidas NAO repetem, e um travamento determini
 termina no 2o estouro com `attempts: 2` no `/stats.startup`.
 
 F-219: alerta `pool_stt_leg_warm_vram_low` — sidecar quente + VRAM livre do COMPANHEIRO
-abaixo de `warm_min_free_mib` (4096 MiB = `WHISPER_MIN_FREE_MIB` da unit do rtx3090-host) por 3
+abaixo de `warm_min_free_mib` (3000 MiB = `WHISPER_MIN_FREE_MIB` da unit do backend-bz) por 3
 amostras seguidas. So' observa: nada e' derrubado (quem derruba o sidecar em voo e' o
 `min_free_inflight_mib`).
 
@@ -319,7 +319,7 @@ async def test_warm_guard_is_off_by_default_and_off_when_the_leg_is_cold(service
 def test_warm_guard_config_validation_and_defaults():
     """O piso entra no schema (0 = off) e a validacao recusa o que nao e' inteiro de MiB."""
     assert SttOnDemandCfg().warm_min_free_mib == 0
-    assert from_dict(_doc()).settings.stt.on_demand.warm_min_free_mib == 4096
+    assert from_dict(_doc()).settings.stt.on_demand.warm_min_free_mib == 3000  # F-1146: piso da unit q5
     for valor in (-1, 65537, 1.5, '4096', True, None):
         doc = _doc()
         doc['settings']['stt']['on_demand']['warm_min_free_mib'] = valor

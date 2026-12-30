@@ -45,14 +45,14 @@ def park_setup(*, effective='S-35N', declared='S-MIX', rts=('u-rx',)):
     sched, park, _cfg = make_sched()
     sched.units_cfg.default_mode = declared
     sched.setup = effective
-    for backend in ('amd-block-35b', 'rtx3090-35b', 'rx-27b', 'rtx3090-27b'):
+    for backend in ('backend-b', 'backend-bx', 'rx-27b', 'backend-au'):
         park.ready[backend] = True
     sched._init_boards_for_setup(effective)
     for b in sched.boards.values():
         b.thermal = ThermalState(required=False)
         sched.update_board_health(b.backend, BoardHealthSample(
             http_ok=True, engine_on_gpu=True, thermal=None))
-    sched.cfg.gpu_queue_sources = {'u-rx': 'rx', 'u-3090': 'cuda', 'u-mi50': 'mi50'}
+    sched.cfg.gpu_queue_sources = {'u-rx': 'rx', 'u-3090': 'cuda', 'u-backend-e': 'backend-e'}
     sched.cfg.gpu_window_products = {
         '35b': {'priority': 100, 'allow_displace': True, 'min_ctx': 262144, 'min_np': 2},
         '27b': {'priority': 10}}
@@ -209,10 +209,10 @@ async def test_restore_pos_janela_volta_para_o_declarado_e_nao_para_o_efetivo_pr
 @pytest.mark.asyncio
 async def test_restore_pos_janela_remonta_o_declarado_a_partir_do_failover():
     """Ciclo completo: preso em S-MIX, janela leva a S-35N, a volta remonta o declarado."""
-    s, _park, q = park_setup(effective='S-35N', declared='S-MIX', rts=('u-mi50',))
+    s, _park, q = park_setup(effective='S-35N', declared='S-MIX', rts=('u-backend-e',))
     # Ocupa o parque em S-35N (efetivo) e força um failover para o declarado S-MIX
-    # (a placa do 35B na 3090 e' cercada; o par RX+MI50 esta' livre).
-    q['u-mi50'] = []
+    # (a placa do 35B na 3090 e' cercada; o par RX+backend-e esta' livre).
+    q['u-backend-e'] = []
     q['u-3090'] = [ticket()]
     await s.gpu_windows.refresh(force=True)
     s.gpu_windows.note_demand('35b')
@@ -253,7 +253,7 @@ async def test_reconciliacao_efetivo_para_declarado_quando_a_placa_desocupa(capl
     assert await s.reconcile_declared_setup() is True
     assert s.setup == 'S-MIX' == s.units_cfg.default_mode
     assert s.declared_pending is None
-    assert ('activate', 'amd-block-35b') in park.events
+    assert ('activate', 'backend-b') in park.events
     assert any('reconciliando setup efetivo S-35N -> declarado S-MIX' in r.message
                for r in caplog.records)
 

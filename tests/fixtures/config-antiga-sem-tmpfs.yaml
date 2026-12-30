@@ -10,7 +10,7 @@
 # isso que a validacao so' roda quando o mount e' declarado.
 models: ["local/pool"]
 backends:
-  - name: rtx3090-27b
+  - name: backend-au
     url: http://127.0.0.1:8001
     np: 1
     ctx_max: 131072

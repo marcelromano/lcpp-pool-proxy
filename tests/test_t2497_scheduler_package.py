@@ -104,7 +104,7 @@ async def test_decisao_de_fila_e_lease_roda_no_relogio_virtual_sem_servidor():
     antes = clock.now()
     lease = await sched.submit("sid-fila", "27b", 1024, 32)
     try:
-        assert lease.board == "rtx3090-27b" and lease.slot >= 0
+        assert lease.board == "backend-au" and lease.slot >= 0
         assert clock.now() >= antes                    # tempo logico, nao parede
         await sched.complete_turn(lease, 1056)
     finally:

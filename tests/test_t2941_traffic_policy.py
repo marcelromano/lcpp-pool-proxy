@@ -38,7 +38,7 @@ from bench.fakes import FakeClock, FakeProbe
 from test_t2160_setups import GGUF_27B, GGUF_35B_IQ4, Health, Park
 
 #: Setups do parque falso. Os nomes sao os da config viva; as capacidades tambem
-#: (`rtx3090-q4` np 1 x 131072, `amd-block-q4` np 2 x 262144) — a sessao longa do traco 5
+#: (`backend-cd` np 1 x 131072, `backend-d` np 2 x 262144) — a sessao longa do traco 5
 #: depende disso.
 S_MIX = "S-MIX"
 S_AG = "S-AG"
@@ -48,21 +48,21 @@ S_Q4 = "S-Q4"
 def _modes() -> dict:
     return {
         S_MIX: {"block": True, "placements": [
-            {"product": "27b", "backend": "rtx3090-27b", "units": ["u-3090"],
-             "model": "mi50-27b", "ctx": 131072},
-            {"product": "35b", "backend": "amd-block-35b", "units": ["u-rx", "u-mi50"],
+            {"product": "27b", "backend": "backend-au", "units": ["u-3090"],
+             "model": "backend-h", "ctx": 131072},
+            {"product": "35b", "backend": "backend-b", "units": ["u-rx", "u-backend-e"],
              "model": "qwen3.6-35b-mhip", "ctx": 262144},
         ]},
         S_AG: {"block": True, "placements": [
-            {"product": "27b", "backend": "rtx3090-27b", "units": ["u-3090"],
-             "model": "mi50-27b", "ctx": 131072},
+            {"product": "27b", "backend": "backend-au", "units": ["u-3090"],
+             "model": "backend-h", "ctx": 131072},
             {"product": "27b", "backend": "rx-27b", "units": ["u-rx"],
              "model": "qwen3.8-27b-rx", "ctx": 131072},
         ]},
         S_Q4: {"block": True, "placements": [
-            {"product": "qwen4", "backend": "rtx3090-q4", "units": ["u-3090"],
+            {"product": "qwen4", "backend": "backend-cd", "units": ["u-3090"],
              "model": "qwen4-35b", "ctx": 131072},
-            {"product": "qwen4", "backend": "amd-block-q4", "units": ["u-rx", "u-mi50"],
+            {"product": "qwen4", "backend": "backend-d", "units": ["u-rx", "u-backend-e"],
              "model": "qwen4-35b", "ctx": 262144},
         ]},
     }
@@ -362,7 +362,7 @@ def test_traco_alternancia_rapida_nao_oscila(caplog):
 def _sessao_longa(b: Bancada, tokens: int, *, age_s: float = 5.0,
                   produto: str = "qwen4") -> None:
     b.sched.vault.records["s-longa"] = _sessao(
-        "s-longa", produto, tokens, b.clock.now() - age_s, board="rtx3090-q4")
+        "s-longa", produto, tokens, b.clock.now() - age_s, board="backend-cd")
 
 
 def test_traco_sessao_longa_que_cabe_no_slot_do_alvo_troca():
@@ -482,11 +482,11 @@ def _raw(*, traffic: dict | None = None, policy: str = "mode", extra: dict | Non
     unidades = {
         "enabled": True,
         "default_mode": S_MIX,
-        "units": {"u-3090": {"arch": "cuda", "vram_gib": 23.5, "host": "rtx3090"},
+        "units": {"u-3090": {"arch": "cuda", "vram_gib": 23.5, "host": "backend-at"},
                   "u-rx": {"arch": "hip", "vram_gib": 19.2, "host": "rx"},
-                  "u-mi50": {"arch": "hip", "vram_gib": 15.4, "host": "rx"}},
+                  "u-backend-e": {"arch": "hip", "vram_gib": 15.4, "host": "rx"}},
         "products": {"27b": {"ctx_min": 131072, "prefer": ["u-3090", "u-rx"]},
-                     "35b": {"ctx_min": 262144, "prefer": ["u-rx", "u-mi50"]},
+                     "35b": {"ctx_min": 262144, "prefer": ["u-rx", "u-backend-e"]},
                      "qwen4": {"ctx_min": 131072, "prefer": ["u-3090", "u-rx"]}},
         "modes": _modes(),
         "scheduler": {"enabled": True, "policy": policy},
@@ -500,15 +500,15 @@ def _raw(*, traffic: dict | None = None, policy: str = "mode", extra: dict | Non
     return {
         "models": ["local/pool", "qwen3.8-27b", "qwen3.6-35b", "qwen4-35b"],
         "backends": [
-            {"name": "rtx3090-27b", "url": "http://127.0.0.1:8001", "np": 2,
+            {"name": "backend-au", "url": "http://127.0.0.1:8001", "np": 2,
              "ctx_max": 131072, "models": ["local/pool", "qwen3.8-27b"]},
             {"name": "rx-27b", "url": "http://127.0.0.1:8002", "np": 2, "ctx_max": 131072,
              "models": ["qwen3.8-27b"]},
-            {"name": "amd-block-35b", "url": "http://127.0.0.1:8005", "np": 3,
+            {"name": "backend-b", "url": "http://127.0.0.1:8005", "np": 3,
              "ctx_max": 262144, "models": ["qwen3.6-35b"]},
-            {"name": "rtx3090-q4", "url": "http://127.0.0.1:8001", "np": 1,
+            {"name": "backend-cd", "url": "http://127.0.0.1:8001", "np": 1,
              "ctx_max": 131072, "models": ["qwen4-35b"]},
-            {"name": "amd-block-q4", "url": "http://127.0.0.1:8006", "np": 2,
+            {"name": "backend-d", "url": "http://127.0.0.1:8006", "np": 2,
              "ctx_max": 262144, "models": ["qwen4-35b"]},
         ],
         "settings": {"units": unidades},
@@ -605,8 +605,8 @@ def _sched(**over):
     traffic.update(over)
     clock = FakeClock()
     park = Park(clock)
-    park.ready["amd-block-35b"] = True
-    for nome in ("rtx3090-q4", "amd-block-q4"):
+    park.ready["backend-b"] = True
+    for nome in ("backend-cd", "backend-d"):
         park.ready[nome] = True
     cfg = make_cfg(traffic)
     sched = GlobalScheduler(
@@ -626,16 +626,16 @@ def _sched(**over):
 def make_cfg(traffic: dict) -> cfgmod.Config:
     raw = _raw(traffic=traffic, policy="traffic")
     # o scheduler de producao precisa dos fatos/contrato que o `Park` publica
-    for backend, gguf in (("rtx3090-27b", GGUF_27B), ("rx-27b", GGUF_27B),
-                          ("amd-block-35b", GGUF_35B_IQ4)):
+    for backend, gguf in (("backend-au", GGUF_27B), ("rx-27b", GGUF_27B),
+                          ("backend-b", GGUF_35B_IQ4)):
         for b in raw["backends"]:
             if b["name"] == backend:
                 b["handoff_model_path"] = gguf
                 b["handoff_gguf_path"] = gguf
     raw["settings"]["units"]["actuator"] = {"enabled": True, "engines": {
-        "rtx3090-27b": {"host": "engine-221", "unit": "nvidia-ik"},
-        "rx-27b": {"host": "engine-229", "unit": "u-rx-27b"},
-        "amd-block-35b": {"host": "engine-229", "unit": "u-hip-35b"},
+        "backend-au": {"host": "engine-backend-at", "unit": "backend-ae"},
+        "rx-27b": {"host": "engine-rx", "unit": "u-rx-27b"},
+        "backend-b": {"host": "engine-rx", "unit": "backend-ch"},
     }}
     return cfgmod.from_dict(raw)
 
@@ -669,7 +669,7 @@ async def test_ativo_executa_a_troca_de_setup():
     sched.traffic.cfg.min_samples = 2
     await _trafego_qwen4(sched, clock)
     assert sched.setup == S_AG
-    assert ("drain", "amd-block-35b") in park.events
+    assert ("drain", "backend-b") in park.events
     assert ("activate", "rx-27b") in park.events
     assert sched.traffic.snapshot()["switches"] >= 1
 

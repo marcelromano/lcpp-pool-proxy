@@ -109,7 +109,7 @@ def _make(directory, *, vault: dict | None = None, transport=None, **sched_over)
     return sched, park, clock, cfg
 
 
-def _put_snapshot(directory, sched, sid, *, size=1024, age_s=0.0, board="rtx3090-27b",
+def _put_snapshot(directory, sched, sid, *, size=1024, age_s=0.0, board="backend-au",
                   slot=0, filename=None):
     """Indexa uma sessao com snapshot no tmpfs falso (`directory`)."""
     fname = filename or f"unit-{board}-{slot}-{sid}.bin"
@@ -218,7 +218,7 @@ async def test_ttl_despeja_snapshot_ocioso_e_marca_sessao_cold(tmp_path):
     out = sched.sweep_vault()
 
     assert out["evicted_ttl"] == 1
-    assert _files(tmp_path) == {"unit-rtx3090-27b-0-nova.bin"}
+    assert _files(tmp_path) == {"unit-backend-bf.bin"}
     assert sched.vault.get("velha") is None          # indice ocioso limpo junto
     assert sched.vault.get("nova").v4_snapshot is not None
     assert sched.vault_bytes() == 2048
@@ -256,7 +256,7 @@ async def test_lru_sob_pressao_respeita_teto_em_bytes(tmp_path):
     assert out["bytes"] == 2048
     assert sched.vault_bytes() <= 2500
     left = _files(tmp_path)
-    assert left == {"unit-rtx3090-27b-0-s2.bin", "unit-rtx3090-27b-1-s3.bin",
+    assert left == {"unit-backend-bo.bin", "unit-backend-bv.bin",
                     "handoff-legado.bin"}
     assert sched.snapshot()["vault"]["evictions"] == {"lru_bytes": 2}
 
@@ -287,11 +287,11 @@ async def test_sessao_em_migracao_ativa_nao_e_despejada(tmp_path):
 
     out = sched.sweep_vault()
 
-    assert "unit-rtx3090-27b-0-em-voo.bin" in _files(tmp_path)
-    assert "unit-rtx3090-27b-0-na-fila.bin" in _files(tmp_path)
-    assert "unit-rtx3090-27b-0-migrando.bin" in _files(tmp_path)
-    assert "unit-rtx3090-27b-0-pendente.bin" in _files(tmp_path)
-    assert "unit-rtx3090-27b-0-livre.bin" not in _files(tmp_path)
+    assert "unit-backend-az.bin" in _files(tmp_path)
+    assert "unit-backend-bd.bin" in _files(tmp_path)
+    assert "unit-backend-bc.bin" in _files(tmp_path)
+    assert "unit-backend-bl.bin" in _files(tmp_path)
+    assert "unit-backend-bb.bin" not in _files(tmp_path)
     assert out["evicted_ttl"] == 1
     for sid in ("em-voo", "na-fila", "migrando", "pendente"):
         assert sched.vault.get(sid).v4_snapshot is not None
@@ -299,7 +299,7 @@ async def test_sessao_em_migracao_ativa_nao_e_despejada(tmp_path):
     # Solta o lease: agora a sessao e elegivel (TTL vencido) e sai.
     sched._inflight_sessions.pop("em-voo")
     sched.sweep_vault()
-    assert "unit-rtx3090-27b-0-em-voo.bin" not in _files(tmp_path)
+    assert "unit-backend-az.bin" not in _files(tmp_path)
 
 
 async def test_troca_de_setup_em_andamento_nao_despeja(tmp_path):
@@ -310,7 +310,7 @@ async def test_troca_de_setup_em_andamento_nao_despeja(tmp_path):
     out = sched.sweep_vault()
 
     assert out["evicted_ttl"] == 0 and out["evicted_lru"] == 0
-    assert _files(tmp_path) == {"unit-rtx3090-27b-0-s1.bin"}
+    assert _files(tmp_path) == {"unit-backend-bn.bin"}
     assert sched.vault.get("s1").v4_snapshot is not None
 
 
@@ -352,11 +352,11 @@ def test_sync_desempata_pelo_modo_declarado():
     cfg.settings.units.default_mode = "S-AG"
     clock = FakeClock()
     park = FakeParkAndTransport(clock)
-    park.ready = {"rtx3090-27b": True, "rx-27b": True}
+    park.ready = {"backend-au": True, "rx-27b": True}
     router = UnitRouter(cfg.settings.units, park, clock=clock.now)
 
     assert router.modes["M-sep"] and router.modes["S-AG"]
-    mode = router.sync(running={"rtx3090-27b", "rx-27b"})
+    mode = router.sync(running={"backend-au", "rx-27b"})
 
     assert mode == "S-AG"
     snap = router.snapshot()
@@ -367,8 +367,8 @@ def test_sync_desempata_pelo_modo_declarado():
 
     # Modo nao declarado com mais placas de pe continua vencendo: S-MIX (3090 + bloco AMD)
     # tem os dois placements de pe, o S-AG declarado so um.
-    park.ready = {"rtx3090-27b": True, "amd-block-35b": True, "rx-27b": True}
-    assert router.sync(running={"rtx3090-27b", "amd-block-35b"}) == "S-MIX"
+    park.ready = {"backend-au": True, "backend-b": True, "rx-27b": True}
+    assert router.sync(running={"backend-au", "backend-b"}) == "S-MIX"
 
 
 def test_stats_expoe_setup_e_cofre(tmp_path):
@@ -393,10 +393,10 @@ async def test_orfaos_de_restart_saem_do_tmpfs(tmp_path):
     import time as _time
 
     sched, _park, _clock, _cfg = _make(tmp_path, vault={"max_bytes": 0, "ttl_s": 0})
-    velho = tmp_path / "unit-rtx3090-27b-0-orfao-velho.bin"
+    velho = tmp_path / "unit-backend-bj.bin"
     velho.write_bytes(b"o" * 512)
     os.utime(velho, (0, 0))                      # mtime de 1970: mais velho que a carencia
-    novo = tmp_path / "unit-rtx3090-27b-0-em-curso.bin"
+    novo = tmp_path / "unit-backend-ay.bin"
     novo.write_bytes(b"n" * 512)                 # mtime agora: pode ser save em andamento
     outro = tmp_path / "sess-legado.bin"         # namespace do handoff legado: intocado
     outro.write_bytes(b"l" * 512)

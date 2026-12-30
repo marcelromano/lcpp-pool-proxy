@@ -1,6 +1,6 @@
 """Cliente HTTP do executor de GPU co-localizado (t1767).
 
-O pool-proxy mora no control-host e a placa nos mi50-host/221: o unico canal e este, um servico pequeno que
+O pool-proxy mora no control-host e a placa nos backend-r/backend-bz: o unico canal e este, um servico pequeno que
 escuta **so no IP interno** do CT da placa, autenticado com a **mesma chave de testjob** (D7) e que
 roda o comando pelo `/usr/local/bin/gpu-run` (ticket nativo, `--max` = `budget_s`).
 

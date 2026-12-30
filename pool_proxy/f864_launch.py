@@ -181,6 +181,6 @@ async def _run(scheduler, probe, cycles, ssh):
 
 
 def observer_clear(queues):
-    observer = queues.get("u-mi50")
-    return (isinstance(observer, dict) and observer.get("board") == "mi50"
+    observer = queues.get("u-backend-e")
+    return (isinstance(observer, dict) and observer.get("board") == "backend-e"
             and observer.get("tickets") == [] and observer.get("retention") is None)

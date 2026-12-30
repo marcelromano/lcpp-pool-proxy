@@ -121,13 +121,13 @@ class FakePark:
     """
 
     #: universo de backends que o duplo conhece (todos nascem fora do ar, ver `running`).
-    BACKENDS = ("rtx3090-27b", "rtx3090-35b", "rx-27b", "rx-35b", "rx-flashnext",
-                "amd-block", "amd-block-27b", "amd-block-35b", "mi50-router", "rpc-3090",
-                "rtx3090-inkling")
+    BACKENDS = ("backend-au", "backend-bx", "rx-27b", "rx-35b", "rx-flashnext",
+                "amd-block", "backend-a", "backend-b", "backend-u", "rpc-3090",
+                "backend-ca")
 
     def __init__(self, running=(), present=None, *, backends=None, present_default=True,
                  product_by_model=None, transfer_events=False):
-        self.present = {u: True for u in ("u-3090", "u-rx", "u-mi50")}
+        self.present = {u: True for u in ("u-3090", "u-rx", "u-backend-e")}
         self.present.update(present or {})
         self.present_default = bool(present_default)
         self.ready = {b: b in running for b in (backends or self.BACKENDS)}
@@ -153,9 +153,9 @@ class FakePark:
         return {b for b, ok in self.ready.items() if ok}
 
     def active_product(self, unit, candidates):        # dica opcional do adapter
-        if unit != "u-mi50":
+        if unit != "u-backend-e":
             return None
-        model = self.model.get("mi50-router")
+        model = self.model.get("backend-u")
         if self.product_by_model is not None:
             return self.product_by_model.get(model)
         return model

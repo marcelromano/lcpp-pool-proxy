@@ -22,8 +22,8 @@ Type=oneshot
 # Estado/cooldown e dropbox do canal de alertas (mesmo do restart-loop-alert.sh).
 Environment=ALERTA_ESTADO_DIR=/var/lib/alertas-fila
 Environment=POOL_METRICS_URL=http://127.0.0.1:8100/metrics
-# A chave do cliente sai do /etc/servico.env (o script le POOL_CLIENT_KEY do ambiente).
-EnvironmentFile=-/etc/servico.env
+# A chave do cliente sai do /etc/example/env-01.conf (o script le POOL_CLIENT_KEY do ambiente).
+EnvironmentFile=-/etc/example/env-01.conf
 ExecStart=/usr/bin/python3 /opt/pool-proxy/tools/pp_alert.py --url ${POOL_METRICS_URL} --dropbox /var/lib/alertas-fila/dropbox --estado /var/lib/alertas-fila
 # rc 0 = sem alerta ou alerta silenciado; 10 = alerta emitido (sucesso, nao falha);
 # 3/4 = nao leu/publicou — o proximo disparo do timer tenta de novo.

@@ -46,14 +46,14 @@ S_AG = "S-AG"
 def _modes() -> dict:
     return {
         S_MIX: {"block": True, "placements": [
-            {"product": "27b", "backend": "rtx3090-27b", "units": ["u-3090"],
-             "model": "mi50-27b", "ctx": 131072},
-            {"product": "35b", "backend": "amd-block-35b", "units": ["u-rx", "u-mi50"],
+            {"product": "27b", "backend": "backend-au", "units": ["u-3090"],
+             "model": "backend-h", "ctx": 131072},
+            {"product": "35b", "backend": "backend-b", "units": ["u-rx", "u-backend-e"],
              "model": "qwen3.6-35b-mhip", "ctx": 262144},
         ]},
         S_AG: {"block": True, "placements": [
-            {"product": "27b", "backend": "rtx3090-27b", "units": ["u-3090"],
-             "model": "mi50-27b", "ctx": 131072},
+            {"product": "27b", "backend": "backend-au", "units": ["u-3090"],
+             "model": "backend-h", "ctx": 131072},
             {"product": "27b", "backend": "rx-27b", "units": ["u-rx"],
              "model": "qwen3.8-27b-rx", "ctx": 131072},
         ]},
@@ -66,21 +66,21 @@ def make_cfg(load: dict | None = None, *, sobre: dict | None = None) -> cfgmod.C
         "enabled": True,
         "default_mode": S_MIX,
         "units": {
-            "u-3090": {"arch": "cuda", "vram_gib": 23.5, "host": "rtx3090"},
+            "u-3090": {"arch": "cuda", "vram_gib": 23.5, "host": "backend-at"},
             "u-rx": {"arch": "hip", "vram_gib": 19.2, "host": "rx"},
-            "u-mi50": {"arch": "hip", "vram_gib": 15.4, "host": "rx"},
+            "u-backend-e": {"arch": "hip", "vram_gib": 15.4, "host": "rx"},
         },
         "products": {
-            "27b": {"ctx_min": 131072, "prefer": ["u-3090", "u-rx", "u-mi50"],
+            "27b": {"ctx_min": 131072, "prefer": ["u-3090", "u-rx", "u-backend-e"],
                     "models": ["local/pool", "qwen3.8-27b"]},
-            "35b": {"ctx_min": 262144, "prefer": ["u-rx", "u-mi50"],
+            "35b": {"ctx_min": 262144, "prefer": ["u-rx", "u-backend-e"],
                     "models": ["qwen3.6-35b"]},
         },
         "modes": _modes(),
         "actuator": {"enabled": True, "engines": {
-            "rtx3090-27b": {"host": "engine-221", "unit": "nvidia-ik"},
-            "rx-27b": {"host": "engine-229", "unit": "u-rx-27b"},
-            "amd-block-35b": {"host": "engine-229", "unit": "u-hip-35b"},
+            "backend-au": {"host": "engine-backend-at", "unit": "backend-ae"},
+            "rx-27b": {"host": "engine-rx", "unit": "u-rx-27b"},
+            "backend-b": {"host": "engine-rx", "unit": "backend-ch"},
         }},
         "handoff": {"enabled": True, "min_tokens": 8192, "state_version": 4,
                     "cache_type_k": "q8_0", "cache_type_v": "q4_0"},
@@ -96,7 +96,7 @@ def make_cfg(load: dict | None = None, *, sobre: dict | None = None) -> cfgmod.C
     raw = {
         "models": ["local/pool", "qwen3.8-27b", "qwen3.6-35b"],
         "backends": [
-            {"name": "rtx3090-27b", "url": "http://127.0.0.1:8001", "np": 2,
+            {"name": "backend-au", "url": "http://127.0.0.1:8001", "np": 2,
              "ctx_max": 131072, "kv_unified_ctx": 131072, "prefill_tps": 630,
              "decode_tps": 65, "engine_id": "e-3090-27", "engine_owner": "pool-proxy",
              "handoff_model_path": GGUF_27B, "handoff_gguf_path": GGUF_27B},
@@ -104,7 +104,7 @@ def make_cfg(load: dict | None = None, *, sobre: dict | None = None) -> cfgmod.C
              "kv_unified_ctx": 131072, "prefill_tps": 700, "decode_tps": 56,
              "engine_id": "e-rx-27", "engine_owner": "pool-proxy",
              "handoff_model_path": GGUF_27B, "handoff_gguf_path": GGUF_27B},
-            {"name": "amd-block-35b", "url": "http://127.0.0.1:8005", "np": 2,
+            {"name": "backend-b", "url": "http://127.0.0.1:8005", "np": 2,
              "ctx_max": 262144, "prefill_tps": 1270, "decode_tps": 108,
              "engine_id": "e-amd-35", "engine_owner": "pool-proxy",
              "handoff_model_path": GGUF_35B_IQ4, "handoff_gguf_path": GGUF_35B_IQ4},
@@ -125,7 +125,7 @@ def make_sched(load: dict | None = None, *, metrics: Metrics | None = None,
                ready_35b: bool = True):
     clock = FakeClock()
     park = Park(clock)
-    park.ready["amd-block-35b"] = ready_35b
+    park.ready["backend-b"] = ready_35b
     cfg = make_cfg(CARGA if load is None else load)
     sched = GlobalScheduler(
         cfg.settings.units, {b.name: b for b in cfg.backends}, ops=park, transport=park,
@@ -211,7 +211,7 @@ async def test_shadow_decide_e_nao_troca_nada():
     assert snap["shadow_decisions"] >= 1
     # NADA foi trocado
     assert sched.setup == S_MIX
-    assert ("drain", "amd-block-35b") not in park.events
+    assert ("drain", "backend-b") not in park.events
     assert not any(ev[0] in ("activate", "deactivate") for ev in park.events)
     # e a metrica diz "decidiu, nao executou"
     assert metrics.load_switch_decisions[("27b", S_AG, "load", "shadow")] >= 1
@@ -235,8 +235,8 @@ async def test_ativo_executa_a_troca_e_o_35b_sai():
     assert sched.setup == S_AG
     assert sched.serves_product("27b") and not sched.serves_product("35b")
     # a troca pagou o protocolo: drenou/parou o 35B e subiu a segunda replica de 27B
-    assert ("drain", "amd-block-35b") in park.events
-    assert ("deactivate", "amd-block-35b") in park.events
+    assert ("drain", "backend-b") in park.events
+    assert ("deactivate", "backend-b") in park.events
     assert ("activate", "rx-27b") in park.events
     assert metrics.load_switch_decisions[("27b", S_AG, "load", "applied")] == 1
     assert ls.snapshot()["in_overload"] is True
@@ -528,7 +528,7 @@ async def test_despejo_lru_conta_na_janela():
     """`evicted_lru` e' monotono e a janela ve' o delta (o terceiro gatilho)."""
     sched, _park, clock, _cfg = make_sched()
     ls = sched.load_switch
-    board = sched.boards["rtx3090-27b"]
+    board = sched.boards["backend-au"]
     assert board.kv_unified_ctx > 0
     # dois slots ocupados (KV) e um pedido grande entrando: despeja o LRU
     board.mark_slot_used(0, "s0", 60000)
@@ -556,7 +556,7 @@ async def test_reuso_de_slot_conta_despejo_que_a_viva_faz():
     terceiro gatilho do detector de carga fica zerado por construcao.
     """
     sched, _park, _clock, _cfg = make_sched()
-    board = sched.boards["rtx3090-27b"]
+    board = sched.boards["backend-au"]
     board.mark_slot_used(0, "s-antigo", 4096)
     antes = board.evicted_lru
     sched._bind_slot_owner(board, 0, "s-novo", 4096)
@@ -658,10 +658,10 @@ def test_validacao_exige_que_o_destino_perca_um_produto():
     with pytest.raises(ValueError, match="nao perde nenhum produto"):
         cfgmod.from_dict(_raw_com_modos({
             S_MIX: {"block": True, "placements": [
-                {"product": "27b", "backend": "rtx3090-27b", "units": ["u-3090"],
+                {"product": "27b", "backend": "backend-au", "units": ["u-3090"],
                  "model": "m27", "ctx": 131072}]},
             S_AG: {"block": True, "placements": [
-                {"product": "27b", "backend": "rtx3090-27b", "units": ["u-3090"],
+                {"product": "27b", "backend": "backend-au", "units": ["u-3090"],
                  "model": "m27", "ctx": 131072},
                 {"product": "27b", "backend": "rx-27b", "units": ["u-rx"],
                  "model": "m27x", "ctx": 131072}]},
@@ -694,7 +694,7 @@ def test_fragmento_carrega_junto_da_combinada():
 
     Nos dois caminhos o teste tambem fixa o que o fragmento promete: `mode: shadow`, o par
     `S-MIX`/`S-AG` do 27B e o piso DESLIGADO (o piso np2/ctx380k do 35B so' vale para o
-    fallback na MI50, que o F-417 ainda nao mediu).
+    fallback na backend-e, que o F-417 ainda nao mediu).
     """
     import yaml
     from pathlib import Path
@@ -777,7 +777,7 @@ def _raw_com_modos(modos: dict) -> dict:
     raw = {
         "models": ["local/pool"],
         "backends": [
-            {"name": "rtx3090-27b", "url": "http://127.0.0.1:8001", "np": 2,
+            {"name": "backend-au", "url": "http://127.0.0.1:8001", "np": 2,
              "ctx_max": 131072},
             {"name": "rx-27b", "url": "http://127.0.0.1:8002", "np": 2, "ctx_max": 131072},
         ],
@@ -803,24 +803,24 @@ def _raw_com_on_demand_em(setup: str) -> dict:
     """
     modos = {
         S_MIX: {"block": True, "placements": [
-            {"product": "27b", "backend": "rtx3090-27b", "units": ["u-3090"],
+            {"product": "27b", "backend": "backend-au", "units": ["u-3090"],
              "model": "m27", "ctx": 131072},
-            {"product": "35b", "backend": "amd-block-35b", "units": ["u-rx", "u-mi50"],
+            {"product": "35b", "backend": "backend-b", "units": ["u-rx", "u-backend-e"],
              "model": "m35", "ctx": 262144},
         ]},
         S_AG: {"block": True, "placements": [
-            {"product": "27b", "backend": "rtx3090-27b", "units": ["u-3090"],
+            {"product": "27b", "backend": "backend-au", "units": ["u-3090"],
              "model": "m27", "ctx": 131072},
             {"product": "inkling", "backend": "rx-inkling", "units": ["u-rx"],
              "model": "mink", "ctx": 131072},
         ]},
     }
     raw = _raw_com_modos(modos)
-    raw["backends"].append({"name": "amd-block-35b", "url": "http://127.0.0.1:8005",
+    raw["backends"].append({"name": "backend-b", "url": "http://127.0.0.1:8005",
                             "np": 2, "ctx_max": 262144})
     raw["backends"].append({"name": "rx-inkling", "url": "http://127.0.0.1:8003",
                             "np": 2, "ctx_max": 131072})
-    raw["settings"]["units"]["units"]["u-mi50"] = {"arch": "hip", "vram_gib": 15.4}
+    raw["settings"]["units"]["units"]["u-backend-e"] = {"arch": "hip", "vram_gib": 15.4}
     raw["settings"]["units"]["products"]["35b"] = {"ctx_min": 262144}
     raw["settings"]["units"]["products"]["inkling"] = {"ctx_min": 131072}
     raw["settings"]["units"]["on_demand"] = {

@@ -40,9 +40,9 @@ def _metrics(*, switches: float = 0, despacho_27b: float = 0, despacho_35b: floa
               f"pool_setup_switches_15m {switches}"]
     if despacho_27b or despacho_35b:
         linhas += ["# TYPE pool_scheduler_dispatch_failures_total counter",
-                   'pool_scheduler_dispatch_failures_total{backend="rtx3090-27b",'
+                   'pool_scheduler_dispatch_failures_total{backend="backend-au",'
                    f'type="RuntimeError"}} {despacho_27b}',
-                   'pool_scheduler_dispatch_failures_total{backend="amd-block-35b",'
+                   'pool_scheduler_dispatch_failures_total{backend="backend-b",'
                    f'type="OSError"}} {despacho_35b}']
     if guard is not None:
         linhas += ["# TYPE pool_scheduler_vault_guard_active gauge",

@@ -1,0 +1,11 @@
+{
+  "schema": "pool-entrega/2",
+  "entrega": "f1146-a",
+  "base": "tests/fixtures/config-t2318-combined-live-a62e797f.yaml (viva do control-host, 30/11)",
+  "motivo": "F-1146: registro dos commits STT de 20/12 (6ba04508b, 730e05501; dono) — whisper-turbo Q5 de volta sob S-Q4: o companheiro da perna 3090 passa a ser o Qwen4 (backend-cd) e o unico setup e' S-Q4, porque o validador exige o companheiro em cada setup listado e o S-MIX coloca o 27B.",
+  "rollback": "devolver companion: backend-au e setups: [S-MIX] em settings.stt.on_demand (junto com a unit whisper-turbo em f16 e gate 4096, e warm_min_free_mib: 4096).",
+  "changed": [
+    {"caminho": "settings.stt.on_demand.companion", "antes": "backend-au", "depois": "backend-cd", "bases": ["live-CT-ID"]},
+    {"caminho": "settings.stt.on_demand.setups.0", "antes": "S-MIX", "depois": "S-Q4", "bases": ["live-CT-ID"]}
+  ]
+}

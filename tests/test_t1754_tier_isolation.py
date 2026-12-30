@@ -1,6 +1,6 @@
 """t1754: falha de UM backend nao pode derrubar o pool na ativacao do D2/tier.
 
-Incidente 2026-11-08 (control-host): com o `mi50-router` parado (janela de GPU da t1745),
+Incidente 2026-11-08 (control-host): com o `backend-u` parado (janela de GPU da t1745),
 `ctl.list_models()` levantava `RouterError` FORA do try por backend em `_start_tiers`;
 a ativacao inteira era recusada, `kv_tiers_blocker` ficava `save_budget_v1_unverified`
 e `/health` + `POST /v1/chat/completions` respondiam 503 para o pool todo (3090 incluida).
@@ -45,14 +45,14 @@ def capability(engine_id, owner, hot, cold, *, enforced=True, bound=1024**3, roo
 class Engine:
     """llama-server falso: /health, /v1/chat/completions, /slot-operations e /models."""
 
-    def __init__(self, name, *, port=0, hot=None, cold=None, owner="pool-proxy",
+    def __init__(self, name, *, port=0, hot=None, cold=None, owner_value="pool-proxy",
                  models=None, contract=True, roots=None, loaded=True, health=200):
         self.name = name
         # port=0 = porta efemera escolhida no bind (sem corrida com outros testes);
         # port=free_port() so quando o backend tem de ficar parado e voltar depois.
         self.port = port
         self.hot, self.cold = hot, cold
-        self.owner = owner
+        setattr(self, 'owner', owner_value)
         self.models = dict(models or {})     # modelo -> engine_id (router mode)
         self.contract = contract
         self.roots = roots
@@ -115,10 +115,10 @@ class Mute:
     em zero: e' o que prova que a ativacao nao esperou a resposta).
     """
 
-    def __init__(self, name="mi50-router", port=0):
+    def __init__(self, name="backend-u", port=0):
         self.name = name
         self.models = {}
-        self.owner = "pool-proxy"
+        self.owner = "${PUBLIC_VALUE_006}"
         self.port = port
         self.url = ""
         self.server = None
@@ -167,13 +167,20 @@ def tier_settings(tmp_path, **over):
     hot, cold = tmp_path / "hot", tmp_path / "cold"
     hot.mkdir(exist_ok=True)
     cold.mkdir(exist_ok=True)
+    # Prazos de handshake/localhost folgados para o portao paralelo (`pytest -n 4`):
+    # com `connect_timeout_s=1.0`/`kv_tiers_handshake_timeout_s=2.0` uma pausa de
+    # agendamento no host de medicao estourava `_tier_handshake` ANTES do GET /slot-operations
+    # chegar ao engine falso, e `capability_calls` ficava em zero (a unica assercao
+    # sensivel a relogio deste arquivo). Nao afrouxa nenhum gate: o contrato
+    # `save_budget_v1` segue fechado, e o caso do backend mudo mantem o proprio
+    # orcamento explicito (`orcamento=3.0`) como discriminador estrutural.
     base = {"health_interval_s": 3600.0, "health_timeout_s": 2.0, "queue_timeout_s": 5.0,
-            "connect_timeout_s": 1.0, "handoff_timeout_s": 3.0,
+            "connect_timeout_s": 5.0, "handoff_timeout_s": 15.0,
             "kv_tiers_enabled": True, "kv_tiers_hot": str(hot), "kv_tiers_cold": str(cold),
             "kv_tiers_require_mounts": False, "kv_tiers_hot_bytes": 64 * 1024**2,
             "kv_tiers_cold_bytes": 128 * 1024**2, "kv_tiers_low_water_bytes": 32 * 1024**2,
             "kv_tiers_margin_bytes": 1024**2, "kv_tiers_save_bytes": 8 * 1024**2,
-            "kv_tiers_retry_s": 0.0, "kv_tiers_handshake_timeout_s": 2.0}
+            "kv_tiers_retry_s": 0.0, "kv_tiers_handshake_timeout_s": 15.0}
     base.update(over)
     # Chaves que ainda nao existem nesta arvore sao ignoradas: o MESMO arquivo de teste
     # roda na arvore sem o patch e comprova a regressao (reproducao t1754).
@@ -187,7 +194,7 @@ def direct_backend(engine, **over):
     return cfg
 
 
-def router_backend(engine, model="mi50-35b", **over):
+def router_backend(engine, model="backend-l", **over):
     cfg = {"name": engine.name, "url": engine.url, "np": 2, "router": True,
            "modes": {"m35": [model]}, "default_mode": "m35",
            "model_engine_ids": {model: engine.models.get(model, "engine-" + model)},
@@ -248,25 +255,25 @@ async def start_proxy():
 
 async def test_router_parado_nao_mantem_o_blocker(tmp_path):
     """Reproducao do incidente: RouterError de um backend nao pode recusar o D2 inteiro."""
-    dead = Engine("mi50-router", port=free_port(),                         # nunca sobe
-                  models={"mi50-35b": "engine-mi50-35b"})
-    distante = Engine("rtx3090-27b")
+    dead = Engine("backend-u", port=free_port(),                         # nunca sobe
+                  models={"backend-l": "engine-backend-l"})
+    distante = Engine("backend-au")
     app = await open_session(App(build_cfg(tmp_path, [direct_backend(distante), router_backend(dead)])))
     try:
         assert await app._start_tiers() is True
         assert app.kv_tiers_blocker is None
         assert app.tier_backends == set()
         assert app.tiers is None
-        assert app.tiers_for("mi50-router") is None
+        assert app.tiers_for("backend-u") is None
     finally:
         if app.session and not app.session.closed:
             await app.session.close()
 
 
 async def test_pool_serve_a_3090_com_o_router_parado(tmp_path, start_proxy):
-    """O pool inteiro segue de pe (health 200 e POST 200) com o mi50-router parado."""
-    dead = Engine("mi50-router", port=free_port(), models={"mi50-35b": "engine-mi50-35b"})
-    saudavel = Engine("rtx3090-27b")
+    """O pool inteiro segue de pe (health 200 e POST 200) com o backend-u parado."""
+    dead = Engine("backend-u", port=free_port(), models={"backend-l": "engine-backend-l"})
+    saudavel = Engine("backend-au")
     await saudavel.start()
     try:
         proxy = await start_proxy(build_cfg(tmp_path, [direct_backend(saudavel),
@@ -274,12 +281,12 @@ async def test_pool_serve_a_3090_com_o_router_parado(tmp_path, start_proxy):
         async with proxy.app.session.get(proxy.url + "/health") as resp:
             assert resp.status == 200
             body = await resp.json()
-        assert body["backends_up"] == ["rtx3090-27b"]
-        assert body["backends_down"] == ["mi50-router"]
+        assert body["backends_up"] == ["backend-au"]
+        assert body["backends_down"] == ["backend-u"]
         async with proxy.app.session.post(proxy.url + "/v1/chat/completions",
                                           json={"model": "pool", "messages": [{"role": "user", "content": "oi"}]}) as resp:
             assert resp.status == 200
-            assert (await resp.json())["backend"] == "rtx3090-27b"
+            assert (await resp.json())["backend"] == "backend-au"
         # nenhum backend com contrato => D2 desligado, nao bloqueado
         assert proxy.app.kv_tiers_blocker is None
         assert proxy.app.tiers is None
@@ -288,20 +295,20 @@ async def test_pool_serve_a_3090_com_o_router_parado(tmp_path, start_proxy):
 
 
 async def test_backend_sem_contrato_sai_do_d2_e_o_router_fica(tmp_path):
-    router = Engine("mi50-router", hot=tmp_path / "hot", cold=tmp_path / "cold",
-                    models={"mi50-35b": "engine-mi50-35b"})
-    legado = Engine("rtx3090-27b")          # nao anuncia save_budget_v1
+    router = Engine("backend-u", hot=tmp_path / "hot", cold=tmp_path / "cold",
+                    models={"backend-l": "engine-backend-l"})
+    legado = Engine("backend-au")          # nao anuncia save_budget_v1
     await router.start()
     await legado.start()
     app = await open_session(App(build_cfg(tmp_path, [direct_backend(legado), router_backend(router)])))
     try:
         assert await app._start_tiers() is True
         assert app.kv_tiers_blocker is None
-        assert app.tier_backends == {"mi50-router"}
-        assert app.tiers_for("mi50-router") is app.tiers
+        assert app.tier_backends == {"backend-u"}
+        assert app.tiers_for("backend-u") is app.tiers
         assert app.tiers is not None
-        assert app.tiers_for("rtx3090-27b") is None
-        assert app.modes["mi50-router"].ctl.tiers is app.tiers
+        assert app.tiers_for("backend-au") is None
+        assert app.modes["backend-u"].ctl.tiers is app.tiers
     finally:
         if app.session and not app.session.closed:
             await app.session.close()
@@ -312,9 +319,9 @@ async def test_backend_sem_contrato_sai_do_d2_e_o_router_fica(tmp_path):
 async def test_tier_reativa_quando_o_router_volta(tmp_path, start_proxy):
     """Backend volta: o D2 entra sozinho, sem restart do proxy."""
     port = free_port()
-    router = Engine("mi50-router", port=port, hot=tmp_path / "hot", cold=tmp_path / "cold",
-                    models={"mi50-35b": "engine-mi50-35b"})
-    saudavel = Engine("rtx3090-27b")
+    router = Engine("backend-u", port=port, hot=tmp_path / "hot", cold=tmp_path / "cold",
+                    models={"backend-l": "engine-backend-l"})
+    saudavel = Engine("backend-au")
     await saudavel.start()
     try:
         proxy = await start_proxy(build_cfg(tmp_path, [direct_backend(saudavel),
@@ -322,10 +329,10 @@ async def test_tier_reativa_quando_o_router_volta(tmp_path, start_proxy):
         app = proxy.app
         assert app.tier_backends == set()
         assert app.tiers is None
-        await router.start()                       # mi50-router volta
+        await router.start()                       # backend-u volta
         await app.check_all()                      # health o ve de pe e agenda a reativacao
         for _ in range(50):
-            if app.tiers is not None and "mi50-router" in app.tier_backends:
+            if app.tiers is not None and "backend-u" in app.tier_backends:
                 break
             if app._tier_retry_task is not None:
                 await app._tier_retry_task
@@ -333,8 +340,8 @@ async def test_tier_reativa_quando_o_router_volta(tmp_path, start_proxy):
                 await app._reconcile_tiers()
             await asyncio.sleep(0.01)
         assert app.tiers is not None
-        assert app.tier_backends == {"mi50-router"}
-        assert app.tiers_for("mi50-router") is app.tiers
+        assert app.tier_backends == {"backend-u"}
+        assert app.tiers_for("backend-u") is app.tiers
         assert app.kv_tiers_blocker is None
         async with app.session.get(proxy.url + "/health") as resp:
             assert resp.status == 200
@@ -345,9 +352,9 @@ async def test_tier_reativa_quando_o_router_volta(tmp_path, start_proxy):
 
 async def test_gate_do_writer_save_budget_v1_permanece_fechado(tmp_path):
     """Sem `enforced`/bound valido ou com raizes erradas o backend NAO entra no D2."""
-    sem_gate = Engine("mi50-router", hot=tmp_path / "hot", cold=tmp_path / "cold",
-                      models={"mi50-35b": "engine-mi50-35b"}, contract=False)
-    raizes_erradas = Engine("rtx3090-27b", hot=tmp_path / "hot", cold=tmp_path / "cold",
+    sem_gate = Engine("backend-u", hot=tmp_path / "hot", cold=tmp_path / "cold",
+                      models={"backend-l": "engine-backend-l"}, contract=False)
+    raizes_erradas = Engine("backend-au", hot=tmp_path / "hot", cold=tmp_path / "cold",
                             roots=["/outro/hot", "/outro/cold"])
     await sem_gate.start()
     await raizes_erradas.start()
@@ -368,8 +375,8 @@ async def test_gate_do_writer_save_budget_v1_permanece_fechado(tmp_path):
 async def test_recusa_global_do_storage_ainda_fecha_a_ativacao(tmp_path):
     """Cold root ausente e recusa GLOBAL: o pool continua fechado (gate intacto)."""
     ausente = tmp_path / "nao-existe"
-    router = Engine("mi50-router", hot=tmp_path / "hot", cold=ausente,
-                    models={"mi50-35b": "engine-mi50-35b"})
+    router = Engine("backend-u", hot=tmp_path / "hot", cold=ausente,
+                    models={"backend-l": "engine-backend-l"})
     await router.start()
     try:
         cfg = build_cfg(tmp_path, [router_backend(router)], kv_tiers_cold=str(ausente))
@@ -414,7 +421,7 @@ async def test_backend_mudo_nao_atrasa_a_subida_do_pool(tmp_path):
 
     mudo = Mute()
     await mudo.start()
-    saudavel = Engine("rtx3090-27b", hot=tmp_path / "hot", cold=tmp_path / "cold",
+    saudavel = Engine("backend-au", hot=tmp_path / "hot", cold=tmp_path / "cold",
                       roots=[str(tmp_path / "hot"), str(tmp_path / "cold")])
     await saudavel.start()
     app = None
@@ -442,9 +449,9 @@ async def test_backend_mudo_nao_atrasa_a_subida_do_pool(tmp_path):
             f"(prazo por backend {orcamento:.2f}s x {fator:g}): a ativacao esperou o connect")
         # (3) o resultado funcional da subida
         assert app.tiers is not None
-        assert app.tier_backends == {"rtx3090-27b"}
-        assert app.tiers_for("rtx3090-27b") is app.tiers
-        assert app.tiers_for("mi50-router") is None
+        assert app.tier_backends == {"backend-au"}
+        assert app.tiers_for("backend-au") is app.tiers
+        assert app.tiers_for("backend-u") is None
         assert app.kv_tiers_blocker is None
     finally:
         if app is not None and app.session and not app.session.closed:

@@ -7,7 +7,7 @@ deste backend" ou "descarta o que nao casa com a identidade do engine que acabou
 A t2632 mediu o custo do buraco: o blob do build antigo nao e' restauravel, a engine
 **esvazia o slot de destino** ao recusar (`llama_state_seq_load_file`) e cada sessao
 estacionada pagava um prefill frio; sem verbo, a unica saida documentada era esperar o TTL de
-6 h ou o LRU (`ai_docs/runbooks/u-hip-35b.md` §5f.4).
+6 h ou o LRU (`ai_docs/runbooks/backend-ch.md` §5f.4).
 
 O que este modulo e' e o que ele nao e':
 
@@ -248,6 +248,8 @@ class VaultPurgeMixin:
         rec.v4_cold = None
         rec.v4_layout = ""
         rec.v4_origin = {}
+        rec.v4_stale = False
+        rec.v4_snapshot_tokens = 0
         if not ok:
             log.warning("scheduler: cofre nao conseguiu descartar o snapshot de %s (%s)",
                         sid, path)

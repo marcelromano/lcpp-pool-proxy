@@ -26,27 +26,27 @@ import pytest
 from bench.harness import make_rig
 from pool_proxy import config as cfgmod
 
-BACKEND_35B = "amd-block-35b"
-BACKEND_27B = "rtx3090-27b"
+BACKEND_35B = "backend-b"
+BACKEND_27B = "backend-au"
 
 #: O parque do S-MIX (os dois produtos) com o alias proposto e o fallback ligado.
 UNITS_S_MIX = {
     "units": {
         "enabled": True, "default_mode": "S-MIX",
-        "units": {"u-hip-35b": {"arch": "hip", "vram_gib": 34.6},
+        "units": {"backend-ch": {"arch": "hip", "vram_gib": 34.6},
                   "u-3090": {"arch": "cuda", "vram_gib": 24}},
         "products": {
             "27b": {"ctx_min": 32768, "prefer": ["u-3090"],
                     "models": ["local/pool", "qwen3.8-27b"]},
-            "35b": {"ctx_min": 262144, "prefer": ["u-hip-35b"],
+            "35b": {"ctx_min": 262144, "prefer": ["backend-ch"],
                     # F-421: o alias do canal auxiliar e o produto que o serve fora do S-MIX.
                     "models": ["qwen3.6-35b", "local/aux"],
                     "fallback_products": ["27b"]},
         },
         "modes": {"S-MIX": {"placements": [
             {"product": "27b", "backend": BACKEND_27B, "units": ["u-3090"],
-             "model": "mi50-27b", "ctx": 32768},
-            {"product": "35b", "backend": BACKEND_35B, "units": ["u-hip-35b"],
+             "model": "backend-h", "ctx": 32768},
+            {"product": "35b", "backend": BACKEND_35B, "units": ["backend-ch"],
              "model": "qwen3.6-35b-mhip", "ctx": 262144},
         ]}},
         "scheduler": {"enabled": True, "rx_thermal_gate": False,
@@ -64,7 +64,7 @@ def _settings_so_27b(fallback: list[str] | None = None) -> dict:
                 "fallback_products": ["27b"] if fallback is None else fallback},
     }, "modes": {"S-AG": {"placements": [
         {"product": "27b", "backend": BACKEND_27B, "units": ["u-3090"],
-         "model": "mi50-27b", "ctx": 32768},
+         "model": "backend-h", "ctx": 32768},
     ]}}}
     return {"units": {**base["units"], **unidades, "default_mode": "S-AG"}}
 

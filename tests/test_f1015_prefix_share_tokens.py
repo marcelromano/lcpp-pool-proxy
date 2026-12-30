@@ -159,17 +159,29 @@ def test_record_prefix_invalido_nao_vira_contagem():
 
 
 # -------------------------------------------------------- caminho HTTP real
-async def _wait_record(path, timeout=2.0):
+async def _wait_record(path, expected=2, timeout=2.0):
+    """Espera `expected` registros COMPLETOS (nao apenas a 1a linha do escritor).
+
+    O request-log e' escrito por uma thread em background: ler `rows[-1]` na 1a
+    linha disponivel devolvia o registro da 1a conversa (sem prefixo) antes de a
+    thread ter gravado o da 2a (t2774/F-1015). Esperar o evento de quantidade de
+    linhas completas remove a corrida sem depender de sleep.
+    """
     loop = asyncio.get_running_loop()
     end = loop.time() + timeout
+    rows = []
     while loop.time() < end:
         if path.exists():
-            rows = [json.loads(line) for line in
-                    path.read_text(encoding="utf-8").splitlines() if line.strip()]
-            if rows:
-                return rows[-1]
+            lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+            if all(line.endswith("\n") for line in lines):
+                rows = [json.loads(line) for line in lines if line.strip()]
+                if len(rows) >= expected:
+                    assert len(rows) == expected, (
+                        f"request-log com {len(rows)} registros, esperado {expected} em {path}")
+                    return rows[-1]
         await asyncio.sleep(0.02)
-    raise AssertionError(f"request-log sem linha em {path}")
+    raise AssertionError(
+        f"request-log com {len(rows)} linha(s) completa(s), esperado {expected} em {path}")
 
 
 async def _real_chat(tmp_path, monkeypatch, share):
@@ -204,7 +216,12 @@ async def _real_chat(tmp_path, monkeypatch, share):
         assert status == 200
     finally:
         await rig.stop()
-    return await _wait_record(path)
+    # drena a fila do escritor singleton antes de ler (evento, nao sleep):
+    # `rl.reset()` faz `_queue.join()` e fecha o handler.
+    rl.reset()
+    rec = await _wait_record(path, expected=2)
+    assert rec["status"] == 200
+    return rec
 
 
 async def test_request_log_publica_prefix_share_do_slots(tmp_path, monkeypatch):

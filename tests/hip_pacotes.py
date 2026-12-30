@@ -12,7 +12,7 @@ parametrizadas por acidente em dois arquivos. Este modulo e' a fonte unica:
 
 Os testes genericos vivem em `tests/test_t2529_u_hip_contrato.py` (uma funcao -> dois casos,
 um por produto). O que e' **proprio de um produto** (config do pool/`S-MIX`, proposta `S-AG`,
-slot-ops do 27B, `U_HIP_PP_OFF` do 35B) continua no arquivo daquele produto, importando
+slot-ops do 27B, `backend-cw` do 35B) continua no arquivo daquele produto, importando
 daqui os dados e os duplos.
 
 Nada aqui e' coletado pelo pytest (nome sem `test_`); a guarda de fakes
@@ -85,7 +85,7 @@ class Pacote:
         return AMD / self.dirname
 
     def var(self, nome: str) -> str:
-        """`var('CTX')` -> `U_HIP_CTX` / `U_HIP27_CTX`."""
+        """`var('CTX')` -> `backend-cn` / `U_HIP27_CTX`."""
         return f"{self.prefixo}_{nome}"
 
     @property
@@ -97,10 +97,10 @@ P35 = Pacote(
     nome="35b",
     dirname="hip-35b",
     prefixo="U_HIP",
-    env="35b.env",
+    env="env-10.conf",
     preset="35b.preset.ini",
     secao="qwen35b-mhip",
-    unit="u-hip-35b.service",
+    unit="backend-ch.service",
     alias="qwen3.6-35b-mhip",
     ctx=786432,
     np=3,
@@ -110,7 +110,7 @@ P35 = Pacote(
     conflicts="Conflicts=u-rx-27b.service",
     exec_pre="/usr/local/lib/u-hip/thermal-gate.sh",
     exec_start="/usr/local/lib/u-hip/exec-35b.sh",
-    env_file_unit="/etc/servico.env",
+    env_file_unit="/etc/example/env-10.conf",
     port="8005",
     spec_max_slots="1",
     server_pin="6725b4e5",
@@ -121,30 +121,30 @@ P35 = Pacote(
     preset_extra=("tensor-split", "cache-ram"),
     preset_comenta_ncpu=True,
     ts_origem="env",
-    recusas=(("PP_OFF", "invalid", "U_HIP_PP_OFF"),
+    recusas=(("PP_OFF", "invalid", "backend-cw"),
              ("CACHE_TYPE_V", "q4_0", "cache-type")),
-    unit_extra=((AMD / "rx-27b" / "u-rx-27b.service", "Conflicts=u-hip-35b.service"),),
-    install_exige=("systemctl disable u-hip-35b.service",),
+    unit_extra=((AMD / "rx-27b" / "u-rx-27b.service", "Conflicts=backend-ch.service"),),
+    install_exige=("systemctl disable backend-ch.service",),
 )
 
 P27 = Pacote(
     nome="27b",
     dirname="hip-27b",
     prefixo="U_HIP27",
-    env="27b.env",
+    env="env-11.conf",
     preset="27b.preset.ini",
     secao="qwen27b-mhip",
-    unit="u-hip-27b.service",
+    unit="backend-cg.service",
     alias="qwen3.8-27b-mhip",
     ctx=131072,
     np=2,
     cache_k="q8_0",
     cache_v="q4_0",
     kv_unified=True,
-    conflicts="Conflicts=u-rx-27b.service u-hip-35b.service",
+    conflicts="Conflicts=u-rx-27b.service backend-ch.service",
     exec_pre="/usr/local/lib/u-hip27/thermal-gate.sh",
     exec_start="/usr/local/lib/u-hip27/exec-27b.sh",
-    env_file_unit="/etc/servico.env",
+    env_file_unit="/etc/example/env-11.conf",
     port="8005",
     spec_max_slots="0",
     server_pin="bd46c16b",
@@ -233,7 +233,7 @@ def ts_esperado(p: Pacote, env: dict[str, str]) -> str:
     """Valor de `-ts` que o wrapper tem de montar (fixo do env ou derivado da VRAM)."""
     if p.ts_origem == "env":
         return env[p.var("TENSOR_SPLIT")]
-    # derivado: RX 20 GiB / MI50 16 GiB (fake_drm) -> 0.556,0.444
+    # derivado: RX 20 GiB / backend-e 16 GiB (fake_drm) -> 0.556,0.444
     return "0.556,0.444"
 
 
@@ -279,7 +279,7 @@ def fake_engine(tmp: Path) -> Path:
 
 
 def fake_drm(tmp: Path, *, rx_used_b: int = 0, mi50_used_b: int = 0) -> Path:
-    """sysfs falso: RX (card1) com 20 GiB e MI50 (card0) com 16 GiB.
+    """sysfs falso: RX (card1) com 20 GiB e backend-e (card0) com 16 GiB.
 
     `unique_id` sem o prefixo `GPU-` (e' o que o gate casa). Os dois produtos leem a mesma
     arvore: o 35B so' a VRAM USADA; o 27B deriva `-ts` do total menos usado.

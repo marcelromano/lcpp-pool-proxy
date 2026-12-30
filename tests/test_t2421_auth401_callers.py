@@ -24,7 +24,7 @@ from pool_proxy.config import ModePolicy
 from pool_proxy.handoff import ColdHandoff
 from pool_proxy.modes import ModeManager
 
-SECRET = "chave-real-do-engine-t2421-nao-pode-vazar"
+SECRET = "${TEST_SECRET_004}"
 ROUTER_KEY = "router-key-t2421-nao-pode-vazar"
 CTL_KEY = "ctl-key-t2421-nao-pode-vazar"
 EPOCH = "1759021234:1720000000"
@@ -83,9 +83,9 @@ def test_sent_key_of_tolerates_fakes_without_sent_key():
 
 # ------------------------------------------------- cold handoff: engine direto/router
 def make_state(*, router=False, key_env="T2421_ENGINE_KEY"):
-    cfg = SimpleNamespace(name="mi50-router" if router else "rtx3090-27b", router=router,
+    cfg = SimpleNamespace(name="backend-u" if router else "backend-au", router=router,
                           key_env=key_env, url="http://127.0.0.1:8001",
-                          handoff_model="mi50-35b" if router else "")
+                          handoff_model="backend-l" if router else "")
     return SimpleNamespace(cfg=cfg, engine_epoch=EPOCH, slot_dirty={}, dirty_epoch={})
 
 
@@ -134,7 +134,7 @@ async def test_handoff_state_contract_router_logs_the_key_the_router_sends(caplo
     with pytest.raises(Unauthorized):
         await ch.state_contract(st)
     line = _ops()(caplog.records[-1].getMessage())
-    assert "backend=mi50-router" in line
+    assert "backend=backend-u" in line
     assert "path=GET /props" in line
     assert "key_sha256=" + sha12(ROUTER_KEY) in line
     assert "key_len=%d" % len(ROUTER_KEY) in line
@@ -150,7 +150,7 @@ async def test_handoff_state_contract_direct_logs_the_env_key(caplog, monkeypatc
     with pytest.raises(Unauthorized):
         await ch.state_contract(st)
     line = caplog.records[-1].getMessage()
-    assert "backend=rtx3090-27b" in line
+    assert "backend=backend-au" in line
     assert "key_sha256=" + sha12(SECRET) in line
     assert SECRET not in caplog.text
 
@@ -205,7 +205,7 @@ class FakeModesCtl:
         return self.key
 
     async def list_models(self):
-        return {"mi50-35b": SimpleNamespace(status="loaded", running=True)}
+        return {"backend-l": SimpleNamespace(status="loaded", running=True)}
 
     async def slots(self, model):
         return [{"id": 0, "n_cached_tokens": 5000, "n_prompt_tokens": 5000}]
@@ -227,8 +227,8 @@ class FakeModesCtl:
 
 
 def manager(ctl):
-    cfg = SimpleNamespace(name="mi50-router", mode_policy=ModePolicy(save_min_tokens=100),
-                          modes={"m35": ["mi50-35b"]}, model_aliases={}, no_slot_save=set())
+    cfg = SimpleNamespace(name="backend-u", mode_policy=ModePolicy(save_min_tokens=100),
+                          modes={"m35": ["backend-l"]}, model_aliases={}, no_slot_save=set())
     mgr = ModeManager(cfg, ctl, None, lambda ok: None)
     # `app._modes_manager` liga esta lambda no backend (t2421)
     mgr.engine_epoch = lambda: EPOCH
@@ -241,11 +241,11 @@ async def test_mode_save_logs_the_401_of_state_discovery(caplog):
     mgr = manager(ctl)
     caplog.set_level(logging.WARNING, logger="pool_proxy.authdiag")
     with pytest.raises(Exception) as exc:
-        await mgr._save({"mi50-35b"})
+        await mgr._save({"backend-l"})
     assert "state discovery failed" in str(exc.value)
     line = caplog.records[-1].getMessage()
     assert "401 atribuido" in line
-    assert "backend=mi50-router" in line
+    assert "backend=backend-u" in line
     assert "path=GET /props" in line
     assert "key_sha256=" + sha12(ROUTER_KEY) in line
     assert "engine_epoch=" + EPOCH in line
@@ -256,14 +256,14 @@ async def test_mode_save_logs_the_401_of_state_discovery(caplog):
 async def test_mode_restore_logs_the_401_of_state_discovery(caplog, tmp_path):
     ctl = FakeModesCtl()
     ctl.snapshot_dir = str(tmp_path)
-    (tmp_path / "pp-mi50-35b-slot0.bin").write_bytes(b"x")
+    (tmp_path / "pp-backend-m.bin").write_bytes(b"x")
     mgr = manager(ctl)
-    mgr.saved[("mi50-35b", 0)] = "pp-mi50-35b-slot0.bin"
+    mgr.saved[("backend-l", 0)] = "pp-backend-m.bin"
     caplog.set_level(logging.WARNING, logger="pool_proxy.authdiag")
     with pytest.raises(Exception):
-        await mgr._restore({"mi50-35b"})
+        await mgr._restore({"backend-l"})
     line = caplog.records[-1].getMessage()
-    assert "401 atribuido" in line and "backend=mi50-router" in line
+    assert "401 atribuido" in line and "backend=backend-u" in line
     assert "key_sha256=" + sha12(ROUTER_KEY) in line
 
 
@@ -278,7 +278,7 @@ def test_mode_manager_epoch_is_declared_unknown_until_the_app_wires_it():
 
 # ------------------------------------------------------ swap35: o par origem/destino
 class SwapCtl(FakeCtl):
-    """`CtlClient` falso: o `/engine` vem pelo ctl do prefill (loopback no 221)."""
+    """`CtlClient` falso: o `/engine` vem pelo ctl do prefill (loopback no backend-bz)."""
 
     def __init__(self, **kw):
         super().__init__(**kw)
@@ -291,9 +291,9 @@ class SwapCtl(FakeCtl):
 
 def swap(note=None):
     ctl = SwapCtl()
-    s = SimpleNamespace(router_model="mi50-35b", ctl_key_env="T2421_CTL_KEY",
-                        engine_id="prefill35-3090", target="mi50-router",
-                        ctl_url="http://127.0.0.1:8017", source="rtx3090-27b",
+    s = SimpleNamespace(router_model="backend-l", ctl_key_env="T2421_CTL_KEY",
+                        engine_id="prefill35-3090", target="backend-u",
+                        ctl_url="http://127.0.0.1:8017", source="backend-au",
                         ledger_dir="", stage_timeout_s=5.0, engine_owner="proxy")
     sw = object.__new__(swap35.Swap35)
     sw.app = SimpleNamespace(tiers=None)
@@ -310,7 +310,7 @@ async def test_swap35_state_pair_labels_both_legs(caplog, monkeypatch, tmp_path)
     sw.s.ledger_dir = str(tmp_path)
     sw._source_ops = CapClient()          # fonte = o ctl do prefill (sem ledger real no teste)
     mgr_ctl = FakeCtl()
-    mgr = SimpleNamespace(name="mi50-router", ctl=mgr_ctl, engine_epoch=lambda: EPOCH)
+    mgr = SimpleNamespace(name="backend-u", ctl=mgr_ctl, engine_epoch=lambda: EPOCH)
     caplog.set_level(logging.WARNING, logger="pool_proxy.authdiag")
     with pytest.raises(swap35.Handoff35Error):
         await sw._state_pair(mgr)
@@ -320,7 +320,7 @@ async def test_swap35_state_pair_labels_both_legs(caplog, monkeypatch, tmp_path)
     assert "key_sha256=" + sha12(CTL_KEY) in origem
     assert "key_len=%d" % len(CTL_KEY) in origem
     # o destino so' e' lido depois da origem: o 401 da origem ja' aborta o par (fail-closed)
-    assert "backend=mi50-router" not in caplog.text
+    assert "backend=backend-u" not in caplog.text
     assert CTL_KEY not in caplog.text
 
 
@@ -338,12 +338,12 @@ async def test_swap35_state_pair_labels_the_target_leg(caplog, tmp_path):
 
     sw._engine_request = SourceOk._engine_request.__get__(sw)
     mgr_ctl = FakeCtl()
-    mgr = SimpleNamespace(name="mi50-router", ctl=mgr_ctl, engine_epoch=lambda: EPOCH)
+    mgr = SimpleNamespace(name="backend-u", ctl=mgr_ctl, engine_epoch=lambda: EPOCH)
     caplog.set_level(logging.WARNING, logger="pool_proxy.authdiag")
     with pytest.raises(swap35.Handoff35Error):
         await sw._state_pair(mgr)
     line = caplog.records[-1].getMessage()
-    assert "backend=mi50-router" in line
+    assert "backend=backend-u" in line
     assert "path=GET /props" in line
     assert "key_sha256=" + sha12(ROUTER_KEY) in line
     assert "engine_epoch=" + EPOCH in line
@@ -363,7 +363,7 @@ async def test_swap35_state_pair_keeps_the_original_error_reason(caplog, tmp_pat
         return dict(CAP, state_contract=None)
 
     sw._engine_request = source_ok
-    mgr = SimpleNamespace(name="mi50-router", ctl=FakeCtl(status=503), engine_epoch=None)
+    mgr = SimpleNamespace(name="backend-u", ctl=FakeCtl(status=503), engine_epoch=None)
     caplog.set_level(logging.WARNING, logger="pool_proxy.authdiag")
     with pytest.raises(swap35.Handoff35Error) as exc:
         await sw._state_pair(mgr)

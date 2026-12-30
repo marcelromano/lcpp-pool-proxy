@@ -47,7 +47,7 @@ from pool_proxy import config as cfgmod  # noqa: E402
 from pool_proxy.scheduler import BackpressureReject  # noqa: E402
 
 VIRTUAL = {"enabled": True, "restore_mbps": 27.0}
-BOARD = "amd-block-35b"
+BOARD = "backend-b"
 
 
 # ---------------------------------------------------------------------------

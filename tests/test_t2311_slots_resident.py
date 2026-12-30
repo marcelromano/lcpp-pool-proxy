@@ -66,7 +66,7 @@ def _store(tmp_path, response: dict, slots: list[dict], *, write_bytes=None
     app = SimpleNamespace(
         cold_handoff=handoff,
         pool=SimpleNamespace(states={
-            "amd-block-35b": SimpleNamespace(operation_blocked=False, dirty_fenced=False)}),
+            "backend-b": SimpleNamespace(operation_blocked=False, dirty_fenced=False)}),
         cfg=SimpleNamespace(settings=SimpleNamespace(handoff_target_dir=str(tmp_path))),
     )
     return SlotStateStore(app), handoff
@@ -81,7 +81,7 @@ async def test_save_devolve_n_written_do_envelope(tmp_path):
     """O que a engine gravou e o que o pool contabiliza (10 880 B/token, nao 1 KiB)."""
     real = 8192 * KV_BYTES_PER_TOKEN_35B
     store, handoff = _store(tmp_path, {"status": "completed", "n_written": real}, _SLOTS)
-    out = await store.save("amd-block-35b", "35b", slot=0, session_id="s0")
+    out = await store.save("backend-b", "35b", slot=0, session_id="s0")
     assert out is not None and handoff.saves == 1
     assert out["tokens"] == 8192
     assert out["bytes"] == real
@@ -94,7 +94,7 @@ async def test_save_devolve_n_written_do_envelope(tmp_path):
 async def test_save_cai_no_stat_quando_o_envelope_nao_traz_n_written(tmp_path):
     """Sem `n_written` o tamanho vem do arquivo no tmpfs de slots (nunca de tokens)."""
     store, _handoff = _store(tmp_path, {"status": "completed"}, _SLOTS, write_bytes=12345)
-    out = await store.save("amd-block-35b", "35b", slot=0)
+    out = await store.save("backend-b", "35b", slot=0)
     assert out is not None and out["filename"].endswith(".bin")
     # a engine gravou o arquivo -> o tamanho vem do stat, nao de tokens x 1024
     assert out["bytes"] == 12345
@@ -105,9 +105,9 @@ async def test_save_cai_no_stat_quando_o_envelope_nao_traz_n_written(tmp_path):
 async def test_save_sem_fonte_de_tamanho_devolve_zero(tmp_path):
     """Sem envelope e sem arquivo: 0. Estimativa por tokens e proibida (era o bug)."""
     store, _ = _store(tmp_path, {"status": "failed"}, _SLOTS)   # nao publica terminal
-    assert await store.save("amd-block-35b", "35b", slot=0) is None
+    assert await store.save("backend-b", "35b", slot=0) is None
     store2, _ = _store(tmp_path, {"status": "completed"}, _SLOTS)   # nada em disco
-    out = await store2.save("amd-block-35b", "35b", slot=0)
+    out = await store2.save("backend-b", "35b", slot=0)
     assert out is not None and out["bytes"] == 0
 
 
@@ -123,11 +123,11 @@ class _Ops:
 async def test_transporte_prefere_bytes_reais_e_mantem_o_fallback_antigo():
     real = 8192 * KV_BYTES_PER_TOKEN_35B
     transport = ParkStateTransport(_Ops({"tokens": 8192, "bytes": real}))
-    handle, nbytes, _dt = await transport.save_v4("amd-block-35b", 0, "s0")
+    handle, nbytes, _dt = await transport.save_v4("backend-b", 0, "s0")
     assert nbytes == real and handle["bytes"] == real
     # compatibilidade: transporte antigo, sem `bytes`, ainda rende o chute de 1 KiB/token
     old = ParkStateTransport(_Ops({"tokens": 8192}))
-    _h, nbytes_old, _dt = await old.save_v4("amd-block-35b", 0, "s0")
+    _h, nbytes_old, _dt = await old.save_v4("backend-b", 0, "s0")
     assert nbytes_old == 8192 * 1024
 
 
@@ -153,7 +153,7 @@ def _config(tmp_path, url, engine, *, virtual, np: int = 3):
     return cfgmod.from_dict({
         "models": ["pool", "35b"],
         "backends": [{
-            "name": "amd-block-35b", "url": url, "np": np, "ctx_max": 262144,
+            "name": "backend-b", "url": url, "np": np, "ctx_max": 262144,
             "models": ["pool", "qwen3.6-35b-mhip"], "engine_id": engine.engine_id,
             "engine_owner": "pool-proxy",
             "handoff_model_path": str(gguf), "handoff_gguf_path": str(gguf),
@@ -167,11 +167,11 @@ def _config(tmp_path, url, engine, *, virtual, np: int = 3):
             "handoff_target_dir": str(shared),
             "units": {
                 "enabled": True, "default_mode": "S-MIX",
-                "units": {"u-hip-35b": {"arch": "hip", "vram_gib": 19.2}},
-                "products": {"35b": {"ctx_min": 262144, "prefer": ["u-hip-35b"]}},
+                "units": {"backend-ch": {"arch": "hip", "vram_gib": 19.2}},
+                "products": {"35b": {"ctx_min": 262144, "prefer": ["backend-ch"]}},
                 "modes": {"S-MIX": {"placements": [{
-                    "product": "35b", "backend": "amd-block-35b",
-                    "units": ["u-hip-35b"], "model": "qwen3.6-35b-mhip",
+                    "product": "35b", "backend": "backend-b",
+                    "units": ["backend-ch"], "model": "qwen3.6-35b-mhip",
                     "ctx": 262144,
                 }]}},
                 "scheduler": sched,
@@ -185,7 +185,7 @@ async def _start(tmp_path, *, virtual, np: int = 3):
     clock = VirtualClock()
     slot_dir = tmp_path / "amd"
     slot_dir.mkdir(exist_ok=True)
-    engine = _V4Engine("amd-block-35b", slot_dir, PROFILE_35B_MHIP, clock=clock, np=np,
+    engine = _V4Engine("backend-b", slot_dir, PROFILE_35B_MHIP, clock=clock, np=np,
                           contract="mainline-v1.0.0+fork-t2311")
     engine.snapshot_bytes = True
     await engine.start()
@@ -233,13 +233,13 @@ async def test_slots_flag_desligada_marca_vram_e_absent(tmp_path):
             assert len(by_id) == 6
             vram = [r for r in body["sessions"] if r["resident"] == "vram"]
             assert {r["slot"] for r in vram} == {0, 1, 2}
-            assert all(r["backend"] == "amd-block-35b" for r in vram)
+            assert all(r["backend"] == "backend-b" for r in vram)
             assert all(r["tokens"] > 0 for r in vram)
             assert all(r["bytes"] == 0 for r in vram)     # em VRAM nao ha arquivo
             # flag OFF: o pool perdeu o KV das despejadas (nada no cofre)
             assert body["host_bytes"] == 0
             # a visao das placas continua publica e completa
-            board = body["backends"]["amd-block-35b"]
+            board = body["backends"]["backend-b"]
             assert board["slots_total"] == 3
             assert sorted(board["slots"]) == ["0", "1", "2"]
     finally:

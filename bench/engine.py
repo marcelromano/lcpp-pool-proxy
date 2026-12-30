@@ -180,6 +180,20 @@ class FakeEngine:
         # `wire_contract` = contrato completo; `state_layout` = atalho só com o identificador.
         self.wire_contract: dict | None = None
         self.state_layout = ""
+        # S3 /pd: estado configuravel do endpoint de teto de prompt (contrato fork/Strata).
+        self.pd_calls: list[dict] = []
+        self.pd_get_status = 200
+        self.pd_post_status = 200
+        self.pd_bad_body = False
+        self.pd_delay = 0.0
+        self.pd_n_batch: int | None = None
+        self.pd_n_ubatch: int | None = None
+        self.pd_doc = {
+            "effective_prompt_cap": 0, "boot_id": "boot-1", "n_decoding": 2,
+            "n_prompting": 1, "oldest_prompt_wait_ms": 0.0,
+            "itl_p50_ms": None, "itl_p99_ms": None, "itl_samples": 0,
+            "itl_window_ms": None,
+        }
         # KV residente por slot
         self.slot_tokens: dict[int, list[int]] = {i: [] for i in range(np)}
         self.slot_last_used: dict[int, int] = {i: 0 for i in range(np)}
@@ -222,6 +236,8 @@ class FakeEngine:
         app.router.add_get("/slot-operations/{op_id}", self.operation)
         app.router.add_post("/slot-operations/{op_id}/ack", self.ack)
         app.router.add_get("/metrics", self.metrics_ep)
+        app.router.add_get("/pd", self.pd_get_ep)
+        app.router.add_post("/pd", self.pd_post_ep)
         self.runner = web.AppRunner(app, handler_cancellation=True)
         await self.runner.setup()
         site = web.TCPSite(self.runner, "127.0.0.1", 0)
@@ -333,6 +349,36 @@ class FakeEngine:
         )
         return web.Response(text=text, content_type="text/plain")
 
+    # ---- /pd (teto de prompt no lote misto) -----------------------------------
+    async def pd_get_ep(self, request):
+        self.pd_calls.append({"method": "GET", "path": request.path,
+                              "headers": dict(request.headers)})
+        if self.pd_delay:
+            await asyncio.sleep(self.pd_delay)
+        if self.pd_get_status != 200:
+            return web.json_response({"error": "pd_status"}, status=self.pd_get_status)
+        if self.pd_bad_body:
+            return web.Response(text="nao-json", content_type="text/plain", status=200)
+        doc = dict(self.pd_doc)
+        if self.pd_n_batch is not None:
+            doc["n_batch"] = self.pd_n_batch
+        if self.pd_n_ubatch is not None:
+            doc["n_ubatch"] = self.pd_n_ubatch
+        return web.json_response(doc)
+
+    async def pd_post_ep(self, request):
+        body = await request.json()
+        self.pd_calls.append({"method": "POST", "path": request.path,
+                              "headers": dict(request.headers), "body": body})
+        if self.pd_delay:
+            await asyncio.sleep(self.pd_delay)
+        if self.pd_post_status not in (200, 204):
+            return web.json_response({"error": "pd_post_status"}, status=self.pd_post_status)
+        self.pd_doc["effective_prompt_cap"] = int(body.get("max_prompt_tok", 0))
+        if self.pd_post_status == 204:
+            return web.Response(status=204)
+        return web.json_response({"ok": True})
+
     # ---- tokenize / template -----------------------------------------------------
     async def template(self, request):
         body = await request.json()
@@ -359,7 +405,10 @@ class FakeEngine:
         prompt = list(body.get("prompt") or [])
         slot = self._pick_slot(body.get("id_slot"))
         self.prefilled = prompt
-        cached = self.cache_n if self.cache_n is not None else lcp(prompt, self.slot_tokens.get(slot, []))
+        if body.get("cache_prompt") is False:
+            cached = 0
+        else:
+            cached = self.cache_n if self.cache_n is not None else lcp(prompt, self.slot_tokens.get(slot, []))
         timings = self.cost.timings(len(prompt), cached, int(body.get("n_predict") or 0))
         self.total_prefill_tokens += timings["prompt_n"] - timings["cache_n"]
         self.total_decode_tokens += int(body.get("n_predict") or 0)
@@ -388,7 +437,10 @@ class FakeEngine:
         if not prompt:
             prompt = list(self.tokens)
         slot = self._pick_slot(body.get("id_slot"), prompt)
-        cached = self.cache_n if self.cache_n is not None else lcp(prompt, self.slot_tokens.get(slot, []))
+        if body.get("cache_prompt") is False:
+            cached = 0
+        else:
+            cached = self.cache_n if self.cache_n is not None else lcp(prompt, self.slot_tokens.get(slot, []))
         predicted = int(body.get("max_tokens") or body.get("n_predict") or 3)
         timings = self.cost.timings(len(prompt), cached, predicted)
         self.chats.append({"slot": slot, **timings, "predicted_n": predicted})

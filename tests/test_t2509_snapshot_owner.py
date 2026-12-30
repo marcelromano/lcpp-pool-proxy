@@ -42,14 +42,14 @@ def test_nomes_por_namespace_e_nome_seguro():
     sess = snaps.session_filename()
     hand = snaps.handoff_filename()
     swap = snaps.swap_filename()
-    unit = snaps.unit_filename("amd-block-35b", 2)
+    unit = snaps.unit_filename("backend-b", 2)
     generation = "v1-0123456789abcdef0123456789abcdef"
     cold = snaps.cold_unit_filename(generation)
 
     assert sess.startswith("sess-") and len(sess) == len("sess-") + 32 + 4
     assert hand.startswith("pp-handoff-")
     assert swap.startswith("pp35-")
-    assert unit.startswith("unit-amd-block-35b-2-") and unit.endswith(".bin")
+    assert unit.startswith("unit-backend-c-") and unit.endswith(".bin")
     assert cold.startswith("unit-cold-")
     assert cold == "unit-cold-" + generation.replace("-", "")[:40] + ".bin"
     for name in (sess, hand, swap, unit, cold):

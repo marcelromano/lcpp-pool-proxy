@@ -17,7 +17,7 @@ async def prepared(setup_pair, tmp_path, np=1):
     s = p.app.cfg.settings
     s.handoff_enabled = False
     s.low_session = True
-    s.low_session_save_from = ["3090", "mi50"]
+    s.low_session_save_from = ["3090", "backend-e"]
     s.low_session_min_tokens = 8192
     s.low_session_min_free_bytes = 0
     s.contention_handoff = True
@@ -44,7 +44,7 @@ async def test_contention_handoff_trigger(setup_pair, tmp_path):
     p, a, b, source = await prepared(setup_pair, tmp_path)
     try:
         status, backend, reason, _ = await p.chat(NEXT)
-        assert (status, backend, reason) == (200, "mi50", "contention_handoff")
+        assert (status, backend, reason) == (200, "backend-e", "contention_handoff")
         assert any(event[0] == "restore" for event in b.events)
         payload = b.requests[-1]["body"]
         assert payload["messages"] == NEXT
@@ -52,7 +52,7 @@ async def test_contention_handoff_trigger(setup_pair, tmp_path):
         assert not any(event[0] == "prefill" for event in b.events)
         assert source.inflight == source.cfg.np  # no access to occupied source
         await p.app.contention.postsaves.drain()
-        assert p.app.pool.states["mi50"].inflight == 0
+        assert p.app.pool.states["backend-e"].inflight == 0
     finally:
         release(p, source)
 
@@ -67,12 +67,12 @@ async def test_contention_handoff_fallback_on_corrupt_file(setup_pair, tmp_path)
     p.app.cfg.settings.spill_after_s = 0
     try:
         result = await p.chat(NEXT)
-        assert result[0:2] == (200, "mi50")
+        assert result[0:2] == (200, "backend-e")
         assert result[2] != "contention_handoff"
         assert p.app.metrics.handoffs["contention_fallback"] == 1
         await p.app.contention.postsaves.drain()
-        assert not p.app.pool.states["mi50"].handoff_busy
-        assert p.app.pool.states["mi50"].inflight == 0
+        assert not p.app.pool.states["backend-e"].handoff_busy
+        assert p.app.pool.states["backend-e"].inflight == 0
     finally:
         release(p, source)
 
@@ -83,7 +83,7 @@ async def test_session_file_lost_after_indexing_skips_restore_without_terminal_f
     (a.directory / e['file']).unlink()  # tmpfs loss after an earlier completed save
     info = RequestInfo.from_body({'model': 'pool', 'messages': NEXT}, p.app.cfg.settings)
     try:
-        assert not await p.app.sessions.restore_into(p.app.pool.states['mi50'], e, 0)
+        assert not await p.app.sessions.restore_into(p.app.pool.states['backend-e'], e, 0)
         assert p.app.sessions.lookup(info) is None
         assert not any(event[0] == 'restore' for event in b.events)
         assert not p.app.cold_handoff.operations_for(source).published_entries()
@@ -99,7 +99,7 @@ async def test_contention_decode_error_before_response_falls_back(setup_pair, tm
     try:
         assert await p.app.contention.attempt({}, b"", body, info) is None
         assert p.app.pool._affinity_lookup(info) == "3090"
-        assert p.app.pool.states["mi50"].inflight == 0
+        assert p.app.pool.states["backend-e"].inflight == 0
         assert p.app.metrics.handoffs["contention_fallback"] == 1
     finally:
         release(p, source)
@@ -112,10 +112,10 @@ async def test_contention_affinity_updated(setup_pair, tmp_path):
         before = sum(event[0] == "restore" for event in b.events)
         following = NEXT + [{"role": "assistant", "content": "second"},
                             {"role": "user", "content": "third"}]
-        assert (await p.chat(following))[0:3] == (200, "mi50", "affinity")
+        assert (await p.chat(following))[0:3] == (200, "backend-e", "affinity")
         assert sum(event[0] == "restore" for event in b.events) == before
         info = RequestInfo.from_body({"model": "pool", "messages": following}, p.app.cfg.settings)
-        assert p.app.pool._affinity_lookup(info) == "mi50"
+        assert p.app.pool._affinity_lookup(info) == "backend-e"
     finally:
         release(p, source)
 
@@ -123,7 +123,7 @@ async def test_contention_affinity_updated(setup_pair, tmp_path):
 @pytest.mark.parametrize("condition", ["off", "missing", "short", "target_busy", "source_not_full"])
 async def test_contention_no_trigger(setup_pair, tmp_path, condition):
     p, a, b, source = await prepared(setup_pair, tmp_path)
-    target = p.app.pool.states["mi50"]
+    target = p.app.pool.states["backend-e"]
     info = RequestInfo.from_body({"model": "pool", "messages": NEXT}, p.app.cfg.settings)
     if condition == "off":
         (tmp_path / "off").touch()
@@ -165,7 +165,7 @@ async def test_contention_reserves_np2_and_releases(setup_pair, tmp_path):
     try:
         assert (await p.chat(NEXT))[2] == "contention_handoff"
         await p.app.contention.postsaves.drain()
-        target = p.app.pool.states["mi50"]
+        target = p.app.pool.states["backend-e"]
         assert target.inflight == 0 and target.sem._value == 2
     finally:
         release(p, source)
@@ -207,7 +207,7 @@ async def test_concurrent_contention_only_one_restore(setup_pair, tmp_path, monk
 
 async def test_cancelled_unknown_writer_keeps_permits_and_snapshot_pin_safe(setup_pair, tmp_path, monkeypatch):
     p, a, b, source = await prepared(setup_pair, tmp_path)
-    target = p.app.pool.states["mi50"]
+    target = p.app.pool.states["backend-e"]
     started = asyncio.Event()
     client = p.app.cold_handoff.operations_for(target)
 
@@ -238,7 +238,7 @@ async def test_cancelled_unknown_writer_keeps_permits_and_snapshot_pin_safe(setu
 
 async def test_contention_mode_lease_held_through_snapshot(setup_pair, tmp_path, monkeypatch):
     p, a, b, source = await prepared(setup_pair, tmp_path)
-    target = p.app.pool.states["mi50"]
+    target = p.app.pool.states["backend-e"]
     from types import SimpleNamespace
     released = []
     lease = SimpleNamespace(release=lambda: released.append(True))

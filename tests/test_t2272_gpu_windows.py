@@ -15,19 +15,19 @@ def setup():
     clock = park.clock
     sched.units_cfg.default_mode = 'S-MIX'
     sched.setup = 'S-MIX'
-    park.ready['amd-block-35b'] = True
+    park.ready['backend-b'] = True
     sched._init_boards_for_setup('S-MIX')
     from pool_proxy.scheduler import BoardHealthSample, ThermalState
     for b in sched.boards.values():
         b.thermal = ThermalState(required=False)
         sched.update_board_health(b.backend, BoardHealthSample(
             http_ok=True, engine_on_gpu=True, thermal=None))
-    sched.cfg.gpu_queue_sources = {'u-rx': 'rx', 'u-3090': 'cuda', 'u-mi50': 'mi50'}
+    sched.cfg.gpu_queue_sources = {'u-rx': 'rx', 'u-3090': 'cuda', 'u-backend-e': 'backend-e'}
     sched.cfg.gpu_window_products = {
         '35b': {'priority': 100, 'allow_displace': True, 'min_ctx': 262144, 'min_np': 2},
         '27b': {'priority': 10}}
     from pool_proxy.gpu_windows import GpuWindows
-    queue = {'u-rx': [ticket()], 'u-3090': [], 'u-mi50': []}
+    queue = {'u-rx': [ticket()], 'u-3090': [], 'u-backend-e': []}
     async def fetch(unit):
         rows = queue[unit]
         return {'tickets': rows} if rows is not None else None
@@ -39,7 +39,7 @@ def setup():
 async def test_cooperative_retention_and_third_observer_fence_amd_placement():
     s, park, _, _ = setup()
     queues = {"u-rx": {"tickets": [], "retention": {"id": "lost", "state": "retained"}},
-              "u-mi50": {"tickets": []}, "u-3090": {"tickets": []}}
+              "u-backend-e": {"tickets": []}, "u-3090": {"tickets": []}}
 
     async def fetch(unit):
         return queues[unit]
@@ -47,18 +47,18 @@ async def test_cooperative_retention_and_third_observer_fence_amd_placement():
     windows = s.gpu_windows
     windows.fetch = fetch
     await windows.refresh(force=True)
-    assert windows.blocked(("u-rx", "u-mi50"))
-    assert not windows.ticket_held(("u-rx", "u-mi50"))
+    assert windows.blocked(("u-rx", "u-backend-e"))
+    assert not windows.ticket_held(("u-rx", "u-backend-e"))
     assert not windows.blocked(("u-3090",))
     # Recovery on the actuator does not excuse an unknown or occupied observer.
     queues["u-rx"]["retention"] = None
     for unreadable_or_busy in (None, {"tickets": [ticket("waiting")]}, {"tickets": "bad"}):
-        queues["u-mi50"] = unreadable_or_busy
+        queues["u-backend-e"] = unreadable_or_busy
         await windows.refresh(force=True)
-        assert windows.blocked(("u-rx", "u-mi50"))
-    queues["u-mi50"] = {"tickets": []}
+        assert windows.blocked(("u-rx", "u-backend-e"))
+    queues["u-backend-e"] = {"tickets": []}
     await windows.refresh(force=True)
-    assert not windows.blocked(("u-rx", "u-mi50"))
+    assert not windows.blocked(("u-rx", "u-backend-e"))
     assert not park.events
 
 
@@ -67,8 +67,8 @@ async def test_incident_waiting_precedes_health_failure_and_manual_setup_is_reje
     s, p, c, q = setup()
     q['u-rx'] = [ticket('waiting')]
     await s.gpu_windows.refresh()
-    assert s.boards['amd-block-35b'].healthy
-    assert s.boards['amd-block-35b'].status == BoardStatus.WINDOW
+    assert s.boards['backend-b'].healthy
+    assert s.boards['backend-b'].status == BoardStatus.WINDOW
     assert not await s.switch_setup('S-35N')
     assert not p.events  # no drain/stop/start on either board on refused switch
 
@@ -78,8 +78,8 @@ async def test_incident_failover_and_restore_hysteresis():
     s, p, c, q = setup()
     await s.gpu_windows.tick('35b')
     assert s.setup == 'S-35N'
-    assert ('activate', 'rtx3090-35b') in p.events
-    assert not any(e[1] in ('rx-27b', 'amd-block-35b') for e in p.events)
+    assert ('activate', 'backend-bx') in p.events
+    assert not any(e[1] in ('rx-27b', 'backend-b') for e in p.events)
     assert s.boards['rx-27b'].status == BoardStatus.WINDOW
     assert s.gpu_windows.return_setup == 'S-MIX'
     q['u-rx'] = []  # gpu-run removes ticket only after command restore exits
@@ -90,7 +90,7 @@ async def test_incident_failover_and_restore_hysteresis():
     await s.gpu_windows.tick()
     assert s.setup == 'S-MIX'
     assert s.gpu_windows.return_setup is None
-    assert ('activate', 'amd-block-35b') in p.events
+    assert ('activate', 'backend-b') in p.events
 
 
 @pytest.mark.asyncio
@@ -161,10 +161,10 @@ async def test_another_board_preserves_displaced_product_without_permission():
     s, p, c, q = setup()
     s.cfg.gpu_window_products['35b']['allow_displace'] = False
     s.units_cfg.modes['S-35N'].placements.append(PlacementCfg(
-        product='27b', backend='amd-block-27b', units=['u-mi50'], ctx=131072))
+        product='27b', backend='backend-a', units=['u-backend-e'], ctx=131072))
     await s.gpu_windows.tick('35b')
     assert s.setup == 'S-35N'
-    assert ('activate', 'amd-block-27b') in p.events
+    assert ('activate', 'backend-a') in p.events
 
 
 @pytest.mark.asyncio
@@ -192,7 +192,7 @@ async def test_native_barrier_marks_board_before_ack(state, status):
         return {'unit': 'u-rx', 'ticket': 'native-ticket'}
     response = await TestJobsRuntime.ep_gpu_window(runtime, SimpleNamespace(json=body))
     assert response.status == status
-    assert s.boards['amd-block-35b'].status == BoardStatus.WINDOW
+    assert s.boards['backend-b'].status == BoardStatus.WINDOW
     assert not p.events
 
 
@@ -312,9 +312,9 @@ async def test_failover_never_carries_a_blocked_placement_into_start_pls():
     """Nem com reason=gpu-window-failover uma placa cedida entra em start_pls."""
     from pool_proxy.config import PlacementCfg
     s, p, c, q = setup()
-    # S-35N ganha o par AMD (u-rx+u-mi50): cedido exatamente durante a janela.
+    # S-35N ganha o par AMD (u-rx+u-backend-e): cedido exatamente durante a janela.
     s.units_cfg.modes['S-35N'].placements.append(PlacementCfg(
-        product='35b', backend='amd-block-35b', units=['u-rx', 'u-mi50'], ctx=262144))
+        product='35b', backend='backend-b', units=['u-rx', 'u-backend-e'], ctx=262144))
     q['u-rx'] = [ticket('running')]
     await s.gpu_windows.refresh(force=True)
     started = []
@@ -322,8 +322,8 @@ async def test_failover_never_carries_a_blocked_placement_into_start_pls():
         started.append(backend)
     p.activate = activate
     assert await s.switch_setup('S-35N', 'gpu-window-failover')
-    assert 'rtx3090-35b' in started              # a 3090 (livre) sobe
-    assert 'amd-block-35b' not in started        # o placement da RX cedida NAO sobe
+    assert 'backend-bx' in started              # a 3090 (livre) sobe
+    assert 'backend-b' not in started        # o placement da RX cedida NAO sobe
 
 
 @pytest.mark.asyncio
@@ -332,7 +332,7 @@ async def test_offload_placement_without_router_is_not_eligible_and_does_not_rai
     s, p, c, q = setup()
     s.unit_router = None
     s.setup = 'setup-inexistente'                # sem modo: nao pode explodir com KeyError
-    pl = PlacementCfg(product='35b', backend='amd-block-35b', units=['u-rx', 'u-mi50'],
+    pl = PlacementCfg(product='35b', backend='backend-b', units=['u-rx', 'u-backend-e'],
                       ctx=262144, offload=True)
     q['u-rx'] = [ticket()]
     await s.gpu_windows.refresh(force=True)
@@ -345,7 +345,7 @@ async def test_ctx_and_np_floor_of_the_declared_setup_is_respected():
     s, p, c, q = setup()
     s.cfg.gpu_window_products['35b'] = {'priority': 100, 'allow_displace': True}
     # contrato declarado do 35b no S-MIX: 262144/slot e np 2
-    narrow = PlacementCfg(product='35b', backend='rtx3090-35b', units=['u-3090'],
+    narrow = PlacementCfg(product='35b', backend='backend-bx', units=['u-3090'],
                           ctx=131072)
     s.units_cfg.modes['S-35N'].placements = [narrow]
     q['u-rx'] = [ticket()]
@@ -361,12 +361,12 @@ async def test_np_floor_is_the_declared_one_by_default_and_configurable_per_prod
     from pool_proxy.config import PlacementCfg
     s, p, c, q = setup()
     s.cfg.gpu_window_products['35b'] = {'priority': 100, 'allow_displace': True, 'min_np': 2}
-    s.backends_cfg['amd-block-35b'].np = 3          # par AMD: -c 786432 -np 3
-    s.backends_cfg['rtx3090-35b'].np = 2            # 3090: -c 524288 -np 2
+    s.backends_cfg['backend-b'].np = 3          # par AMD: -c 786432 -np 3
+    s.backends_cfg['backend-bx'].np = 2            # 3090: -c 524288 -np 2
     s.gpu_windows._boards.clear()
     pl = next(p for p in s.units_cfg.modes['S-35N'].placements if p.product == '35b')
-    q['u-rx'] = []                                  # janela so na MI50: RX livre
-    q['u-mi50'] = [ticket()]
+    q['u-rx'] = []                                  # janela so na backend-e: RX livre
+    q['u-backend-e'] = [ticket()]
     await s.gpu_windows.refresh(force=True)
     assert not s.gpu_windows.eligible(pl)           # declarado manda: 2 < 3
     assert s.gpu_windows.refusal(pl) == 'np'
@@ -377,7 +377,7 @@ async def test_np_floor_is_the_declared_one_by_default_and_configurable_per_prod
     assert s.gpu_windows.eligible(pl)               # autorizado explicitamente
     await s.gpu_windows.tick('35b')
     assert s.setup == 'S-35N'                       # 35B na 3090, 27B preservado na RX
-    assert ('activate', 'rtx3090-35b') in p.events
+    assert ('activate', 'backend-bx') in p.events
     assert ('activate', 'rx-27b') in p.events
 
 
@@ -385,12 +385,12 @@ async def test_np_floor_is_the_declared_one_by_default_and_configurable_per_prod
 async def test_ctx_floor_is_never_configurable_and_blocks_a_narrow_candidate():
     from pool_proxy.config import PlacementCfg
     s, p, c, q = setup()
-    narrow = PlacementCfg(product='35b', backend='rtx3090-35b', units=['u-3090'],
+    narrow = PlacementCfg(product='35b', backend='backend-bx', units=['u-3090'],
                           ctx=131072)
     s.units_cfg.modes['S-35N'].placements = [narrow]
     s.cfg.gpu_window_products['35b'] = {'priority': 100, 'allow_displace': True,
                                         'min_ctx': 131072, 'np_floor': 'configured'}
-    q['u-mi50'] = [ticket()]
+    q['u-backend-e'] = [ticket()]
     await s.gpu_windows.refresh(force=True)
     assert not s.gpu_windows.eligible(narrow)       # produto exige 262144/slot
     assert s.gpu_windows.refusal(narrow) == 'ctx'
@@ -404,9 +404,9 @@ def _setup_t2275_boot():
     clock = park.clock
     sched.units_cfg.default_mode = 'S-MIX'
     sched.setup = 'S-MIX'
-    park.ready['amd-block-35b'] = True
+    park.ready['backend-b'] = True
     # Config ativa desde a decisao do dono de 26/11 (t2293): 35b priority 200 > 27b 100
-    sched.cfg.gpu_queue_sources = {'u-rx': 'rx', 'u-3090': 'cuda', 'u-mi50': 'mi50'}
+    sched.cfg.gpu_queue_sources = {'u-rx': 'rx', 'u-3090': 'cuda', 'u-backend-e': 'backend-e'}
     sched.cfg.gpu_window_products = {
         '35b': {'enabled': True, 'priority': 200, 'allow_displace': True,
                 'min_ctx': 262144, 'min_np': 2, 'np_floor': 'configured'},
@@ -416,7 +416,7 @@ def _setup_t2275_boot():
     sched._init_boards_for_setup('S-MIX')
     for b in sched.boards.values():
         b.thermal = ThermalState(required=False)
-    queue = {'u-rx': [], 'u-3090': [], 'u-mi50': []}
+    queue = {'u-rx': [], 'u-3090': [], 'u-backend-e': []}
 
     async def fetch(unit):
         rows = queue[unit]
@@ -448,8 +448,8 @@ async def test_boot_with_active_rx_window_waits_for_reconciliation_before_any_di
     assert err.value.retry_after_s == 500
     assert not p.events
 
-    # Reconciliacao parcial (so amd-block-35b; rtx3090-27b ainda pendente): segue bloqueado
-    s.update_board_health('amd-block-35b', BoardHealthSample(http_ok=True, engine_on_gpu=True))
+    # Reconciliacao parcial (so backend-b; backend-au ainda pendente): segue bloqueado
+    s.update_board_health('backend-b', BoardHealthSample(http_ok=True, engine_on_gpu=True))
     assert not s.gpu_windows.reconciled()
     c.t += s.cfg.gpu_window_poll_s + 0.01
     await s.gpu_windows.tick('35b')
@@ -458,17 +458,17 @@ async def test_boot_with_active_rx_window_waits_for_reconciliation_before_any_di
 
     # Reconciliacao completa (todas as placas): agora sim o plano existe e o 27B e'
     # deslocado UMA vez, com prova de que a perda vem da janela na RX (t2293).
-    s.update_board_health('rtx3090-27b', BoardHealthSample(http_ok=True, engine_on_gpu=True))
+    s.update_board_health('backend-au', BoardHealthSample(http_ok=True, engine_on_gpu=True))
     assert s.gpu_windows.reconciled()
-    assert s.boards['rtx3090-27b'].status == BoardStatus.AVAILABLE
-    assert s.boards['amd-block-35b'].status == BoardStatus.WINDOW
+    assert s.boards['backend-au'].status == BoardStatus.AVAILABLE
+    assert s.boards['backend-b'].status == BoardStatus.WINDOW
     assert s.gpu_windows.plan('35b') == 'S-35N'
     c.t += s.cfg.gpu_window_poll_s + 0.01
     await s.gpu_windows.tick('35b')
     assert s.setup == 'S-35N'
-    assert ('activate', 'rtx3090-35b') in p.events
-    assert ('deactivate', 'rtx3090-27b') in p.events
-    assert not any(e[1] in ('rx-27b', 'amd-block-35b') for e in p.events)
+    assert ('activate', 'backend-bx') in p.events
+    assert ('deactivate', 'backend-au') in p.events
+    assert not any(e[1] in ('rx-27b', 'backend-b') for e in p.events)
     assert s.gpu_windows.snapshot()['displaced'] == {'35b': ['27b']}
 
 
@@ -483,7 +483,7 @@ async def test_allow_displace_requires_positive_proof_of_available_board():
     s.cfg.gpu_window_products['35b']['priority'] = 100   # empata com o 27b de proposito
     for b in s.boards.values():
         s.update_board_health(b.backend, BoardHealthSample(http_ok=True, engine_on_gpu=True))
-    q['u-mi50'] = [ticket()]
+    q['u-backend-e'] = [ticket()]
     await s.gpu_windows.refresh(force=True)
 
     # Sem prova de que u-rx esta disponivel para rx-27b, nao pode deslocar o 27B
@@ -498,7 +498,7 @@ async def test_allow_displace_requires_positive_proof_of_available_board():
     assert s.gpu_windows.plan('35b') == 'S-35N'
     await s.gpu_windows.tick('35b')
     assert s.setup == 'S-35N'
-    assert ('activate', 'rtx3090-35b') in p.events
+    assert ('activate', 'backend-bx') in p.events
     assert ('activate', 'rx-27b') in p.events
 
 
@@ -514,26 +514,26 @@ async def test_t2275_scenarios_rx_mi50_restore_and_unknown():
     q['u-rx'] = [ticket(max_s=600, age_s=100)]
     await s.gpu_windows.tick('35b')
     assert s.setup == 'S-35N'
-    assert ('activate', 'rtx3090-35b') in p.events
-    assert ('deactivate', 'rtx3090-27b') in p.events
-    assert not any(e[1] in ('rx-27b', 'amd-block-35b') for e in p.events)
+    assert ('activate', 'backend-bx') in p.events
+    assert ('deactivate', 'backend-au') in p.events
+    assert not any(e[1] in ('rx-27b', 'backend-b') for e in p.events)
     assert '35b' in s.gpu_windows.available_products()
     with pytest.raises(WindowUnavailable) as err:
         await s.submit('s', '27b', 100, 10)
     assert err.value.retry_after_s == 500
 
-    # B + C: janela na MI50 -> S-35N (35B na 3090, 27B na RX); fim da janela com histerese 30s
+    # B + C: janela na backend-e -> S-35N (35B na 3090, 27B na RX); fim da janela com histerese 30s
     s, p, c, q = _setup_t2275_boot()
     for b in s.boards.values():
         s.update_board_health(b.backend, BoardHealthSample(http_ok=True, engine_on_gpu=True))
-    q['u-mi50'] = [ticket()]
+    q['u-backend-e'] = [ticket()]
     await s.gpu_windows.tick('35b')
     assert s.setup == 'S-35N'
     assert s.gpu_windows.return_setup == 'S-MIX'
-    assert ('activate', 'rtx3090-35b') in p.events
+    assert ('activate', 'backend-bx') in p.events
     assert ('activate', 'rx-27b') in p.events
 
-    q['u-mi50'] = []
+    q['u-backend-e'] = []
     c.t += s.cfg.gpu_window_poll_s + 0.01
     await s.gpu_windows.tick()
     assert s.setup == 'S-35N'
@@ -593,14 +593,14 @@ async def test_t2293_ticket_na_rx_desloca_27b_com_503_e_volta_ao_smix():
 
     # 1. S-MIX -> S-35N: o 35B assume a 3090 e o 27B perde a placa dela.
     assert s.setup == 'S-35N'
-    assert ('drain', 'rtx3090-27b') in p.events
-    assert ('deactivate', 'rtx3090-27b') in p.events
-    assert ('activate', 'rtx3090-35b') in p.events
-    # nada sobe na RX cedida (nem rx-27b, nem amd-block-35b) e nada foi reduzido
-    assert not any(e[1] in ('rx-27b', 'amd-block-35b') for e in p.events)
-    assert s.boards['rtx3090-35b'].status == BoardStatus.AVAILABLE
-    assert s.boards['rtx3090-35b'].slots_total >= 2
-    assert s.boards['rtx3090-35b'].ctx_max >= 262144
+    assert ('drain', 'backend-au') in p.events
+    assert ('deactivate', 'backend-au') in p.events
+    assert ('activate', 'backend-bx') in p.events
+    # nada sobe na RX cedida (nem rx-27b, nem backend-b) e nada foi reduzido
+    assert not any(e[1] in ('rx-27b', 'backend-b') for e in p.events)
+    assert s.boards['backend-bx'].status == BoardStatus.AVAILABLE
+    assert s.boards['backend-bx'].slots_total >= 2
+    assert s.boards['backend-bx'].ctx_max >= 262144
     assert s.gpu_windows.snapshot()['displaced'] == {'35b': ['27b']}
 
     # 2. 35B servido; 27B indisponivel: 503 + Retry-After = ETA da fila da RX.
@@ -630,8 +630,8 @@ async def test_t2293_ticket_na_rx_desloca_27b_com_503_e_volta_ao_smix():
     assert s.gpu_windows.return_setup is None
     assert s.gpu_windows.restore_events == 1
     assert s.gpu_windows.snapshot()['displaced'] == {}
-    assert ('activate', 'rtx3090-27b') in p.events
-    assert ('activate', 'amd-block-35b') in p.events
+    assert ('activate', 'backend-au') in p.events
+    assert ('activate', 'backend-b') in p.events
     assert '27b' in s.gpu_windows.available_products(100)
     assert not [e for e in p.events if e[0] == 'activate' and s.gpu_windows.blocked(
         next(pl.units for m in s.units_cfg.modes.values()
@@ -647,7 +647,7 @@ async def test_t2293_displacement_requires_an_observed_window_ticket():
     for b in s.boards.values():
         s.update_board_health(b.backend, BoardHealthSample(http_ok=True, engine_on_gpu=True))
     p.present['u-rx'] = False
-    q['u-mi50'] = [ticket()]
+    q['u-backend-e'] = [ticket()]
     await s.gpu_windows.refresh(force=True)
     assert s.gpu_windows.plan('35b') is None
     await s.gpu_windows.tick('35b')
@@ -729,7 +729,7 @@ async def test_t2318_broad_ticket_keeps_the_owner_decided_displacement():
         assert not s.gpu_windows.fine_active
         await s.gpu_windows.tick('35b')
         assert s.setup == 'S-35N'
-        assert ('activate', 'rtx3090-35b') in p.events
+        assert ('activate', 'backend-bx') in p.events
 
 
 @pytest.mark.asyncio
@@ -828,7 +828,7 @@ async def test_t2318_ticket_alone_does_not_load_the_35b_on_the_3090():
     lease = await s.submit('s35', '35b', 100, 10)
     try:
         assert s.setup == 'S-35N'
-        assert ('activate', 'rtx3090-35b') in p.events
+        assert ('activate', 'backend-bx') in p.events
     finally:
         lease.release()
 
@@ -844,9 +844,9 @@ async def test_t2318_a_35b_request_triggers_the_displacement_and_holds_instead_o
     assert s.gpu_windows.hold_ok('35b') is False       # ainda sem pedido: 503 honesto
     await s.gpu_windows.tick('35b')                     # e' o que o 1o pedido faz
     assert s.setup == 'S-35N'
-    assert ('activate', 'rtx3090-35b') in p.events
-    assert ('deactivate', 'rtx3090-27b') in p.events
-    assert not any(e[1] in ('rx-27b', 'amd-block-35b') for e in p.events)
+    assert ('activate', 'backend-bx') in p.events
+    assert ('deactivate', 'backend-au') in p.events
+    assert not any(e[1] in ('rx-27b', 'backend-b') for e in p.events)
     assert s.gpu_windows.snapshot()['displaced'] == {'35b': ['27b']}
     assert s.gpu_windows.demand_snapshot() == {}        # pedido atendido, demanda consumida
     # o 27B agora esta' fora da 3090: 503 + Retry-After da fila da RX

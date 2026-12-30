@@ -255,16 +255,16 @@ async def test_restore_recusa_blob_v4_em_engine_v5_com_motivo(setup_pair, tmp_pa
         entry = next(iter(p.app.sessions.entries.values()))
         entry["state_contract"] = contract(4)        # blob gravado pelo build v4
         refusal = {}
-        assert await p.app.sessions.restore_into(p.app.pool.states["mi50"], entry, 0,
+        assert await p.app.sessions.restore_into(p.app.pool.states["backend-e"], entry, 0,
                                                  refusal=refusal) is False
         assert refusal["restore_refused"] == "state_version_mismatch(blob=4,engine=5)"
         assert not [e for e in b.events if e[0] == "restore"]   # recusou ANTES do POST
-        assert p.app.metrics.state_layout_refusals[("mi50", "state_version_mismatch")] == 1
+        assert p.app.metrics.state_layout_refusals[("backend-e", "state_version_mismatch")] == 1
 
         # blob v5 no engine v5: o POST de restore sai
         entry5 = dict(entry, state_contract=contract(5))
         before = len([e for e in b.events if e[0] == "restore"])
-        await p.app.sessions.restore_into(p.app.pool.states["mi50"], entry5, 0)
+        await p.app.sessions.restore_into(p.app.pool.states["backend-e"], entry5, 0)
         assert len([e for e in b.events if e[0] == "restore"]) == before + 1
     finally:
         release(p, src)

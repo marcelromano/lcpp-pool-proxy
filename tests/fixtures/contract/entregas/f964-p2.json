@@ -14,7 +14,7 @@
   ],
   "changed": [
     {"caminho": "settings.units.scheduler.virtual_slots.enabled", "antes": false, "depois": true, "bases": ["candidato-t2317"]},
-    {"caminho": "settings.units.scheduler.virtual_slots.backends.0", "antes": "amd-block-35b", "depois": "amd-block-q4", "bases": ["live-CT-ID", "canario-g4b"]},
+    {"caminho": "settings.units.scheduler.virtual_slots.backends.0", "antes": "backend-b", "depois": "backend-d", "bases": ["live-CT-ID", "canario-g4b"]},
     {"caminho": "settings.units.scheduler.virtual_slots.products.0", "antes": "35b", "depois": "qwen4", "bases": ["live-CT-ID", "canario-g4b"]},
     {"caminho": "settings.units.scheduler.virtual_slots.profile", "antes": "amd_pair", "depois": "", "bases": ["live-CT-ID", "canario-g4b"]},
     {"caminho": "settings.units.scheduler.virtual_slots.save_mbps", "antes": 1030.0, "depois": 1200.0, "bases": ["live-CT-ID", "canario-g4b"]},

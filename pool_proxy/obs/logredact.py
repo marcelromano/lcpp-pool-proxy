@@ -54,6 +54,7 @@ SENSITIVE_HEADERS = (
     "x-pool-setup-key",
     "x-pool-test-token",
     "x-pool-drain-key",
+    "x-pool-key-id",
 )
 
 REDACTED = "<redacted>"

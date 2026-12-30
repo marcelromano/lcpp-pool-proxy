@@ -642,7 +642,7 @@ async def test_demanda_que_ainda_espera_sobrevive_a_purga_da_troca(rig):
     p, mgr = await rig(r)                 # comeca em m27 (q27)
     mgr.pol.min_mode_s = 0
     # cenario real: modo m27; chega um pedido do 27B (modelo que vai SAIR) e a troca para
-    # m35 acontece no mesmo instante (no vivo, handoff 3090->MI50 pedindo m27 enquanto um 35B
+    # m35 acontece no mesmo instante (no vivo, handoff 3090->backend-e pedindo m27 enquanto um 35B
     # esperava; a purga entao descartava o 35B que estava no portao)
     viva = mgr.record("q27")              # entrou no portao e continua esperando
     velha = mgr.record("q27"); velha[2] = False   # desistiu/expirou: nao conta mais

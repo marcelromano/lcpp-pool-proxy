@@ -6,9 +6,9 @@ both helper incarnations immediately before calling. No HTTP route uses this yet
 from copy import copy
 
 
-ACTUATORS = {"u-3090": "rtx3090", "u-rx": "rx"}
-OBSERVER = "u-mi50"
-SOURCES = {**ACTUATORS, OBSERVER: "mi50"}
+ACTUATORS = {"u-3090": "backend-at", "u-rx": "rx"}
+OBSERVER = "u-backend-e"
+SOURCES = {**ACTUATORS, OBSERVER: "backend-e"}
 
 
 def authorized(scheduler, queues, proofs):

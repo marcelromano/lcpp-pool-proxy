@@ -134,10 +134,10 @@ def test_fakes_live_in_bench():
     assert v4_contract()["state_version"] == 4 and V4Engine.contract
     # t2497: o parque duplo tambem tem um dono (eram quatro copias com semantica divergente).
     park = FakePark(running=("rx-27b",), present={"u-3090": False}, present_default=False,
-                    product_by_model={"mi50-27b": "27b"})
+                    product_by_model={"backend-h": "27b"})
     assert park.backend_ready("rx-27b") and not park.unit_available("u-3090")
-    park.model["mi50-router"] = "mi50-27b"
-    assert park.active_product("u-mi50", ()) == "27b"
+    park.model["backend-u"] = "backend-h"
+    assert park.active_product("u-backend-e", ()) == "27b"
 
 
 # ----------------------------------------------------------- S26: intencao dos testes

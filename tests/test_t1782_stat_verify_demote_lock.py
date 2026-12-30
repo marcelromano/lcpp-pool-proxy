@@ -59,14 +59,14 @@ def root(tmp_path):
     return str(tmp_path)
 
 
-def _slow_copy_store(root, **kw):
+def _slow_copy_store(root, *, hold_s=30.0, **kw):
     """Store com a copia da demotion travada num Event (ponto: 'copy_fsynced')."""
     entered, release = threading.Event(), threading.Event()
 
     def fault(name):
         if name == 'copy_fsynced':
             entered.set()
-            release.wait(10)
+            release.wait(hold_s)
 
     store = make_store(root, fault=fault, **kw)
     return store, entered, release
@@ -301,25 +301,33 @@ def test_demote_outside_lock_commits_atomically(root):
 
 def test_pin_of_non_demoted_trio_does_not_wait_for_demotion(root):
     """O ganho medido: pin de OUTRO trio nao espera a copia/fsync da demotion."""
-    store, entered, release = _slow_copy_store(root, demote_outside_lock=True)
+    store, entered, release = _slow_copy_store(root, demote_outside_lock=True, hold_s=30.0)
     slow = save(store, 'sess-slow.bin', fill=b's')
     save(store, 'sess-fast.bin', fill=b'f')
     with store.lock() as db:
         db.execute('UPDATE generations SET atime=1 WHERE id=?', (slow,))
     result = []
-    thread = threading.Thread(target=_run_demote, args=(store, result))
+    copy_done = threading.Event()
+
+    def _demote_e_sinaliza():
+        _run_demote(store, result)
+        copy_done.set()
+
+    thread = threading.Thread(target=_demote_e_sinaliza)
     thread.start()
     try:
-        assert entered.wait(5), 'a demotion tem de estar no meio da copia'
+        assert entered.wait(30), 'a demotion tem de estar no meio da copia'
         t0 = time.monotonic()
         token, path = store.pin('sess-fast.bin')
         elapsed = time.monotonic() - t0
         store.unpin(token, terminal_verified=True)
         assert path.parent.name != slow
-        assert elapsed < 0.5, 'pin de trio nao demovido esperou a copia (%.3fs)' % elapsed
+        # ordem logica: o pin terminou ANTES da copia (que continua travada em release)
+        assert not copy_done.is_set(), 'pin de trio nao demovido esperou a copia'
+        assert elapsed < 10.0, 'pin de trio nao demovido esperou a copia (%.3fs)' % elapsed
     finally:
         release.set()
-        thread.join(10)
+        thread.join(30)
     assert result == [slow]
     assert store.budget()['ledger_match'] is True
 

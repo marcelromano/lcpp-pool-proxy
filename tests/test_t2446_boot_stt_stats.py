@@ -35,10 +35,10 @@ BACKEND = "amd"
 UNITS_SETTINGS = {
     "units": {
         "enabled": True, "default_mode": "S-MIX",
-        "units": {"u-hip-35b": {"arch": "hip", "vram_gib": 19.2}},
-        "products": {"35b": {"ctx_min": 262144, "prefer": ["u-hip-35b"]}},
+        "units": {"backend-ch": {"arch": "hip", "vram_gib": 19.2}},
+        "products": {"35b": {"ctx_min": 262144, "prefer": ["backend-ch"]}},
         "modes": {"S-MIX": {"placements": [{"product": "35b", "backend": BACKEND,
-                                            "units": ["u-hip-35b"], "model": "pool",
+                                            "units": ["backend-ch"], "model": "pool",
                                             "ctx": 262144}]}},
         "scheduler": {
             "enabled": True, "rx_thermal_gate": False,
@@ -201,7 +201,7 @@ async def test_stats_traz_o_bloco_stt(tmp_path):
     rig = await make_rig(tmp_path, [{"name": BACKEND, "np": 1}], settings={
         "stt": {"cpu_url": "http://127.0.0.1:8098", "cpu_timeout_s": 260,
                 "on_demand": {"enabled": False, "url": "http://127.0.0.1:8097",
-                              "unit": "u-3090", "companion": "rtx3090-27b",
+                              "unit": "u-3090", "companion": "backend-au",
                               "service": "whisper-turbo", "wait_s": 7,
                               "ready_s": 4, "idle_s": 120}}})
     try:

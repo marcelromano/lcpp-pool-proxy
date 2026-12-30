@@ -46,23 +46,23 @@ def test_live_config_is_active_and_valid(live_cfg):
     assert (units.scheduler.policy, units.traffic.mode) == ("traffic", "shadow")
     assert not units.on_demand.enabled and not units.load_switch.enabled
     assert units.modular["exclude_named"] == ["S-INK-3", "S-COMFY-3090"]  # t3003
-    assert units.modular["presets"]["rtx3090-35b"]["gguf"] == "qwen3.6-35b-iq3s"
-    assert units.modular["presets"]["amd-block-35b"]["gguf"] == "qwen3.6-35b-iq3s"
+    assert units.modular["presets"]["backend-bx"]["gguf"] == "qwen3.6-35b-iq3s"
+    assert units.modular["presets"]["backend-b"]["gguf"] == "qwen3.6-35b-iq3s"
     m = M.build_cfg(units)
     assert m.mode == "active"
     assert "S-INK-3" not in m.named and "M-sep" not in m.named and "S-COMFY-3090" not in m.named
     # o 35B migra QUENTE entre a 3090 e o par (mesma chave de migracao)
-    assert m.presets["rtx3090-35b"].gguf == m.presets["amd-block-35b"].gguf
+    assert m.presets["backend-bx"].gguf == m.presets["backend-b"].gguf
 
 
 def test_translation_slots_and_presets(mcfg):
-    assert mcfg.named["S-MIX"] == {"3090": "rtx3090-27b", "par": "amd-block-35b"}
-    assert mcfg.named["S-Q4"] == {"3090": "rtx3090-q4", "par": "amd-block-q4"}
+    assert mcfg.named["S-MIX"] == {"3090": "backend-au", "par": "backend-b"}
+    assert mcfg.named["S-Q4"] == {"3090": "backend-cd", "par": "backend-d"}
     assert mcfg.named["S-INK-AMD"]["rx"] == "rx-inkling"
     assert "M-sep" not in mcfg.named
-    assert mcfg.presets["rtx3090-27b"].systemd_unit == "nvidia-ik"
-    assert mcfg.presets["amd-block-35b"].systemd_unit == "u-hip-35b"
-    assert mcfg.presets["mi50-27b-low"].declared_only
+    assert mcfg.presets["backend-au"].systemd_unit == "backend-ae"
+    assert mcfg.presets["backend-b"].systemd_unit == "backend-ch"
+    assert mcfg.presets["backend-i"].declared_only
     by_slot = {}
     for p in mcfg.presets.values():
         by_slot.setdefault(p.slot, set()).add(p.product)
@@ -134,17 +134,17 @@ def test_candidates_never_overlap_physical_units(mcfg):
         for s in c:
             used += list(mcfg.phys(s))
         assert len(used) == len(set(used))
-        assert "mi50-27b-low" not in c.values()
+        assert "backend-i" not in c.values()
         if "par" in c:
-            assert "rx" not in c and "mi50" not in c
+            assert "rx" not in c and "backend-e" not in c
 
 
 def test_explicit_exclusion(live_cfg):
     units = copy.deepcopy(live_cfg.settings.units)
-    units.modular = {"exclusions": [["rtx3090-inkling", "rx-27b"]]}
+    units.modular = {"exclusions": [["backend-ca", "rx-27b"]]}
     cfg = M.build_cfg(units)
     for c in M._candidates(cfg, {}, set()):
-        assert not {"rtx3090-inkling", "rx-27b"} <= set(c.values())
+        assert not {"backend-ca", "rx-27b"} <= set(c.values())
 
 
 # ---------------------------------------------------------------- planner
@@ -171,18 +171,18 @@ def test_fence_freezes_board(mcfg):
     s = st("S-MIX", mcfg, fenced={"u-3090"},
            demand={"qwen4": M.ProductDemand(queued=3, waiting_s=60)})
     pl = M.plan(mcfg, s, 1000.0)
-    assert pl.target.get("3090") == "rtx3090-27b"
+    assert pl.target.get("3090") == "backend-au"
     assert all(c[0] != "3090" for c in pl.changes)
 
 
 def test_all_fenced_no_switch(mcfg):
-    s = st("S-MIX", mcfg, fenced={"u-3090", "u-rx", "u-mi50"},
+    s = st("S-MIX", mcfg, fenced={"u-3090", "u-rx", "u-backend-e"},
            demand={"qwen4": M.ProductDemand(queued=9, waiting_s=900)})
     assert not M.plan(mcfg, s, 1000.0).switch
 
 
 def test_hysteresis_holds_and_prefetches(mcfg):
-    s = st("S-MIX", mcfg, last_switch_end={"u-3090": 990.0, "u-rx": 990.0, "u-mi50": 990.0},
+    s = st("S-MIX", mcfg, last_switch_end={"u-3090": 990.0, "u-rx": 990.0, "u-backend-e": 990.0},
            demand={"qwen4": M.ProductDemand(queued=3, waiting_s=60)})
     pl = M.plan(mcfg, s, 1000.0)
     assert not pl.switch and pl.reason == "held"
@@ -195,13 +195,13 @@ def test_hysteresis_holds_and_prefetches(mcfg):
 def test_entry_interval_on_empty_board(live_cfg):
     units = copy.deepcopy(live_cfg.settings.units)
     units.modular = {"slots": {"rx": {"entry_min_switch_interval_s": 30},
-                               "mi50": {"entry_min_switch_interval_s": 30},
+                               "backend-e": {"entry_min_switch_interval_s": 30},
                                "par": {"entry_min_switch_interval_s": 30}}}
     cfg = M.build_cfg(units)
-    s = M.ParkState(assign={"3090": "rtx3090-27b"}, last_switch_end={"u-rx": 950.0, "u-mi50": 950.0},
+    s = M.ParkState(assign={"3090": "backend-au"}, last_switch_end={"u-rx": 950.0, "u-backend-e": 950.0},
                     demand={"inkling": M.ProductDemand(queued=2)})
     assert M.plan(cfg, s, 1000.0).switch          # 50 s > piso de entrada (30 s)
-    s.assign["par"] = "amd-block-35b"
+    s.assign["par"] = "backend-b"
     s.last_switch_end["u-3090"] = 950.0
     assert not M.plan(cfg, s, 1000.0).switch      # ocupada: piso cheio (300 s)
 
@@ -229,20 +229,20 @@ def test_idle_protect(mcfg):
     s = st("S-MIX", mcfg, demand={"35b": M.ProductDemand(idle_s=10),
                                   "qwen4": M.ProductDemand(rate=5)})
     pl = M.plan(mcfg, s, 1e4)
-    assert "amd-block-35b" in pl.target.values()
+    assert "backend-b" in pl.target.values()
 
 
 def test_warm_migration_when_same_gguf(mcfg):
     # 35B com sessoes vivas no par; qwen4 pede o par -> 35B migra quente para a 3090
-    s = st("S-MIX", mcfg, live={"amd-block-35b": 2},
+    s = st("S-MIX", mcfg, live={"backend-b": 2},
            demand={"qwen4": M.ProductDemand(queued=4, waiting_s=600, ctx_need=200000),
                    "35b": M.ProductDemand(live_sessions=2)})
     pl = M.plan(mcfg, s, 1e4)
-    if "amd-block-35b" not in pl.target.values():
+    if "backend-b" not in pl.target.values():
         assert pl.migrations
         prod, frm, to, warm = pl.migrations[0]
-        assert prod == "35b" and frm == "amd-block-35b"
-        assert warm == (to == "rtx3090-35b")
+        assert prod == "35b" and frm == "backend-b"
+        assert warm == (to == "backend-bx")
 
 
 def test_named_compat(mcfg):
@@ -261,10 +261,10 @@ def test_media_preset_interface(live_cfg):
     units = copy.deepcopy(live_cfg.settings.units)
     units.modular = {"presets": {"tts-kokoro-3090": {
         "slot": "3090", "product": "tts", "kind": "media", "backend": "estudio-voz",
-        "stages": ["kokoro"], "vram_gib": 1.0, "switch_in_s": 8, "coexist": ["rtx3090-27b"]}}}
+        "stages": ["kokoro"], "vram_gib": 1.0, "switch_in_s": 8, "coexist": ["backend-au"]}}}
     cfg = M.build_cfg(units)
     assert cfg.presets["tts-kokoro-3090"].kind == "media"
-    s = M.ParkState(assign={"par": "amd-block-35b"}, demand={"tts": M.ProductDemand(queued=1)})
+    s = M.ParkState(assign={"par": "backend-b"}, demand={"tts": M.ProductDemand(queued=1)})
     pl = M.plan(cfg, s, 1e4)
     assert pl.target.get("3090") == "tts-kokoro-3090"
 

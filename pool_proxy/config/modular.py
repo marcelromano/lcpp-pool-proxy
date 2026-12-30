@@ -14,15 +14,15 @@ MODES = ("off", "shadow", "active")
 #: Placas logicas padrao do parque (sobrescreviveis em `units.modular.slots`).
 DEFAULT_SLOTS: dict[str, tuple[str, ...]] = {
     "3090": ("u-3090",),
-    "par": ("u-rx", "u-mi50"),
+    "par": ("u-rx", "u-backend-e"),
     "rx": ("u-rx",),
-    "mi50": ("u-mi50",),
+    "backend-e": ("u-backend-e",),
 }
 
 #: Presets NOVOS so' declarados (sem unit/backend): nunca ativados (`declared_only`).
 DEFAULT_EXTRA_PRESETS: dict[str, dict[str, Any]] = {
-    "mi50-27b-low": {"slot": "mi50", "product": "27b", "ctx": 32768, "vram_gib": 15.0,
-                     "declared_only": True, "model": "mi50-27b"},
+    "backend-i": {"slot": "backend-e", "product": "27b", "ctx": 32768, "vram_gib": 15.0,
+                     "declared_only": True, "model": "backend-h"},
 }
 
 #: Combinacoes fora do escopo de decisao (M-sep e' fallback fora do scheduler).

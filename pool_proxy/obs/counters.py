@@ -10,7 +10,7 @@ Este modulo grava um retrato periodico em `<estado>/counters.json` e devolve os 
 subida. Formato (versionado, aditivo — leitor tolerante a campo desconhecido):
 
     {"version": 1, "saved_at": "2026-11-28T12:00:00+00:00",
-     "unit_state_ops": [["amd-block-35b", "save", "ok", 7], ...],
+     "unit_state_ops": [["backend-b", "save", "ok", 7], ...],
      "virtual_slots": {"parks": 3, "restores": 2, ..., "refused": {"host_cap": 1}},
      "metrics": {"virtual_evictions": [...], "virtual_restores": [...], ...},
      "draft_tokens": [["qwen3.6-35b", "amd", 590], ...],

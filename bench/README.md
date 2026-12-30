@@ -10,18 +10,18 @@ Referências: `coord/reestruturacao/DESENHO.md` (§3 árvore, §4.3 `Clock`, §6
 ```
 bench/
   clock.py    VirtualClock: now()/sleep() + advance(dt)
-  cost.py     CostModel: prefill/decode/save/restore e perfis 3090/mi50-27b/mi50-35b
+  cost.py     CostModel: prefill/decode/save/restore e perfis 3090/backend-h/backend-l
   engine.py   FakeEngine: llama-server falso (KV por slot + protocolo de slot)
   harness.py  make_rig(...): N engines falsas + App real + cliente HTTP
   real/       bancada MANUAL (fora do pytest): ckpt.sh, drive-switch.py, rt3090.sh,
-              config-3090-router.yaml, rtmi50.ini (preset das MI50 lido por test_mi50_modes)
+              config-3090-router.yaml, rtmi50.ini (preset das backend-e lido por test_mi50_modes)
 tests/bench/
   test_trace_affinity.py       trace de carga com afinidade de slot (np=2)
   test_low_slot_affinity.py    conversa batch/low multi-turno: mesmo slot, sem prefill repetido (t1890)
   test_concurrency_c2.py       dois clientes simultâneos, duas engines
   test_fence_dirty.py          fence de KV sujo: epoch muda libera, mesma epoch 503
   test_engine_restart.py       engine cai/volta, fence liberado, snapshot preservado
-  test_handoff_3090_mi50.py    prefill na 3090, save/transfer/restore, decode na MI50
+  test_handoff_3090_mi50.py    prefill na 3090, save/transfer/restore, decode na backend-e
 ```
 
 Rodar (de `containers/pool-proxy`, com `aiohttp>=3.11` — ver P-02):
@@ -44,7 +44,7 @@ async def test_meu_cenario(tmp_path):
         tmp_path,
         [                                   # cada spec = 1 engine falsa
             {"name": "3090", "np": 1, "profile": PROFILE_3090_27B},
-            {"name": "mi50", "np": 1, "profile": PROFILE_MI50_27B},
+            {"name": "backend-e", "np": 1, "profile": PROFILE_MI50_27B},
         ],
         settings={"queue_timeout_s": 0.1,   # qualquer campo de settings da config
                   "dirty_wait_s": 0.05},
@@ -52,7 +52,7 @@ async def test_meu_cenario(tmp_path):
     try:
         status, headers, body = await rig.chat([{"role": "user", "content": "oi"}])
         assert status == 200
-        assert headers["X-Pool-Backend"] in {"3090", "mi50"}
+        assert headers["X-Pool-Backend"] in {"3090", "backend-e"}
         assert rig.engines["3090"].chats        # o que a engine recebeu/devolveu
         assert rig.clock.now() > 0              # instante lógico avançou pelo custo
     finally:
@@ -110,8 +110,8 @@ congelaria o estado de um turno anterior.
 ```
 prefill_ms = (tokens - cache_n) / prefill_tps * 1000      # só tokens não cacheados
 decode_ms  = n_predict / decode_tps * 1000
-save_ms    = bytes / save_mbps * 1000                     # 400 MB/s (3090), 180 (MI50)
-restore_ms = bytes / restore_mbps * 1000                  # 250 MB/s (3090), 60 (MI50)
+save_ms    = bytes / save_mbps * 1000                     # 400 MB/s (3090), 180 (backend-e)
+restore_ms = bytes / restore_mbps * 1000                  # 250 MB/s (3090), 60 (backend-e)
 ```
 
 Perfis prontos: `PROFILE_3090_27B`, `PROFILE_MI50_27B`, `PROFILE_MI50_35B` (taxas de

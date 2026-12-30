@@ -58,13 +58,13 @@ def test_redact_cobre_o_traceback_do_parse_error():
     "Authorization: Bearer abc123",
     "authorization: bearer abc123",
     "Authorization:abc123",
-    "x-api-key: abc123",
-    "api-key: abc123",
-    "api_key=abc123&x=1",
+    "x-api-key: ${TEST_SECRET_005}",
+    "api-key: ${TEST_SECRET_005}",
+    "api_key=${TEST_SECRET_005}&x=1",
     "got Bearer tok3n-qualquer in header",
     "chave " + SEGREDO + " vazou",
-    "GET /v1/chat/completions?api_key=abc123 HTTP/1.1",
-    "POST /x?token=abc123&y=2",
+    "GET /v1/chat/completions?api_key=${TEST_SECRET_005} HTTP/1.1",
+    "POST /x?token=${TEST_SECRET_005}&y=2",
 ])
 def test_redact_cobre_as_formas_do_valor(texto):
     out = logredact.redact(texto)
@@ -152,7 +152,7 @@ async def test_pedido_com_authorization_malformado_nao_vaza_no_journal(tmp_path,
             if isinstance(filtro, logredact.RedactFilter):
                 logger.removeFilter(filtro)
     assert not logredact.installed()
-    rig = await make_rig(tmp_path, [{"name": "rtx3090-27b", "np": 2}])
+    rig = await make_rig(tmp_path, [{"name": "backend-au", "np": 2}])
     try:
         assert logredact.installed()        # `App.build()` instalou
         port = int(rig.url.rsplit(":", 1)[1])
@@ -173,7 +173,7 @@ async def test_pedido_com_authorization_malformado_nao_vaza_no_journal(tmp_path,
 
 async def test_cabecalho_bem_formado_nao_e_afetado(tmp_path, caplog):
     """A redacao e' do valor sensivel, nao das linhas de acesso do caminho normal."""
-    rig = await make_rig(tmp_path, [{"name": "rtx3090-27b", "np": 2}])
+    rig = await make_rig(tmp_path, [{"name": "backend-au", "np": 2}])
     try:
         with caplog.at_level(logging.INFO):
             status, headers, _text = await rig.chat([{"role": "user", "content": "oi"}])

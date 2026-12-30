@@ -167,15 +167,15 @@ def test_sem_limite_declarado_o_checkpoint_e_o_de_antes():
 def test_troca_de_setup_nao_manda_sessao_para_placa_com_ctx_insuficiente():
     sched, _park, _clock, _m, _probe = _make_sched()
     # duas placas do MESMO produto (o par do S-AG): uma estreita (2k/slot) e uma larga
-    estreita, larga = sched.boards["amd-block-27b"], sched.boards["rtx3090-27b"]
+    estreita, larga = sched.boards["backend-a"], sched.boards["backend-au"]
     assert (estreita.product, larga.product) == ("27b", "27b")
     estreita.ctx_max = 2048
     rec = sched.vault.ensure("sess-40k", "27b")
     rec.tokens = 40_000
-    rec.board = "amd-block-27b"
-    survivor = sched._switch_survivor(rec, ["amd-block-27b"])
+    rec.board = "backend-a"
+    survivor = sched._switch_survivor(rec, ["backend-a"])
     assert survivor is not None
-    assert survivor.backend == "rtx3090-27b"      # a estreita NAO e' escolhida
+    assert survivor.backend == "backend-au"      # a estreita NAO e' escolhida
 
 
 def test_troca_de_setup_estaciona_quando_o_destino_nao_aceita_a_sessao():
@@ -185,8 +185,8 @@ def test_troca_de_setup_estaciona_quando_o_destino_nao_aceita_a_sessao():
         b.ctx_max = 4096                         # nenhuma placa aceita 40k
     rec = sched.vault.ensure("sess-40k", "27b")
     rec.tokens = 40_000
-    rec.board = "amd-block-27b"
-    assert sched._switch_survivor(rec, ["amd-block-27b"]) is None
+    rec.board = "backend-a"
+    assert sched._switch_survivor(rec, ["backend-a"]) is None
 
 
 # ---------------------------------------------------------------------------
@@ -301,7 +301,7 @@ def _queued(**over) -> QueuedRequest:
 
 def test_ctx_outgrown_e_reconhecido_so_pela_placa_que_serve_o_produto_e_esta_no_ar():
     sched, _park, _clock, _m, _probe = _make_sched()
-    board = sched.boards["rtx3090-27b"]
+    board = sched.boards["backend-au"]
     board.ctx_max = 8192
     q = _queued(prompt_tokens=40000)
     assert sched._ctx_outgrown(board, q) is True
@@ -310,9 +310,9 @@ def test_ctx_outgrown_e_reconhecido_so_pela_placa_que_serve_o_produto_e_esta_no_
     # produto diferente ou placa fora do ar nao geram o motivo novo
     assert sched._ctx_outgrown(board, _queued(product="35b")) is False
     # placa fora do ar (health fail-closed) nao gera `ctx_outgrown`
-    sched.update_board_health("rtx3090-27b", BoardHealthSample(http_ok=False))
-    assert sched.boards["rtx3090-27b"].status == BoardStatus.ABSENT
-    assert sched._ctx_outgrown(sched.boards["rtx3090-27b"], q) is False
+    sched.update_board_health("backend-au", BoardHealthSample(http_ok=False))
+    assert sched.boards["backend-au"].status == BoardStatus.ABSENT
+    assert sched._ctx_outgrown(sched.boards["backend-au"], q) is False
 
 
 # ---------------------------------------------------------------------------
@@ -389,7 +389,7 @@ def test_shadow_publica_custo_do_movimento_sem_executar_nada():
                                            "placement_shadow_max_log": 10})(),
                             clock=iter(range(1000)).__next__)
     linha = planner.compare(product="inkling", tokens=40000, origin="rx-inkling",
-                            target="mi50-inkling", reason="ctx_outgrown", chosen=True,
+                            target="backend-t", reason="ctx_outgrown", chosen=True,
                             blob_bytes=828_000_000, prefill_tps=1184.0,
                             tmpfs_now=6 * 1024 ** 3, tmpfs_cap=20 * 1024 ** 3)
     assert linha["migraria"] is True
@@ -408,7 +408,7 @@ def test_shadow_aponta_estouro_do_tmpfs_como_a_barra_real():
     planner = ShadowPlanner(type("S", (), {"placement_shadow": True,
                                            "placement_shadow_log_every_s": 0,
                                            "placement_shadow_max_log": 10})())
-    linha = planner.compare(product="inkling", tokens=131072, target="rtx3090-inkling",
+    linha = planner.compare(product="inkling", tokens=131072, target="backend-ca",
                             reason="setup_switch", chosen=True,
                             blob_bytes=4_900_000_000, prefill_tps=1282.0,
                             tmpfs_now=19 * 1024 ** 3, tmpfs_cap=20 * 1024 ** 3)
@@ -423,11 +423,11 @@ async def test_despacho_migra_quente_na_hora_quando_o_ctx_estoura_a_placa_de_afi
 
     sched, _park, clock, _m, _p = make_sched(
         "S-AG", scheduler_over={"migration_saturation_wait_s": 5.0, "checkpoint_on_turn": True})
-    # a placa de AFINIDADE (rtx3090-27b) passa a entregar 16k/slot; a outra segue em 131k
-    sched.boards["rtx3090-27b"].ctx_max = 16384
+    # a placa de AFINIDADE (backend-au) passa a entregar 16k/slot; a outra segue em 131k
+    sched.boards["backend-au"].ctx_max = 16384
     l1 = await sched.submit("s1", "27b", 12000, 64)
-    chave = l1.board
-    assert chave == "rtx3090-27b"
+    backend_id = l1.board
+    assert backend_id == "backend-au"
     await sched.complete_turn(l1, 12064)
     l1.release()
     # o mesmo slot ocupado pela afinidade (saturacao) seria o motivo ANTIGO; aqui o pedido e'
@@ -436,7 +436,7 @@ async def test_despacho_migra_quente_na_hora_quando_o_ctx_estoura_a_placa_de_afi
     await __import__("asyncio").sleep(0)
     assert not t.done(), "o pedido de ctx maior nao pode entrar na placa estreita"
     resultado = await t
-    assert resultado.board == "amd-block-27b"
+    assert resultado.board == "backend-a"
     assert resultado.migrated is True
     assert resultado.migration_result.plan.trigger == MigrationTrigger.CTX_OUTGROWN
     resultado.release()

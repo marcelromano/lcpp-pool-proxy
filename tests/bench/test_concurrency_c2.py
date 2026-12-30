@@ -1,6 +1,6 @@
 """Cenário 2 — concorrência c2 (TESTES §4.5 `queue`).
 
-Dois clientes simultâneos contra duas engines (3090 + MI50), np=1 cada. O que se prova:
+Dois clientes simultâneos contra duas engines (3090 + backend-e), np=1 cada. O que se prova:
 
 * o segundo pedido concorrente não espera o primeiro: o pool vê `inflight` e manda o
   outro para a engine livre (distribuição determinística);
@@ -16,7 +16,7 @@ from bench import PROFILE_3090_27B, PROFILE_MI50_27B, make_rig
 async def test_c2_both_clients_are_served_in_parallel(tmp_path):
     rig = await make_rig(tmp_path, [
         {"name": "3090", "np": 1, "profile": PROFILE_3090_27B},
-        {"name": "mi50", "np": 1, "profile": PROFILE_MI50_27B},
+        {"name": "backend-e", "np": 1, "profile": PROFILE_MI50_27B},
     ])
     try:
         first, second = await asyncio.gather(
@@ -25,7 +25,7 @@ async def test_c2_both_clients_are_served_in_parallel(tmp_path):
         )
         assert first[0] == 200 and second[0] == 200
         used = {first[1]["X-Pool-Backend"], second[1]["X-Pool-Backend"]}
-        assert used == {"3090", "mi50"}
+        assert used == {"3090", "backend-e"}
         # ninguém atendido duas vezes na mesma engine; nada ficou inflight/queued
         for engine in rig.engines.values():
             assert len(engine.chats) == 1

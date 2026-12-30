@@ -27,11 +27,11 @@ cache-type-k = q8_0
 cache-type-v = q8_0
 spec-type = draft-mtp
 INI
-systemctl stop nvidia-ik-watchdog; nvidia-ik-recover stop >/dev/null 2>&1; sleep 3
+systemctl stop backend-an; backend-am stop >/dev/null 2>&1; sleep 3
 $B/llama-server --host 0.0.0.0 --port 8014 --models-preset /root/rt.ini --models-max 1 --no-models-autoload --reasoning off > /tmp/rt.log 2>&1 &
 pid=$!
 for i in $(seq 900); do [ -f /tmp/rt.stop ] && break; sleep 1; done
 kill $pid; wait $pid 2>/dev/null
 grep -i -E "slot (save|restore)|error|loaded|unload" /tmp/rt.log | tail -15 | cut -c1-180
-systemctl reset-failed nvidia-ik; nvidia-ik-recover restart >/dev/null 2>&1; systemctl start nvidia-ik-watchdog
-sleep 30; systemctl is-active nvidia-ik nvidia-ik-watchdog
+systemctl reset-failed backend-ae; backend-am restart >/dev/null 2>&1; systemctl start backend-an
+sleep 30; systemctl is-active backend-ae backend-an

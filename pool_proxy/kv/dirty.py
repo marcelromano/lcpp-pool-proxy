@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
+from .. import key_binding
 from ..routing.pool import BackendState, forget_dirty
 from ..routing.request_info import RequestInfo
 
@@ -39,7 +40,8 @@ class DirtyMixin:
                 continue
             privacy = getattr(self, 'kv_privacy', None)
             if (getattr(info, 'no_kv_persist', False) or
-                    (privacy and (privacy.slot(st.cfg.name, k) or privacy.session(self.sessions.sid(info))))):
+                    (privacy and (privacy.slot(st.cfg.name, k) or key_binding.session_private(
+                        privacy, info, self.sessions.sid(info))))):
                 forget_dirty(st, k)
                 log.info("sessao: slot %s privado descartado do slot_dirty em %s", k, st.cfg.name)
                 continue

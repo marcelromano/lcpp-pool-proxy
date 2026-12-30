@@ -19,9 +19,10 @@ RUNNING = ("loaded", "loading", "sleeping")
 
 
 class RouterError(Exception):
-    def __init__(self, message: str, status: int = 0) -> None:
+    def __init__(self, message: str, status: int = 0, body=None) -> None:
         super().__init__(message)
         self.status = status
+        self.body = body
 
 
 class ModelFailed(RouterError):
@@ -58,7 +59,7 @@ class RouterCtl:
                  engine_ids: dict[str, str] | None = None,
                  engine_owners: dict[str, str] | None = None,
                  ledger_namespace: str = "", snapshot_dir: str = "",
-                 kv_privacy=None) -> None:
+                 kv_privacy=None, strata_compat: bool = False) -> None:
         self._session = session_getter
         self.base = base_url.rstrip("/")
         self._headers = headers_fn or (lambda: {})
@@ -76,6 +77,9 @@ class RouterCtl:
         self.ledger_namespace = ledger_namespace or self.base
         self._ledger_scope = hashlib.sha256(self.ledger_namespace.encode()).hexdigest()[:20]
         self.kv_privacy = kv_privacy
+        self.strata_compat = bool(strata_compat)
+        # Strata (flags opt-in): hook de invalidacao de epoch injetado pelo App.
+        self.on_epoch_restart: Callable[[str, str], None] | None = None
 
     def slot_operations_for(self, model: str) -> SlotOperations:
         client = self._slot_operations.get(model)
@@ -86,10 +90,11 @@ class RouterCtl:
             client = self._slot_operations[model] = SlotOperations(
                 db, "router:" + hashlib.sha256(identity.encode()).hexdigest(), timeout_s=self.op_timeout_s,
                 engine_id=self.engine_ids.get(model, ""), engine_owner=self.engine_owners.get(model, ""),
-                endpoint=self.base, model=model)
+                endpoint=self.base, model=model, strata_compat=self.strata_compat)
         client.tier_adapter = self.tiers
         client.kv_privacy = self.kv_privacy
         client.backend = self.ledger_namespace
+        client.on_epoch_restart = self.on_epoch_restart
         return client
 
     def pending_operation_models(self) -> set[str]:
@@ -140,7 +145,7 @@ class RouterCtl:
         except EngineFail as exc:
             raise RouterError(f"{method} {path}: {exc.failure.as_reason()}") from None
         if reply.status >= 300:
-            raise RouterError(f"{method} {path} -> {reply.status}: {reply.text[:300]}", reply.status)
+            raise RouterError(f"{method} {path} -> {reply.status}: {reply.text[:300]}", reply.status, reply.data)
         if not reply.text:
             return {}
         if reply.data is None:

@@ -41,8 +41,8 @@ def test_config_viva_declara_s_mix_como_padrao():
     # o setup vencedor do bench continua sendo o mesmo conjunto de placements da t2168
     placements = {(p.product, p.backend, tuple(p.units)) for p in units.modes["S-MIX"].placements}
     assert placements == {
-        ("27b", "rtx3090-27b", ("u-3090",)),
-        ("35b", "amd-block-35b", ("u-rx", "u-mi50")),
+        ("27b", "backend-au", ("u-3090",)),
+        ("35b", "backend-b", ("u-rx", "u-backend-e")),
     }
 
 
@@ -56,9 +56,9 @@ def test_sync_rotula_o_setup_de_pe_com_default_s_mix():
     sched, park, cfg = make_sched()
     cfg.settings.units.default_mode = "S-MIX"
     router = _router(cfg, park)
-    assert router.sync(running={"rtx3090-27b", "rx-27b"}) == "S-AG"
-    assert router.sync(running={"rtx3090-27b", "amd-block-35b"}) == "S-MIX"
-    assert router.sync(running={"rtx3090-35b", "rx-27b"}) == "S-35N"
+    assert router.sync(running={"backend-au", "rx-27b"}) == "S-AG"
+    assert router.sync(running={"backend-au", "backend-b"}) == "S-MIX"
+    assert router.sync(running={"backend-bx", "rx-27b"}) == "S-35N"
     assert router.sync(running=set()) == "S-MIX"          # nada de pe: default declarado
 
 
@@ -134,8 +134,8 @@ async def test_switch_religa_placement_mantido_que_ficou_failed():
     assert await sched.switch_setup("S-AG", "manual") is True
     assert sched.setup == "S-AG"
     assert ("activate", "rx-27b") in park.events          # antes da t2169: nunca era chamado
-    assert ("deactivate", "rtx3090-35b") in park.events   # a placa que sai continua sendo parada
-    assert ("activate", "rtx3090-27b") in park.events     # e a que entra, ativada
+    assert ("deactivate", "backend-bx") in park.events   # a placa que sai continua sendo parada
+    assert ("activate", "backend-au") in park.events     # e a que entra, ativada
     assert park.ready["rx-27b"] is True                   # o atuador subiu (reset-failed + start)
 
 
@@ -172,4 +172,4 @@ async def test_falha_ao_religar_mantido_nao_derruba_a_troca():
     assert sched.switching is None
     assert ("activate_fail", "rx-27b") in park.events
     # a outra placa do setup entrou normalmente
-    assert ("activate", "rtx3090-27b") in park.events
+    assert ("activate", "backend-au") in park.events

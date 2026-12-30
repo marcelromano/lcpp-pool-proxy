@@ -65,15 +65,15 @@ def cenario(nome):
     sched, park, cfg = make_sched(controls_engines=(nome != "C"))
     sched.units_cfg.default_mode = "S-MIX"
     sched.setup = "S-MIX"
-    for backend in ("amd-block-35b", "rtx3090-27b", "rx-27b", "rtx3090-35b"):
-        park.ready[backend] = not (nome == "C" and backend == "amd-block-35b")
+    for backend in ("backend-b", "backend-au", "rx-27b", "backend-bx"):
+        park.ready[backend] = not (nome == "C" and backend == "backend-b")
     sched._init_boards_for_setup("S-MIX")
     for board in sched.boards.values():
         board.thermal = ThermalState(required=False)
-        fora = nome == "C" and board.backend == "amd-block-35b"
+        fora = nome == "C" and board.backend == "backend-b"
         sched.update_board_health(board.backend, BoardHealthSample(
             http_ok=not fora, engine_on_gpu=not fora, thermal=None))
-    sched.cfg.gpu_queue_sources = {"u-rx": "rx", "u-3090": "cuda", "u-mi50": "mi50"}
+    sched.cfg.gpu_queue_sources = {"u-rx": "rx", "u-3090": "cuda", "u-backend-e": "backend-e"}
     sched.cfg.gpu_window_products = {
         "35b": {"priority": 100, "allow_displace": True, "min_ctx": 262144, "min_np": 2},
         "27b": {"priority": 10}}
@@ -226,7 +226,7 @@ async def test_o_plan_nao_muta_nada(nome):
         poolplan.build(sched, product="35b", tokens=8000, max_tokens=512),
         poolplan.build(sched, product="27b", tokens=100, max_tokens=10),
         poolplan.build(sched, product="35b", setup="S-35N", reason="manual"),
-        poolplan.build(sched, product="35b", backend="amd-block-35b"),
+        poolplan.build(sched, product="35b", backend="backend-b"),
     ):
         assert corpo["dry_run"] is True
     depois = _estado(app, sched)
@@ -296,8 +296,8 @@ async def test_equivalencia_b_janela_segura_ou_troca_o_setup():
     lease = await __import__("asyncio").wait_for(task, timeout=30)
     try:
         assert sched.setup == "S-35N"
-        assert lease.board == "rtx3090-35b"          # a placa que o failover sobe
-        assert ("activate", "rtx3090-35b") in park.events
+        assert lease.board == "backend-bx"          # a placa que o failover sobe
+        assert ("activate", "backend-bx") in park.events
     finally:
         lease.release()
 
@@ -330,7 +330,7 @@ async def test_equivalencia_c_engine_fora_enfileira_e_nao_da_lease():
     assert corpo["candidates"][0]["why"] == "engine_down"
     # a frase da fila diz o motivo REAL da placa (`health_down` = engine fora), nao um
     # "sem vaga" generico: e' o que o operador le e o que o 503 entregaria.
-    assert corpo["admission"]["detail"] == "amd-block-35b:health_down"
+    assert corpo["admission"]["detail"] == "backend-b:health_down"
     task = asyncio.create_task(sched.submit("sessao-C", "35b", 100, 10))
     fila = await _expira_submit(task, sched)
     assert fila, "o submit tinha de estar esperando na fila global"
@@ -346,7 +346,7 @@ async def test_previsao_do_pedido_de_setup_bate_com_o_preflight_real():
     assert corpo["plan"]["action"] == "switch_setup"
     assert corpo["plan"]["to"] == "S-35N" and corpo["plan"]["status"] == 202
     assert sched.preflight_setup_switch("S-35N", "manual")["accepted"] is True
-    # com ticket na 3090 (a troca teria de SUBIR rtx3090-35b): recusa nomeada
+    # com ticket na 3090 (a troca teria de SUBIR backend-bx): recusa nomeada
     queue["u-3090"] = [ticket()]
     await sched.gpu_windows.refresh(force=True)
     corpo = poolplan.build(sched, product="35b", setup="S-35N")
@@ -374,7 +374,7 @@ async def test_volta_por_ociosidade_e_prevista_como_idle_return():
     """
     sched, park, _cfg, queue = cenario("B")
     sched.setup = "S-35N"
-    park.ready["rtx3090-35b"] = True
+    park.ready["backend-bx"] = True
     sched._init_boards_for_setup("S-35N")
     for board in sched.boards.values():
         board.thermal = ThermalState(required=False)
@@ -398,7 +398,7 @@ async def test_volta_por_ociosidade_e_prevista_como_idle_return():
 
 # ------------------------------------------------------------------------------- auth
 async def test_auth_do_plan_e_a_do_stats(monkeypatch):
-    """`client_key_env` setado: sem chave = 401 (como o `/stats`), com chave = 200."""
+    """`client_key_env` setado: sem chave = ${TEST_SECRET_006} (como o `/stats`), com chave = ${TEST_SECRET_007}"""
     monkeypatch.setenv("POOL_CLIENT_KEY_T2876", "s3cr3t")
     sched, _park, cfg, _queue = cenario("A")
     await _reconciliado(sched)
@@ -487,7 +487,7 @@ async def test_placa_nao_reconciliada_tambem_e_409():
     """A outra metade da reconciliacao: placa sem a primeira amostra de saude."""
     sched, _park, _cfg, _queue = cenario("A")
     await _reconciliado(sched)
-    sched.boards["amd-block-35b"].health_reconciled = False
+    sched.boards["backend-b"].health_reconciled = False
     with pytest.raises(PlanUnavailable):
         poolplan.build(sched, product="35b")
     with pytest.raises(UnknownProduct):

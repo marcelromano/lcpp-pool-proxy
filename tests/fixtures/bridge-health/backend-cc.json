@@ -1,16 +1,16 @@
 {
   "backends": {
-    "rtx3090-27b": "nvidia-ik",
-    "rtx3090-27b-long": "nvidia-ik-long",
-    "rtx3090-35b": "nvidia-ik-35b",
-    "rtx3090-inkling": "nvidia-ik-inkling",
-    "rtx3090-inkling-long": "nvidia-ik-inkling-long"
+    "backend-au": "backend-ae",
+    "backend-bw": "backend-aj",
+    "backend-bx": "backend-af",
+    "backend-ca": "backend-ag",
+    "backend-cb": "backend-ai"
   },
   "engines": {
-    "nvidia-ik": {
+    "backend-ae": {
       "active": true,
       "backends": [
-        "rtx3090-27b"
+        "backend-au"
       ],
       "cpu_fallback": false,
       "gpu_compute_pids": [
@@ -41,19 +41,19 @@
       "port": 8001,
       "started_at": 1700000010.0,
       "sub_state": "running",
-      "unit": "nvidia-ik",
+      "unit": "backend-ae",
       "unit_error": null,
       "unit_state": "active",
       "uptime_s": 490.0,
       "vram_error": null,
       "vram_gib": 19.39,
       "vram_proven": true,
-      "vram_source": "nvidia-smi:compute-apps"
+      "vram_source": "backend-ao:compute-apps"
     },
-    "nvidia-ik-35b": {
+    "backend-af": {
       "active": false,
       "backends": [
-        "rtx3090-35b"
+        "backend-bx"
       ],
       "cpu_fallback": null,
       "gpu_compute_pids": [
@@ -84,19 +84,19 @@
       "port": 8001,
       "started_at": null,
       "sub_state": "dead",
-      "unit": "nvidia-ik-35b",
+      "unit": "backend-af",
       "unit_error": null,
       "unit_state": "inactive",
       "uptime_s": null,
       "vram_error": null,
       "vram_gib": 0.0,
       "vram_proven": false,
-      "vram_source": "nvidia-smi:compute-apps"
+      "vram_source": "backend-ao:compute-apps"
     },
-    "nvidia-ik-inkling": {
+    "backend-ag": {
       "active": false,
       "backends": [
-        "rtx3090-inkling"
+        "backend-ca"
       ],
       "cpu_fallback": null,
       "gpu_compute_pids": [
@@ -127,19 +127,19 @@
       "port": 8001,
       "started_at": null,
       "sub_state": "dead",
-      "unit": "nvidia-ik-inkling",
+      "unit": "backend-ag",
       "unit_error": null,
       "unit_state": "inactive",
       "uptime_s": null,
       "vram_error": null,
       "vram_gib": 0.0,
       "vram_proven": false,
-      "vram_source": "nvidia-smi:compute-apps"
+      "vram_source": "backend-ao:compute-apps"
     },
-    "nvidia-ik-inkling-long": {
+    "backend-ai": {
       "active": false,
       "backends": [
-        "rtx3090-inkling-long"
+        "backend-cb"
       ],
       "cpu_fallback": null,
       "gpu_compute_pids": [
@@ -170,19 +170,19 @@
       "port": 8001,
       "started_at": null,
       "sub_state": "dead",
-      "unit": "nvidia-ik-inkling-long",
+      "unit": "backend-ai",
       "unit_error": null,
       "unit_state": "inactive",
       "uptime_s": null,
       "vram_error": null,
       "vram_gib": 0.0,
       "vram_proven": false,
-      "vram_source": "nvidia-smi:compute-apps"
+      "vram_source": "backend-ao:compute-apps"
     },
-    "nvidia-ik-long": {
+    "backend-aj": {
       "active": false,
       "backends": [
-        "rtx3090-27b-long"
+        "backend-bw"
       ],
       "cpu_fallback": null,
       "gpu_compute_pids": [
@@ -213,14 +213,14 @@
       "port": 8001,
       "started_at": null,
       "sub_state": "dead",
-      "unit": "nvidia-ik-long",
+      "unit": "backend-aj",
       "unit_error": null,
       "unit_state": "inactive",
       "uptime_s": null,
       "vram_error": null,
       "vram_gib": 0.0,
       "vram_proven": false,
-      "vram_source": "nvidia-smi:compute-apps"
+      "vram_source": "backend-ao:compute-apps"
     }
   },
   "gpu": {
@@ -262,6 +262,6 @@
   "ok": true,
   "readonly": true,
   "schema": 1,
-  "source": "rtx3090-health-bridge",
+  "source": "backend-by",
   "ts": 1700000500.0
 }

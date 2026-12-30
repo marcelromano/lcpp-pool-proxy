@@ -13,7 +13,7 @@ One process, one systemd unit.
 # containers/pool-proxy/deploy/pool-proxy.service (trimmed)
 [Service]
 Type=exec
-EnvironmentFile=/etc/servico.env
+EnvironmentFile=/etc/example/env-01.conf
 ExecStart=/opt/pool-proxy/.venv/bin/python -m pool_proxy -c /opt/pool-proxy/deploy/config.yaml
 WorkingDirectory=/opt/pool-proxy
 Restart=on-failure
@@ -154,9 +154,9 @@ POST /pool/resume  {"backend":"big-board"}
 ### Discarding vault snapshots by backend / engine identity (F-523/t2653)
 
 ```
-POST /pool/vault/purge {"backend":"amd-block-35b"}                       # dry-run: lists
-POST /pool/vault/purge {"backend":"amd-block-35b","dry_run":false}      # executes
-POST /pool/vault/purge {"backend":"amd-block-35b","state_layout":"ss-…"}  # only stale ones
+POST /pool/vault/purge {"backend":"backend-b"}                       # dry-run: lists
+POST /pool/vault/purge {"backend":"backend-b","dry_run":false}      # executes
+POST /pool/vault/purge {"backend":"backend-b","state_layout":"ss-…"}  # only stale ones
 POST /pool/vault/purge {"older_than":"6h","dry_run":false}              # only the idle ones
 POST /pool/vault/purge {"state_layout":"ss-…","older_than":"30m","dry_run":false}  # both
 ```
@@ -196,7 +196,7 @@ orphan sweep; there was no way to say "discard only this backend's blobs".
   `pool_scheduler_vault_evictions_total{reason="purge"}`. Freed bytes:
   `pool_scheduler_vault_purge_bytes_total`. Last request:
   `/stats.scheduler.vault.purge`.
-- Engine promotion (u-hip-35b §5f.4) uses it between the drain and the restart; wrapper:
+- Engine promotion (backend-ch §5f.4) uses it between the drain and the restart; wrapper:
   `scripts/deploy/vault-purge.sh` (`--apply` to execute, dry-run by default; `--older-than 6h`
   for the age axis).
 
@@ -258,7 +258,7 @@ that moves the park.
 
 ```
 GET /pool/plan?product=35b                       # o que aconteceria se eu pedisse 35b agora
-GET /pool/plan?product=35b&backend=amd-block-35b  # so' essa placa
+GET /pool/plan?product=35b&backend=backend-b  # so' essa placa
 GET /pool/plan?product=35b&setup=S-35N            # o que aconteceria se eu pedisse a troca
 GET /pool/plan?product=35b&tokens=32000&max_tokens=512
 Authorization: Bearer $POOL_CLIENT_KEY           # a MESMA chave do /stats (client_key_env)
@@ -384,7 +384,7 @@ down cleanly.
 | `pool_shadow_ticks_total{shadow}`, `pool_shadow_decisions_total{shadow}`, `pool_shadow_blocked_by_total{shadow,reason}` | t2824: the third state between "does not run" and "runs and decides" — `ticks` are evaluated cycles, `decisions_since_boot` are the ones that would have changed something (real eviction, migration, switch), and the histogram says **why** every other tick did not. `configured=1`, `ticks>0`, `decisions=0` for 72 h is an item in the `pool-proxy-gate` (with the modal reason); the same block is in `/stats.scheduler.shadows`. |
 | `pool_shadow_would_refuse_total{shadow="kv_value"}` | t2824: sessions the `admit_floor` would refuse (`P(continue) x P(return)` below the threshold) — the cheapest leaf of the value policy (do not promote what does not come back), until now invisible. |
 | `pool_board_kv_evictions_total{backend}` | t2824: **cumulative** KV evictions per board (`BoardState.evicted_lru`: engine unified eviction + slot rebinding). Until now this counter only existed as a 300 s window delta, so the load detector's third signal could be structurally zero for days without appearing on any panel. |
-| `pool_scheduler_virtual_*`, `pool_virtual_reconcile_pending`, `pool_virtual_slots_view_timeout_total`, `pool_scheduler_vault_*` | sessions above `np`: parks, restores, refusals, pending reconciliation, vault pressure. `pool_scheduler_virtual_eviction{result="discarded",reason="empty"}` (t2520) = the engine had already emptied that slot (`kv_vazio`): released without a save, no refusal. |
+| `pool_scheduler_virtual_*`, `pool_virtual_reconcile_pending`, `pool_virtual_slots_view_timeout_total`, `pool_scheduler_vault_*` | sessions above `np`: parks, restores, refusals, pending reconciliation, vault pressure. `pool_scheduler_virtual_evictions_total{result="discarded",reason="empty"}` (t2520) = the engine had already emptied that slot (`kv_vazio`): released without a save, no refusal. |
 | `pool_unit_state_ops_total{op="save",result="empty"}` | t2520: the save was **not attempted** because `/slots` said the slot is empty. Distinct from `refused:…` (which is an alert): nothing was lost, there was nothing to save. |
 | `pool_scheduler_vault_saves_total{result,reason}` | every attempt to save resident KV: `result="refused",reason="engine"` is the engine rejecting the save (ENOSPC or terminal failure — the `save_recusado` of 30/11); `no_space` is the tmpfs guard, `precheck` the pool refusing before the POST, `envelope`/`transport` the wire failures. Persistent across restarts. |
 | `pool_kv_lost_total{reason}` | KV the pool **lost** (not attempted), by reason — the single series the hourly alert reads (F-415/t2519#8). `save_recusado` = the engine refused the save, `host_cap` = admission refused the victim at the vault cap, `park_failed` = the park did not complete after the POST; `no_victim`/`no_kv_persist`/`no_space`/`too_large`/`victim_busy`/`other` complete the taxonomy (closed label set). Persistent across restarts. |

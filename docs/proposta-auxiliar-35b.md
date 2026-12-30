@@ -16,11 +16,11 @@ desenho, o diff pronto para o dono aplicar, o número esperado e como medir a ac
 
 ## Problema medido (01/12, 05:03–05:35Z, control-host)
 
-O pool estava em **S-MIX** (27B na 3090, `rtx3090-27b` `np=2`; 35B no par AMD,
-`amd-block-35b` `np=3`) com 2 workers no 27B, 2 no 35B e a coordenação do Hermes fazendo
+O pool estava em **S-MIX** (27B na 3090, `backend-au` `np=2`; 35B no par AMD,
+`backend-b` `np=3`) com 2 workers no 27B, 2 no 35B e a coordenação do Hermes fazendo
 **chamadas de aprovação "smart"** (curtas, ~560–2 000 tokens) **no 27B**:
 
-- 27B: `idle LRU eviction backend=rtx3090-27b` a cada 10–20 s, 14 `scheduler_migrated` e
+- 27B: `idle LRU eviction backend=backend-au` a cada 10–20 s, 14 `scheduler_migrated` e
   80 `scheduler_affinity` em 90 min, save de ~280 MB por troca (KV 34 816 B/token);
 - 35B: 4–5 sessões trocando entre os 3 slots (despejo para o cofre a cada 10–40 s);
 - `POST /v1/chat/completions` de 05:05:17 terminando **500 às 05:08:47** (3,5 min) — o
@@ -50,7 +50,7 @@ settings:
     products:
       "35b":
         ctx_min: 262144
-        prefer: [u-hip-35b]
+        prefer: [backend-ch]
         models: [qwen3.6-35b-mhip, local/aux]   # t2523/F-421: alias -> produto 35b
         # t2523/F-421: fora do S-MIX (S-AG/S-35N) o alias é servido no 27B em vez de 503.
         # Um passo só: não troca setup, não mexe em sessão — e o cliente não precisa repetir.
@@ -104,18 +104,19 @@ que o item 2a desta tarefa (vítima mais barata) tem dentro do 27B, sem precisar
 
 ## Como medir a aceitação (quando/se for aplicado)
 
-1. `pool_scheduler_virtual_eviction{backend="rtx3090-27b",result!="discarded"}` e
+1. `pool_scheduler_virtual_evictions_total{backend="backend-au",result!="discarded"}` e
    `/stats.scheduler.virtual_slots.stats.parks` **antes/depois** na mesma janela de 2 h:
    esperado cair para perto de 0 com 2 sessões de worker residentes.
-2. `pool_route_decisions_total` por backend: `rtx3090-27b` deixa de receber as auxiliares;
-   `amd-block-35b` ganha a fatia (é o rótulo que o painel já agrega).
+2. `pool_route_decisions_total` por backend: `backend-au` deixa de receber as auxiliares;
+   `backend-b` ganha a fatia (é o rótulo que o painel já agrega).
 3. `pool_scheduler_product_fallbacks_total{product="35b",fallback="27b"}`: com a config
-   aplicada, deve ficar **0 no S-MIX** (35B montado) e contar 1 por chamada auxiliar nos
+   aplicada, deve ficar **0 no example-setup-a** (35B montado) e contar 1 por chamada auxiliar nos
    setups onde o 35B não está (o 503 que o cliente antes via). É o número que diz se o
    fallback foi exercitado por indisponibilidade real e não por config errada.
-3. Latência p95 das auxiliares (`pool_http_request_duration_seconds{route="/v1/chat/completions"}`)
+4. Latência p95 das auxiliares (`pool_request_duration_seconds{route="/v1/chat/completions"}`)
+   e taxa de requisições (`pool_http_requests_total{route="/v1/chat/completions"}`)
    e `X-Pool-Backend` da resposta: 35B na maioria, sem 503.
-4. `/stats.scheduler.vault.saves` do 35B não deve crescer na mesma proporção: as auxiliares
+5. `/stats.scheduler.vault.saves` do 35B não deve crescer na mesma proporção: as auxiliares
    são one-shots (`min_park_tokens`) e o 35B tem slot livre.
 
 ## Riscos e mitigação

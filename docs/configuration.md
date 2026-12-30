@@ -48,7 +48,9 @@ backends:
     vision: true
 ```
 
-`config.example.yaml` is a working starting point with the most common blocks commented out.
+`config.example.yaml` is a minimal valid example: two direct engines, a few routing settings
+and one commented router backend. Optional blocks (`units`, `scheduler`, `vault`, `stt`,
+`embed`, `media`, `testjobs`) are not shown there; see the sections below for each of them.
 
 ---
 
@@ -101,6 +103,21 @@ backends:
 | `no_slot_save` | `[]` | Models without a slot-save path: skip `/slots`, save and restore for them. |
 | `nontext_modes`, `nontext_idle_s` | `[]`, `0` | Optional return from a non-text mode to the default mode after idleness. |
 
+### Compatibilidade opt-in com engine Strata (por backend)
+
+Um backend hibrido (Strata) convive com backends llama.cpp. Cada opcao abaixo e' por backend e
+nasce desligada: com todas no default o comportamento e' identico ao de antes, e cada recusa e'
+explicita (sem fallback silencioso).
+
+| Key | Default | Meaning |
+|---|---|---|
+| `strata_dialect` | `false` | `engine.strata_dialect`: quando `/apply-template` responde 404, o probe e a contagem do handoff usam `POST /tokenize` nativo com `messages` (`count`/`tokens`). |
+| `health_readiness_path` | `""` | `health.readiness_path`: le readiness de outro caminho (ex.: `/pool/readiness`) e classifica o 200 por `loaded`/`stage`; vazio mantem `/health`. |
+| `health_loaded_field` | `""` | `health.loaded_field`: campo booleano do 200 de `/health`; `false` vira `loading` em vez de `ok`. Ocioso (`loaded:false`) mantem o backend saudavel/roteavel e nao expira; vazio desliga. |
+| `slotops_strata_compat` | `false` | `slotops.strata_compat`: `condemned` vira terminal fracassado (nunca sucesso), `400/501 kind=unsupported` (inclusive capability 501) vira `no_slot_save` e `erase` recusado (400/501) vira `erase_unsupported` (log + `pool_erase_unsupported_total`, sem contar apagado; marca privada e slot seguem reusaveis, sem fence); envelope estrito segue igual. |
+| `prefill_completion_path` | `"/completion"` | `prefill.completion_path`: `/v1/completions` manda `max_tokens: 0` (e `prompt`/`cache_prompt`) no prefill do handoff/swap35; default mantem o corpo llama. |
+| `state_contract_require_published` | `false` | `state_contract.require_published`: exige `state_contract` em `/props` e `/slot-operations`; ausente/parcial recusa handoff/vault em vez de cair em LEGACY (Strata). |
+
 ### `mode_policy` (per router backend)
 
 Controls *when* a router-mode backend may swap model sets. The short version: swap when the
@@ -152,7 +169,7 @@ flight.
 
 A política preserva a afinidade quando o KV residente paga a espera estimada, com margem `qwen4_affinity_hysteresis_s`; a retenção de KV residente pode prevalecer sobre afinidade expirada/TTL enquanto o slot segue admissível. Quando turnos de mesma prioridade disputam os últimos slots físicos, `qwen4_pressure_balance` também permite priorizar cache residente ou hint de snapshot/cofre; a espera fria acima de `batch_max_wait_boost_s` impede ultrapassagem indefinida. O hint não autoriza reutilização por si só: dispatch valida identidade, layout/versão e cache real. `virtual_slots.min_park_tokens` controla descarte de KV curto.
 
-`settings.units.scheduler.virtual_slots` permite mais sessões lógicas que slots físicos por meio de estacionar/restaurar KV. No caminho v4, snapshots compatíveis ficam no cofre e são restaurados sob demanda; limites, backends/produtos, tamanho mínimo, throughput e falha fechada são controlados pelos campos na tabela abaixo. Para o arranjo Qwen4 S-Q4, a configuração versionada em `deploy/config-t2318-combined.yaml` restringe a política aos backends `amd-block-q4` e `rtx3090-q4` e ao produto `qwen4`. A flag geral mantém default desligado: habilitação em produção depende da configuração/deploy vigente.
+`settings.units.scheduler.virtual_slots` permite mais sessões lógicas que slots físicos por meio de estacionar/restaurar KV. No caminho v4, snapshots compatíveis ficam no cofre e são restaurados sob demanda; limites, backends/produtos, tamanho mínimo, throughput e falha fechada são controlados pelos campos na tabela abaixo. Para o arranjo Qwen4 S-Q4, a configuração versionada em `deploy/config-t2318-combined.yaml` restringe a política aos backends `backend-d` e `backend-cd` e ao produto `qwen4`. A flag geral mantém default desligado: habilitação em produção depende da configuração/deploy vigente.
 
 ## `settings` — health and startup
 
@@ -212,13 +229,19 @@ A política preserva a afinidade quando o KV residente paga a espera estimada, c
 | `schema_normalize` | `true` | Repair tool/response JSON Schemas before forwarding. `false` = one-key rollback. |
 | `schema_minmax_cap` | `1000` | Clamp for `minItems`/`maxItems` style bounds the engine cannot convert. |
 | `model_body_defaults` | `{}` | Per-model body defaults injected with `setdefault` (client always wins). |
-| `client_key_env` | `""` | Name of the env var holding the bearer key clients must present. Empty = no client auth. |
+| `client_key_env` | `""` | Name of the env var holding the bearer key clients must present. Empty = no client auth on most routes; `/pool/media/*` refuses with `403` instead (F-1139). |
 | `nontext_enabled` | `false` | Enable `/v1/embeddings` and `/v1/ocr` proxying. |
 | `nontext_routes` | `{}` | Route → upstream configuration for non-text products. |
 | `nontext_wait_s`, `nontext_max_queue` | `600`, `32` | Wait and queue bounds for non-text work. |
 | `contention_handoff` | `false` | Enable the hot/contention handoff (keeps a conversation on its slot). |
 | `contention_disable_file` | `<state>/contention.disabled` | File kill switch for it; its presence disables the feature. |
 | `contention_slot_sticky` | `true` | Next turn inherits the conversation's slot instead of the LRU slot. |
+
+With `settings.media.enabled: true`, set `client_key_env` to a real environment variable:
+all five `/pool/media/*` routes use the client key and fail closed with
+`403` with an explicit JSON error while it is empty. The other `/pool/*` routes keep
+their own handler keys, and `/pool/plan` keeps the client key. See the
+[authentication-by-route table](../SECURITY.md#authentication-by-route).
 
 ## `settings` — cold handoff (27B shape)
 
@@ -324,7 +347,7 @@ proxy.
 | `enabled` | `false` | The pool owns the unit. Requires `client_key_env`, `units`+`scheduler`+`actuator`, the unit in `gpu_queue_sources` and the testjob credential — the same infrastructure as the STT sidecar. |
 | `name` | `bge-m3` | Product name in the `X-Pool-Embed-Backend` header and `/stats.embed`. |
 | `url`, `host`, `unit`, `service` | `""`, `""`, `u-3090`, `bge-m3-embed-nvidia` | Endpoint and identity of the sidecar. The service must be a unit of its own (never an engine: the actuator would stop the 27B). |
-| `companion` | `rtx3090-27b` | Pool backend that shares the board; with it in flight the request waits/refuses (`busy`). |
+| `companion` | `backend-au` | Pool backend that shares the board; with it in flight the request waits/refuses (`busy`). |
 | `setups` | `["S-MIX"]` | Setups in which the embedder may run. |
 | `ready_s`, `inference_s`, `idle_s` | `20`, `15`, `300` | Startup wait (GGUF load), per-request upstream timeout, and idle unload. |
 | `wait_s` | `20` | Short queue while the unit **loads** (`0` = do not wait). Requests arriving during a load share a single `start`. |
@@ -608,7 +631,7 @@ afirmando que o slot não tem KV (evicção do `--cache-ram`, restore que não r
 troca de epoch). Antes isso era tratado como "sem leitura" e o despejo tentava salvar o slot
 vazio: journal `sem_tokens (kv_vazio: …)` a cada troca de slot do 27B e, no caminho do despejo,
 `park_failed` → 503 num pedido que só precisava seguir frio. Agora o slot é liberado sem save
-(`pool_scheduler_virtual_eviction{result="discarded",reason="empty"}`,
+(`pool_scheduler_virtual_evictions_total{result="discarded",reason="empty"}`,
 `/stats.scheduler.virtual_slots.stats.discarded_empty`) e o `/slots` conhecido-vazio **não** entra
 mais no fallback do registro. A leitura só acontece com `min_park_tokens > 0`; com `0` (rollback)
 o caminho é o anterior (sem `/slots` no despejo).
@@ -629,7 +652,7 @@ longa mantida no slot.
 | `max_park_bytes` | `3.5 GiB` | Largest single snapshot the policy will park. |
 | `min_park_tokens` | `4096` | Vítima abaixo disso **não** é estacionada: o slot é liberado sem save (one-shots do Hermes: ~560 tokens → ~200 MB de arquivo cada por causa do overhead fixo de 188,5 MiB do 35B). Desde a t2509 #2 o número comparado é o KV **real** do slot (lido do `/slots`), não o estimado do pedido; sem leitura confiável vale o registro do cofre. `0` desliga; tokens desconhecidos (0) não são descartados. Desde a t2520 o `kv_vazio` (engine afirmando slot vazio) também libera sem save. |
 | `restore_mbps` / `save_mbps` | `950` / `1030` | Measured throughput used for admission decisions. |
-| `profile` | `""` | Speed profile (`amd_pair`, `3090`, `mi50`, `cross`); empty = `amd_pair`. |
+| `profile` | `""` | Speed profile (`amd_pair`, `3090`, `backend-e`, `cross`); empty = `amd_pair`. |
 | `kv_bytes_per_token` | `0` | `0` = derive from the product shape. |
 | `backends` / `products` | `[]` | Restrict the policy (empty = all). |
 | `refuse_on_save_failure` | `true` | A failed park is a refusal, not a silent KV loss. |
@@ -697,7 +720,7 @@ Every feature that touches a hot path has a config-level switch:
      marcadores, são à mão. -->
 ## Referência de chaves (gerada do schema)
 
-Esta seção é **gerada** de `pool_proxy/config/schema.py` por `tools/gen_config_docs.py --write`: 43 dataclasses, 679 chaves, na ordem em que o módulo as declara. O caminho no YAML é o do bloco (o `Config` é a raiz); chave fora desta lista **reprova no boot** (o parser é estrito). As tabelas por assunto acima continuam sendo a leitura recomendada — aqui está a garantia de que nenhuma chave ficou sem descrição.
+Esta seção é **gerada** de `pool_proxy/config/schema.py` por `tools/gen_config_docs.py --write`: 46 dataclasses, 712 chaves, na ordem em que o módulo as declara. O caminho no YAML é o do bloco (o `Config` é a raiz); chave fora desta lista **reprova no boot** (o parser é estrito). As tabelas por assunto acima continuam sendo a leitura recomendada — aqui está a garantia de que nenhuma chave ficou sem descrição.
 
 ### `Config`
 
@@ -728,7 +751,7 @@ Politica de troca de modo de um backend em router mode (tempos em segundos).
 | `drain_timeout_s` | `float` | `120` | espera pelos pedidos em voo antes de abortar a troca |
 | `switch_timeout_s` | `float` | `120` | espera maxima de um pedido por modelo indisponivel |
 | `load_timeout_s` | `float` | `300` | Parâmetro de `load_timeout_s` no contexto: Politica de troca de modo de um backend em router mode (tempos em segundos). |
-| `unload_timeout_s` | `float` | `180` | MI50: stop-timeout do preset = 120 |
+| `unload_timeout_s` | `float` | `180` | backend-e: stop-timeout do preset = 120 |
 | `op_timeout_s` | `float` | `60` | timeout HTTP das chamadas de gerencia e de slot save/restore |
 | `poll_s` | `float` | `0.5` | Parâmetro de `poll_s` no contexto: Politica de troca de modo de um backend em router mode (tempos em segundos). |
 | `eval_interval_s` | `float` | `5` | Parâmetro de `eval_interval_s` no contexto: Politica de troca de modo de um backend em router mode (tempos em segundos). |
@@ -784,45 +807,52 @@ Caminho no YAML: `backends[]`
 | `handoff_model` | `str` | `''` | destino router: modelo canonico (secao do preset) que recebe o handoff |
 | `handoff_preset` | `dict[str, str]` | `{}` | destino router: opcoes que o preset do modelo deve declarar (cache-type-k, cache-type-v, kv-unified...) |
 | `handoff_require_descriptor` | `bool` | `false` | t2916: exige que as DUAS pontas do handoff publiquem `state_layout_descriptor` em #: `/props.state_contract` e que os campos de geometria/preset batam (`arch`, `kv_unified`, #: `n_seq_max`, `rs_seq`, `rs_replay` e o par de tipos de KV por camada). Comparado ANTES do #: save/POST: divergir da' `state_layout_descriptor_mismatch(<campo>)` em `X-Pool-Reason` em #: vez de um restore que o engine recusa depois do prefill pago. #: `True` SO' onde as duas pontas declaram o MESMO perfil especulativo (`draft-mtp`): sem MTP #: o descritor nao tem `rs_*` (o `state_layout` cai em LEGACY) e a comparacao recusaria um par #: que hoje funciona (o caso do 27B/35B). Default `False` = comportamento anterior. |
-| `handoff_engine_identity` | `str` | `'off'` | t2616/C10: a identidade do handoff (`model_path`, `ctx_slot`/`np` e o sha256 do GGUF) #: sai da CONFIG hoje (`units.endpoint_facts`). Duas copias do mesmo arquivo em paths #: diferentes — ou dois quants de forma identica — passam no gate e o restore carrega KV #: alheio. Valores: #: `off` — comportamento anterior (identidade so' da config); #: `prefer` — usa o que a engine PROVA em `/props` quando ela publica `model_path` e o #: ctx/slot real; sem prova, cai na config; #: `require` — fail-closed: sem `model_path` do engine igual ao da config e sem ctx/slot #: real >= o configurado, `endpoint_facts` devolve `None` (migracao/restore #: recusados com motivo, em vez de restaurar KV no modelo errado). |
+| `handoff_engine_identity` | `str` | `'off'` | t2616/C10: a identidade do handoff (`model_path`, `ctx_slot`/`np` e o sha256 do GGUF) #: sai da CONFIG hoje (`units.endpoint_facts`). Duas copias do mesmo arquivo em paths #: diferentes — ou dois quants de forma identica — passam no gate e o restore carrega KV alheio. Valores: #: `off` — comportamento anterior (identidade so' da config); #: `prefer` — usa o que a engine PROVA em `/props` quando ela publica `model_path` e o #: ctx/slot real; sem prova, cai na config; #: `require` — fail-closed: sem `model_path` do engine igual ao da config e sem ctx/slot #: real >= o configurado, `endpoint_facts` devolve `None` (migracao/restore #: recusados com motivo, em vez de restaurar KV no modelo errado). |
+| `strata_dialect` | `bool` | `false` | engine.strata_dialect: /apply-template 404 usa /tokenize nativo de chat (Strata), OFF por padrao |
+| `health_readiness_path` | `str` | `''` | health.readiness_path: GET alternativo (ex.: /pool/readiness), vazio = /health |
+| `health_loaded_field` | `str` | `''` | health.loaded_field: campo booleano do 200 (false = loading), vazio = desligado |
+| `slotops_strata_compat` | `bool` | `false` | slotops.strata_compat: condemned=failed, 400/501 unsupported=no_slot_save e erase recusado=erase_unsupported |
+| `prefill_completion_path` | `str` | `'/completion'` | prefill.completion_path: /completion ou /v1/completions |
+| `state_contract_require_published` | `bool` | `false` | state_contract.require_published: exige contrato em /props e /slot-operations |
+| `engine_kind` | `str` | `''` | engine.kind: ""/"fork" (llama.cpp) ou "strata" (hibrida: exige contrato publicado; handoff so entre o mesmo kind) |
 
 ### `Handoff35`
 
 Caminho no YAML: `settings.handoff_35b`
 
-Handoff do 35B: prefill na 3090 (engine de troca) -> decode no mi50-35b.
+Handoff do 35B: prefill na 3090 (engine de troca) -> decode no backend-l.
 
 | Chave | Tipo | Default | Descrição semântica |
 |---|---|---|---|
-| `enabled` | `bool` | `false` | Parâmetro de `enabled` no contexto: Handoff do 35B: prefill na 3090 (engine de troca) -> decode no mi50-35b. |
+| `enabled` | `bool` | `false` | Parâmetro de `enabled` no contexto: Handoff do 35B: prefill na 3090 (engine de troca) -> decode no backend-l. |
 | `models` | `list[str]` | `['qwen3.6-35b', 'batch/35b']` | aliases do cliente que disparam o handoff (o gate exige o modelo 35B) |
-| `router_model` | `str` | `'mi50-35b'` | nome canonico do destino no router |
+| `router_model` | `str` | `'backend-l'` | nome canonico do destino no router |
 | `min_tokens` | `int` | `64000` | gate: prompt estimado/exato |
-| `max_cached_tokens` | `int` | `8192` | cache util no MI50: acima disto nao vale a troca |
-| `source` | `str` | `'rtx3090-27b'` | backend que cede a placa (parado com dreno) |
-| `target` | `str` | `'mi50-router'` | backend que decodifica |
-| `ctl_url` | `str` | `'http://192.0.2.1:8017'` | prefill35-ctl no LXC rtx3090-host |
-| `ctl_key_env` | `str` | `'POOL_KEY_PREFILL35'` | Parâmetro de `ctl_key_env` no contexto: Handoff do 35B: prefill na 3090 (engine de troca) -> decode no mi50-35b. |
-| `ctl_timeout_s` | `float` | `120` | Parâmetro de `ctl_timeout_s` no contexto: Handoff do 35B: prefill na 3090 (engine de troca) -> decode no mi50-35b. |
+| `max_cached_tokens` | `int` | `8192` | cache util no backend-e: acima disto nao vale a troca |
+| `source` | `str` | `'backend-au'` | backend que cede a placa (parado com dreno) |
+| `target` | `str` | `'backend-u'` | backend que decodifica |
+| `ctl_url` | `str` | `'http://192.0.2.1:8017'` | prefill35-ctl no LXC backend-bz |
+| `ctl_key_env` | `str` | `'POOL_KEY_PREFILL35'` | Parâmetro de `ctl_key_env` no contexto: Handoff do 35B: prefill na 3090 (engine de troca) -> decode no backend-l. |
+| `ctl_timeout_s` | `float` | `120` | Parâmetro de `ctl_timeout_s` no contexto: Handoff do 35B: prefill na 3090 (engine de troca) -> decode no backend-l. |
 | `open_timeout_s` | `float` | `300` | stop 27B + load 35B (~13 s medidos; folga p/ VRAM fria) |
 | `close_timeout_s` | `float` | `300` | stop 35B + volta do 27B + prova POST |
 | `lease_timeout_s` | `float` | `150` | troca de modo m27->m35 no router |
-| `reconcile_timeout_s` | `float` | `20` | Parâmetro de `reconcile_timeout_s` no contexto: Handoff do 35B: prefill na 3090 (engine de troca) -> decode no mi50-35b. |
-| `tokens_timeout_s` | `float` | `120` | Parâmetro de `tokens_timeout_s` no contexto: Handoff do 35B: prefill na 3090 (engine de troca) -> decode no mi50-35b. |
+| `reconcile_timeout_s` | `float` | `20` | Parâmetro de `reconcile_timeout_s` no contexto: Handoff do 35B: prefill na 3090 (engine de troca) -> decode no backend-l. |
+| `tokens_timeout_s` | `float` | `120` | Parâmetro de `tokens_timeout_s` no contexto: Handoff do 35B: prefill na 3090 (engine de troca) -> decode no backend-l. |
 | `stage_timeout_s` | `float` | `180` | chamadas de slot/capacidade |
 | `open_ttl_s` | `float` | `900` | TTL da janela no ctl (sem heartbeat => 27B volta) |
 | `hold_wait_s` | `float` | `90` | fila curta dos pedidos 27B durante a janela |
 | `health_interval_s` | `float` | `30` | /state do ctl (janela orfa, readiness) |
 | `engine_id` | `str` | `'prefill35-3090'` | --slot-operation-engine-id do engine de prefill |
-| `engine_owner` | `str` | `'proxy'` | Parâmetro de `engine_owner` no contexto: Handoff do 35B: prefill na 3090 (engine de troca) -> decode no mi50-35b. |
-| `source_np` | `int` | `2` | Parâmetro de `source_np` no contexto: Handoff do 35B: prefill na 3090 (engine de troca) -> decode no mi50-35b. |
-| `target_np` | `int` | `2` | Parâmetro de `target_np` no contexto: Handoff do 35B: prefill na 3090 (engine de troca) -> decode no mi50-35b. |
+| `engine_owner` | `str` | `'proxy'` | Parâmetro de `engine_owner` no contexto: Handoff do 35B: prefill na 3090 (engine de troca) -> decode no backend-l. |
+| `source_np` | `int` | `2` | Parâmetro de `source_np` no contexto: Handoff do 35B: prefill na 3090 (engine de troca) -> decode no backend-l. |
+| `target_np` | `int` | `2` | Parâmetro de `target_np` no contexto: Handoff do 35B: prefill na 3090 (engine de troca) -> decode no backend-l. |
 | `source_ctx_slot` | `int` | `131072` | ctx/slot do engine de prefill (-c 262144 -np 2) |
-| `expected_preset` | `dict[str, str]` | `{'cache-type-k': 'q8_0', 'cache-type-v': 'q8_0'}` | Parâmetro de `expected_preset` no contexto: Handoff do 35B: prefill na 3090 (engine de troca) -> decode no mi50-35b. |
+| `expected_preset` | `dict[str, str]` | `{'cache-type-k': 'q8_0', 'cache-type-v': 'q8_0'}` | Parâmetro de `expected_preset` no contexto: Handoff do 35B: prefill na 3090 (engine de troca) -> decode no backend-l. |
 | `prefills_tps` | `float` | `1800` | prefill medido do 35B na 3090 (t1520: 1797-2426 t/s) |
-| `prefill_margin` | `float` | `1.6` | Parâmetro de `prefill_margin` no contexto: Handoff do 35B: prefill na 3090 (engine de troca) -> decode no mi50-35b. |
-| `stage_overhead_s` | `float` | `90` | Parâmetro de `stage_overhead_s` no contexto: Handoff do 35B: prefill na 3090 (engine de troca) -> decode no mi50-35b. |
-| `ledger_dir` | `str` | `state_path('slot-operations')` | Parâmetro de `ledger_dir` no contexto: Handoff do 35B: prefill na 3090 (engine de troca) -> decode no mi50-35b. |
+| `prefill_margin` | `float` | `1.6` | Parâmetro de `prefill_margin` no contexto: Handoff do 35B: prefill na 3090 (engine de troca) -> decode no backend-l. |
+| `stage_overhead_s` | `float` | `90` | Parâmetro de `stage_overhead_s` no contexto: Handoff do 35B: prefill na 3090 (engine de troca) -> decode no backend-l. |
+| `ledger_dir` | `str` | `state_path('slot-operations')` | Parâmetro de `ledger_dir` no contexto: Handoff do 35B: prefill na 3090 (engine de troca) -> decode no backend-l. |
 
 ### `TestJobsPolicy`
 
@@ -863,7 +893,7 @@ Placa vista pelo escalonador: quais backends a compoem e como o lease e guardado
 | `vram_cache_s` | `float` | `30` | Parâmetro de `vram_cache_s` no contexto: Placa vista pelo escalonador: quais backends a compoem e como o lease e guardado. |
 | `cpu_weight` | `int` | `0` | D6: >0 tenta systemd-run --scope -p CPUWeight=N; senao nice |
 | `cpu_max_inflight` | `int` | `1` | 1 job de CPU por placa (nao roubar prefill de varios) |
-| `allow_gpu_jobs` | `bool` | `false` | t1767: executor co-localizado com a placa (mi50-host/rtx3090-host). Sem ele o pool no control-host nao tem # como rodar um job de GPU (t1762 §5.1): `allow_gpu_jobs` so pode ser true com executor. |
+| `allow_gpu_jobs` | `bool` | `false` | t1767: executor co-localizado com a placa (backend-r/backend-bz). Sem ele o pool no control-host nao tem # como rodar um job de GPU (t1762 §5.1): `allow_gpu_jobs` so pode ser true com executor. |
 | `executor_url` | `str` | `''` | ex.: http://192.0.2.1:8110 (so IP interno) |
 | `executor_job_root` | `str` | `''` | allowlist do comando NO CT da placa (mesma regra do job_root) |
 | `executor_timeout_s` | `float` | `10` | teto por chamada HTTP ao executor |
@@ -1028,6 +1058,7 @@ t2503/F-298: indice **duravel** do cofre, reusando a tabela `snapshot_index`.
 | Chave | Tipo | Default | Descrição semântica |
 |---|---|---|---|
 | `enabled` | `bool` | `false` | Parâmetro de `enabled` no contexto: t2503/F-298: indice **duravel** do cofre, reusando a tabela `snapshot_index`. |
+| `location` | `bool` | `false` | G19 (OFF) |
 | `history` | `bool` | `true` | Parâmetro de `history` no contexto: t2503/F-298: indice **duravel** do cofre, reusando a tabela `snapshot_index`. |
 | `dir` | `str` | `''` | vazio = `<estado>/vault-index` |
 | `max_rows` | `int` | `20000` | teto de linhas do historico (poda as mais velhas) |
@@ -1078,7 +1109,7 @@ t2503/F-298: rebaixamento do cofre para o tier frio (plugin, flag OFF).
 | `codec_last_n` | `int` | `512` | Parâmetro de `codec_last_n` no contexto: t2503/F-298: rebaixamento do cofre para o tier frio (plugin, flag OFF). |
 | `codec_verbatim_blocks` | `list[str]` | `[]` | t2735/P2b: blocos **inteiros** protegidos em q8_0, independentes da posicao. Formato #: `"camada:k\|v"` (as duas pontas da camada com `"camada"`). O rabo do prompt ja' e' #: coberto por `codec_last_n`; o KV do draft MTP nao tem posicao propria no stream, entao #: a protecao dele e' por bloco. Default vazio (nada muda em relacao ao t2734). |
 | `codec_recurrent` | `str` | `'none'` | t2735/P2b: codec do **estado recorrente** (GDN) — 72,8 MB por copia no 35B, 4 copias #: no blob (payload + 3 checkpoints de contexto) = 60 % do arquivo. `none` (default) = #: bytes crus; `bf16` = metade dos bytes no F32 (NMSE ~2,8e-6 medido; e' arredondamento #: de mantissa). Exige o kernel nativo (`pool_proxy/tqkern.c`) ou numpy; sem os dois o #: codec **nao** e' aplicado (a cauda fica crua, nada quebra). #: t2759: vale tambem com `codec: none` — o envelope **cru** (codec id 0) leva so' o #: recorrente, com as linhas q8_0 atravessando verbatim. E' a combinacao aprovada por #: margem na t2753 (2,491x no 35B contra 1,664x do corte puro); rollback = `none`. |
-| `codec_checkpoints` | `str` | `'all'` | t2738: quantos checkpoints de contexto (`SCKP`) do apendice o frio retem. `all` #: (default) = comportamento de hoje; `last` = so' o de maior `pos_max`. Cada checkpoint #: carrega uma copia inteira do estado recorrente (72,8 MB no 35B; 36,4 MB com `bf16`), #: e o blob real do 35B tem 3 deles = 218,4 MB (45 %) de epochs proximos do mesmo prompt. #: t2741: `last` **nao exige codec**. Com `codec: none` o corte vira `trim_checkpoints`: #: copia de bytes do apendice (485,6 -> 340,0 MB no 35B, 1,4281x) sem recomprimir linha #: nenhuma, logo sem `codec_laps` e sem o erro que compoe a partir da 4a volta (t2738 #: §3.2/§5). Com codec ligado o mesmo corte viaja dentro do envelope `KVQC`. #: t2759: com `codec_recurrent: bf16` (envelope cru) o corte tambem viaja no envelope — #: na pratica os dois passos se somam numa chave so'. |
+| `codec_checkpoints` | `str` | `'all'` | t2738: `SCKP` retidos: `all` (default) ou `last` (maior `pos_max`; sem codec vira #: `trim_checkpoints`, sem recompressao; com `codec_recurrent: bf16` (t2759) vai no envelope). |
 
 ### `VaultRetentionCfg`
 
@@ -1159,7 +1190,7 @@ G4b/t2299: N sessoes acima de `np` (sessoes virtuais), DESLIGADO por padrao.
 | `max_park_bytes` | `int` | `3758096384` | Teto por sessao despejada (0 = sem teto). Default = pior caso medido do 35B: o slot #: cheio (262 144 tokens) tem 3 433 MiB de snapshot (`188,5 MiB + 12 980 B/token`) e #: volta em ~3,8 s (~950 MB/s); 3,5 GiB = 3 758 096 384 B cobrem o teto com folga. |
 | `restore_mbps` | `float` | `950` | medido no par AMD (J1/t2311); 0 = perfil abaixo |
 | `save_mbps` | `float` | `1030` | medido no par AMD (J1/t2311) |
-| `profile` | `str` | `''` | "amd_pair" \| "3090" \| "mi50" \| "cross" (vazio = amd_pair) |
+| `profile` | `str` | `''` | "amd_pair" \| "3090" \| "backend-e" \| "cross" (vazio = amd_pair) |
 | `kv_bytes_per_token` | `int` | `0` | 0 = forma do produto (35B/27B) |
 | `backends` | `list[str]` | `[]` | vazio = todas as placas |
 | `products` | `list[str]` | `[]` | vazio = todos os produtos |
@@ -1176,16 +1207,16 @@ G4b/t2299: N sessoes acima de `np` (sessoes virtuais), DESLIGADO por padrao.
 
 Caminho no YAML: `settings.units.scheduler.health_bridges[]`
 
-Uma ponte HTTP read-only de saude (R1c/t2156): rx-host :8010 e rtx3090-host :8011.
+Uma ponte HTTP read-only de saude (R1c/t2156): rx-host :8010 e backend-bz :8011.
 
 | Chave | Tipo | Default | Descrição semântica |
 |---|---|---|---|
-| `url` | `str` | `''` | Parâmetro de `url` no contexto: Uma ponte HTTP read-only de saude (R1c/t2156): rx-host :8010 e rtx3090-host :8011. |
-| `engines` | `dict[str, str]` | `{}` | Parâmetro de `engines` no contexto: Uma ponte HTTP read-only de saude (R1c/t2156): rx-host :8010 e rtx3090-host :8011. |
-| `timeout_s` | `float` | `2` | Parâmetro de `timeout_s` no contexto: Uma ponte HTTP read-only de saude (R1c/t2156): rx-host :8010 e rtx3090-host :8011. |
-| `max_age_s` | `float` | `10` | Parâmetro de `max_age_s` no contexto: Uma ponte HTTP read-only de saude (R1c/t2156): rx-host :8010 e rtx3090-host :8011. |
-| `expected_uuid` | `str` | `''` | Parâmetro de `expected_uuid` no contexto: Uma ponte HTTP read-only de saude (R1c/t2156): rx-host :8010 e rtx3090-host :8011. |
-| `min_vram_gib` | `float` | `0.5` | Parâmetro de `min_vram_gib` no contexto: Uma ponte HTTP read-only de saude (R1c/t2156): rx-host :8010 e rtx3090-host :8011. |
+| `url` | `str` | `''` | Parâmetro de `url` no contexto: Uma ponte HTTP read-only de saude (R1c/t2156): rx-host :8010 e backend-bz :8011. |
+| `engines` | `dict[str, str]` | `{}` | Parâmetro de `engines` no contexto: Uma ponte HTTP read-only de saude (R1c/t2156): rx-host :8010 e backend-bz :8011. |
+| `timeout_s` | `float` | `2` | Parâmetro de `timeout_s` no contexto: Uma ponte HTTP read-only de saude (R1c/t2156): rx-host :8010 e backend-bz :8011. |
+| `max_age_s` | `float` | `10` | Parâmetro de `max_age_s` no contexto: Uma ponte HTTP read-only de saude (R1c/t2156): rx-host :8010 e backend-bz :8011. |
+| `expected_uuid` | `str` | `''` | Parâmetro de `expected_uuid` no contexto: Uma ponte HTTP read-only de saude (R1c/t2156): rx-host :8010 e backend-bz :8011. |
+| `min_vram_gib` | `float` | `0.5` | Parâmetro de `min_vram_gib` no contexto: Uma ponte HTTP read-only de saude (R1c/t2156): rx-host :8010 e backend-bz :8011. |
 | `absent_after` | `int` | `DEFAULT_BRIDGE_ABSENT_AFTER` | Amostras **sem prova** seguidas para marcar a placa `absent` (>=1; 1 = sem histerese). |
 | `absent_hold_s` | `float` | `DEFAULT_BRIDGE_ABSENT_HOLD_S` | Teto de tempo (s) que a ultima amostra boa pode ser mantida viva enquanto o streak #: de falhas nao fecha. Curto de proposito: histerese e' ponte, nao mascara. |
 
@@ -1207,6 +1238,7 @@ Escalonador global por sessao, estado das placas e migracao any-to-any (R0).
 | `batch_max_wait_boost_s` | `float` | `30` | Parâmetro de `batch_max_wait_boost_s` no contexto: Escalonador global por sessao, estado das placas e migracao any-to-any (R0). |
 | `max_consecutive_interactive` | `int` | `4` | Parâmetro de `max_consecutive_interactive` no contexto: Escalonador global por sessao, estado das placas e migracao any-to-any (R0). |
 | `migration_saturation_wait_s` | `float` | `5` | Parâmetro de `migration_saturation_wait_s` no contexto: Escalonador global por sessao, estado das placas e migracao any-to-any (R0). |
+| `migration_econ` | `dict` | `{}` | MIGRACAO-KV: decisao migrar x recomputar x esperar (`scheduler/migrate_econ.py`). #: Vazio/`mode: off` = comportamento atual. `shadow` so' registra no request-log. |
 | `qwen4_pressure_balance` | `bool` | `false` | Parâmetro de `qwen4_pressure_balance` no contexto: Escalonador global por sessao, estado das placas e migracao any-to-any (R0). |
 | `qwen4_observed_decode` | `bool` | `false` | F-943: use observed output size for pressure only, never for context admission. |
 | `qwen4_agentic_queue_s` | `float` | `0` | F-943: opt-in bounded queue budget for Qwen4 AGENTIC_BATCH (0 = legacy). |
@@ -1216,6 +1248,9 @@ Escalonador global por sessao, estado das placas e migracao any-to-any (R0).
 | `allow_cold_fallback` | `bool` | `true` | Parâmetro de `allow_cold_fallback` no contexto: Escalonador global por sessao, estado das placas e migracao any-to-any (R0). |
 | `checkpoint_on_turn` | `bool` | `true` | Parâmetro de `checkpoint_on_turn` no contexto: Escalonador global por sessao, estado das placas e migracao any-to-any (R0). |
 | `checkpoint_limits` | `dict[str, dict]` | `{}` | t2616/C8: teto/intervalo do checkpoint pos-turno **por produto** — #: `{produto: {max_bytes, min_interval_s}}`. `checkpoint_on_turn: true` grava um save #: COMPLETO por turno (`scheduler/vault.py::complete_turn`); num slot de 131k do Inkling o #: blob e' 2,4–4,6 GiB, e o tmpfs do `/kvslots` tem 32 GiB compartilhados — um punhado de #: turnos enche o cofre (o ENOSPC de 30/11). Com o teto, o checkpoint e' PULADO com log e #: contador (`scheduler_vault_saves{result="refused",reason="precheck"}`): o KV segue em #: VRAM e o proximo despejo/troca de setup salva de novo, como antes do turno. #: `min_interval_s` limita a frequencia do save completo (0 = todo turno). |
+| `checkpoint_defer_busy` | `bool` | `false` | Politica 1 (T5, OFF): adia o save do turno com fila/vizinho na placa |
+| `checkpoint_defer_max_s` | `float` | `60` | Teto (s) sem copia sob vizinho/fila (0 = salva sempre) |
+| `checkpoint_idle_delay_s` | `float` | `0` | Prazo (s) sem novo uso com a placa ociosa (0 = imediato) |
 | `require_engine_on_gpu` | `bool` | `true` | Parâmetro de `require_engine_on_gpu` no contexto: Escalonador global por sessao, estado das placas e migracao any-to-any (R0). |
 | `health_fail_closed` | `bool` | `false` | Parâmetro de `health_fail_closed` no contexto: Escalonador global por sessao, estado das placas e migracao any-to-any (R0). |
 | `rx_thermal_gate` | `bool` | `true` | Parâmetro de `rx_thermal_gate` no contexto: Escalonador global por sessao, estado das placas e migracao any-to-any (R0). |
@@ -1301,7 +1336,7 @@ Um PERFIL da troca automatica de setup por demanda (t2198/P1; lista na t2317).
 | `flap_cooldown_s` | `float` | `0` | Parâmetro de `flap_cooldown_s` no contexto: Um PERFIL da troca automatica de setup por demanda (t2198/P1; lista na t2317). |
 | `extra_setups` | `list[str]` | `[]` | t2839: setups ALEM do par (`back_setup`/`setup`) de onde este perfil pode ser #: acordado. Serve a cadeia de presets do MESMO produto: com o parque no `S-INK-35` #: (preset padrao do Inkling) um pedido grande precisa montar o `S-INK-LONG` direto — #: sem isto o `_decide` so age a partir do `back_setup` (S-MIX) e o pedido leva 503. #: Vazio = comportamento anterior (so' o par). |
 | `back_prev` | `bool` | `false` | t2839: a VOLTA devolve o parque ao setup de onde este perfil foi montado, quando ele #: for um dos `extra_setups` (ex.: de `S-INK-35` para `S-INK-LONG` e de volta ao #: `S-INK-35`, nao ao `S-MIX`): sem isso, cada turno pequeno depois de um longo pagaria #: DUAS trocas. `False` = sempre o `back_setup` (comportamento anterior). #: (t2840: quando a montagem foi no `fallback_setup`, a volta por `back_prev` continua #: sendo o `back_setup` — o fallback e' alternativa de entrada, nao degrau de preset.) |
-| `fallback_setup` | `str` | `''` | t2840 (F-522): setup ALTERNATIVO de ENTRADA, usado quando o `setup` principal nao pode #: subir AGORA — a placa dele esta' cercada por uma janela `gpu-run` (o #: `switch_setup(blocked_starts)` recusa o start e o pedido levava 503, medido em 07/12) — #: e o perfil continua dono da volta (`back_setup`). Diferente de `setup` (que decide o #: par de setups do perfil): o fallback e' um destino a mais, com o mesmo produto e o #: mesmo `back_setup`; a volta por `idle_s`/`on-demand-back` vale igual nos dois. #: #: Medido (t2840 §3): o `S-INK-35` (Inkling na 3090) e' o setup de menor latencia por #: turno, mas depende da 3090; o `S-INK-MI50-AUX` (Inkling na MI50 + 27B na 3090) serve #: o mesmo produto quando a 3090 esta' cercada, ao custo de ctx/slot menor (32 768) e #: decode ~2,5x menor. Vazio = comportamento anterior (uma opcao, so' o `setup`). #: #: Compoe com a cadeia de presets da t2839: `fallback_setup` = "a placa do `setup` esta' #: cercada, sirva o MESMO produto na outra placa"; `extra_setups`/`back_prev` = "o MESMO #: produto tem outro degrau de contexto e a volta devolve o degrau de origem". Um pedido #: grande com a 3090 cercada usa o fallback (entrada) e, quando a 3090 voltar, a escada de #: presets segue valendo dentro do produto. |
+| `fallback_setup` | `str` | `''` | t2840 (F-522): setup ALTERNATIVO de ENTRADA quando a placa do `setup` esta' cercada #: por janela `gpu-run`; mesmo produto/`back_setup`, volta por `idle_s`/`on-demand-back`. #: Vazio = comportamento anterior (so' o `setup`); compoe com `extra_setups`/`back_prev` #: da t2839 (o fallback e' alternativa de entrada, nao degrau de preset). |
 | `entry_min_switch_interval_s` | `float` | `-1` | ---- fila-pool-switch (09/12): alavancas do tempo de troca, todas opt-in ---------- #: Piso so' da ENTRADA no setup sob demanda, contado do fim da troca anterior. `-1` = #: usa `min_switch_interval_s` (comportamento anterior). Medido 09/12 19:20-19:24: a #: volta `on-demand-back` (35B) terminou e o pedido de Qwen4 esperou 280 s pelo piso de #: 300 s; a VOLTA continua com o piso cheio (protege a producao), a ENTRADA nao. |
 | `retry_after_estimate` | `bool` | `false` | `Retry-After` ESTIMADO (piso/cooldown que falta + mediana das trocas de entrada #: medidas neste processo, ou `switch_estimate_s` sem medida), limitado a #: [`retry_after_min_s`, `retry_after_s`] — o cooldown de flapping continua vencendo. #: `False` = o numero fixo `retry_after_s` (comportamento anterior). |
 | `retry_after_min_s` | `float` | `15` | Parâmetro de `retry_after_min_s` no contexto: Um PERFIL da troca automatica de setup por demanda (t2198/P1; lista na t2317). |
@@ -1438,7 +1473,7 @@ Sidecar STT na GPU do companheiro, sob demanda (t2437/t2441).
 | `enabled` | `bool` | `false` | Parâmetro de `enabled` no contexto: Sidecar STT na GPU do companheiro, sob demanda (t2437/t2441). |
 | `url` | `str` | `''` | Parâmetro de `url` no contexto: Sidecar STT na GPU do companheiro, sob demanda (t2437/t2441). |
 | `unit` | `str` | `'u-3090'` | Parâmetro de `unit` no contexto: Sidecar STT na GPU do companheiro, sob demanda (t2437/t2441). |
-| `companion` | `str` | `'rtx3090-27b'` | Parâmetro de `companion` no contexto: Sidecar STT na GPU do companheiro, sob demanda (t2437/t2441). |
+| `companion` | `str` | `'backend-au'` | Parâmetro de `companion` no contexto: Sidecar STT na GPU do companheiro, sob demanda (t2437/t2441). |
 | `host` | `str` | `''` | Parâmetro de `host` no contexto: Sidecar STT na GPU do companheiro, sob demanda (t2437/t2441). |
 | `service` | `str` | `'whisper-turbo'` | Parâmetro de `service` no contexto: Sidecar STT na GPU do companheiro, sob demanda (t2437/t2441). |
 | `setups` | `list[str]` | `['S-MIX']` | Parâmetro de `setups` no contexto: Sidecar STT na GPU do companheiro, sob demanda (t2437/t2441). |
@@ -1453,11 +1488,11 @@ Sidecar STT na GPU do companheiro, sob demanda (t2437/t2441).
 | `idle_policy` | `str` | `'idle'` | t2471/D-02 (F-184): TTL do sidecar quente por POLITICA. `idle` = t2441 (derruba # depois de `idle_s` sem pedido). `window` = mantem quente ate' a janela `gpu-run` # pedir a unidade (e' a janela que precisa da VRAM, nao a ociosidade), com `idle_max_s` # como teto absoluto de seguranca. Em ambos os casos o `fence` (troca de setup, stop) # continua derrubando o sidecar na hora. |
 | `idle_max_s` | `float` | `1800` | Parâmetro de `idle_max_s` no contexto: Sidecar STT na GPU do companheiro, sob demanda (t2437/t2441). |
 | `name` | `str` | `''` | t2474: nome da perna na cadeia (`X-Pool-STT-Backend` e `/stats.stt.chain`). Vazio = # o nome do servico. A perna primaria precisa continuar respondendo `whisper-turbo` # enquanto houver cliente lendo o header. |
-| `probe_url` | `str` | `''` | t2474: PORTAO DA PLACA da perna (default desligado = comportamento da t2437..t2471). # A MI50 do mi50-host divide os 16 GiB com o 35B do rx-host: a perna so' sobe se a ponte # read-only publicar `vram_free_mib >= min_free_mib` e `junction_c < max_junction_c` # (e o vigia de juncao sem alerta). Leitura ausente/ilegivel = `gate_unknown` # (fail-closed): a cadeia responde pela proxima perna / CPU. |
+| `probe_url` | `str` | `''` | t2474: PORTAO DA PLACA da perna (default desligado = comportamento da t2437..t2471). # A backend-e do backend-r divide os 16 GiB com o 35B do rx-host: a perna so' sobe se a ponte # read-only publicar `vram_free_mib >= min_free_mib` e `junction_c < max_junction_c` # (e o vigia de juncao sem alerta). Leitura ausente/ilegivel = `gate_unknown` # (fail-closed): a cadeia responde pela proxima perna / CPU. |
 | `min_free_mib` | `int` | `0` | Parâmetro de `min_free_mib` no contexto: Sidecar STT na GPU do companheiro, sob demanda (t2437/t2441). |
 | `min_free_inflight_mib` | `int` | `0` | t2474: piso de VRAM livre EM VOO (com o sidecar quente). E' outro numero: o piso de #: subida vale ANTES de carregar o modelo (~2 GiB de delta, t2467/t2474); em voo o que #: precisa sobrar e' a reserva do VIZINHO (o 35B). 0 = sem piso em voo. |
 | `max_junction_c` | `float` | `0` | Parâmetro de `max_junction_c` no contexto: Sidecar STT na GPU do companheiro, sob demanda (t2437/t2441). |
-| `warm_min_free_mib` | `int` | `0` | t2480/F-219: ALERTA de VRAM do COMPANHEIRO com este sidecar quente (MiB; 0 = off). #: E' o mesmo numero da unit do sidecar (`WHISPER_MIN_FREE_MIB=4096` no rtx3090-host): com o #: sidecar quente ja' consumindo ~2 GiB, abaixo disso o proximo `start` falharia e o 27B #: pode estar a caminho do OOM. So' observa (`pool_stt_leg_warm_vram_low` + warning): nao #: derruba nada — quem derruba o sidecar em voo e' o `min_free_inflight_mib`. |
+| `warm_min_free_mib` | `int` | `0` | t2480/F-219: ALERTA de VRAM do COMPANHEIRO com este sidecar quente (MiB; 0 = off). #: E' o mesmo numero da unit do sidecar (`WHISPER_MIN_FREE_MIB=4096` no backend-bz): com o #: sidecar quente ja' consumindo ~2 GiB, abaixo disso o proximo `start` falharia e o 27B #: pode estar a caminho do OOM. So' observa (`pool_stt_leg_warm_vram_low` + warning): nao #: derruba nada — quem derruba o sidecar em voo e' o `min_free_inflight_mib`. |
 | `adopt_warm` | `bool` | `false` | t2474: adota um sidecar de TERCEIRO que ja' responde `/health` (staging/medicao ou #: unit gerida fora do pool): nao sobe/derruba, so' usa (com o veto de juncao e o piso #: em voo). `false` (default) = o pool e' o dono do sidecar e reconcilia parando antes. |
 
 ### `SttCfg`
@@ -1473,8 +1508,8 @@ Caminho no YAML: `settings.stt`
 | `max_file_bytes` | `int` | `25 * 1024 ** 2` | Parâmetro de `max_file_bytes` no contexto: Configuração do pool-proxy |
 | `max_requests` | `int` | `4` | Parâmetro de `max_requests` no contexto: Configuração do pool-proxy |
 | `on_demand` | [`SttOnDemandCfg`](#sttondemandcfg) | `SttOnDemandCfg()` | Parâmetro de `on_demand` no contexto: Configuração do pool-proxy |
-| `backup` | `list[SttOnDemandCfg]` | `[]` | t2474: cadeia de pernas de GPU tentadas DEPOIS de `on_demand`, na ordem declarada # (ex.: `whisper-turbo-mi50` na MI50 do mi50-host). A proxima perna so' e' tentada quando # a anterior recusa/esta' indisponivel; o CPU (`cpu_url`) e' o piso e o hedge (t2447) # dispara a perna da CPU quando TODAS as pernas de GPU recusam. |
-| `one_engine` | `bool` | `true` | t2474: regra do dono (29/11) — nunca 3090 e MI50 com o whisper ligado ao mesmo # tempo. `true` (default) faz a perna que vai subir derrubar as outras (`stop`) e # recusar (`exclusive`) se alguma estiver com pedido em voo. `false` so' para medicao # de duas pernas simultaneas. |
+| `backup` | `list[SttOnDemandCfg]` | `[]` | t2474: cadeia de pernas de GPU tentadas DEPOIS de `on_demand`, na ordem declarada # (ex.: `whisper-turbo-backend-e` na backend-e do backend-r). A proxima perna so' e' tentada quando # a anterior recusa/esta' indisponivel; o CPU (`cpu_url`) e' o piso e o hedge (t2447) # dispara a perna da CPU quando TODAS as pernas de GPU recusam. |
+| `one_engine` | `bool` | `true` | t2474: regra do dono (29/11) — nunca 3090 e backend-e com o whisper ligado ao mesmo # tempo. `true` (default) faz a perna que vai subir derrubar as outras (`stop`) e # recusar (`exclusive`) se alguma estiver com pedido em voo. `false` so' para medicao # de duas pernas simultaneas. |
 
 ### `EmbedOnDemandCfg`
 
@@ -1491,7 +1526,7 @@ Embedder (BGE-M3) sob demanda numa placa — t2654.
 | `unit` | `str` | `'u-3090'` | Parâmetro de `unit` no contexto: Embedder (BGE-M3) sob demanda numa placa — t2654. |
 | `service` | `str` | `'bge-m3-embed-nvidia'` | Parâmetro de `service` no contexto: Embedder (BGE-M3) sob demanda numa placa — t2654. |
 | `device` | `str` | `'gpu'` | `gpu` empresta a placa do companheiro (`window`/`busy`/VRAM valem); `cpu` (t2831) nao toca placa nenhuma. |
-| `companion` | `str` | `'rtx3090-27b'` | Backend do pool que divide a placa: com ele em voo o pedido espera/recusa (vazio em `cpu`). |
+| `companion` | `str` | `'backend-au'` | Backend do pool que divide a placa: com ele em voo o pedido espera/recusa (vazio em `cpu`). |
 | `setups` | `list[str]` | `['S-MIX']` | Setups em que a unit pode rodar (`[]` = sem gate de setup). |
 | `idle_s` | `float` | `300` | TTL do embedder quente sem pedido (politica `idle`). |
 | `ready_s` | `float` | `20` | Prazo para a unit responder `/health` depois do `start` (carga do GGUF na 3090). |
@@ -1611,8 +1646,50 @@ Caminho no YAML: `settings.media`
 | `action_timeout_s` | `float` | `90` | Teto de cada `engine-ctl unit <acao>`. |
 | `command` | `list[str]` | `['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', '{host}', 'unit', '{action}', '{unit}']` | argv do atuador (mesmo formato de `units.actuator.command`). |
 | `cards` | `dict[str, int]` | `{}` | VRAM utilizavel por placa (MiB) para o lease; ausente = preset de `media/presets.py`. |
-| `backends` | `dict[str, MediaBackendCfg]` | `{}` | chave = nome |
+| `backends` | `dict[str, MediaBackendCfg]` | `{}` | nome do backend usado como chave |
 | `products` | `dict[str, MediaProductCfg]` | `{}` | Parâmetro de `products` no contexto: Configuração do pool-proxy |
+
+### `PdLimitsCfg`
+
+Caminho no YAML: `settings.pd.limites.<chave>`
+
+| Chave | Tipo | Default | Descrição semântica |
+|---|---|---|---|
+| `n_batch` | `int` | `0` | n_batch da engine (0 = sem fonte) |
+| `n_ubatch` | `int` | `0` | n_ubatch da engine (1 <= ubatch <= batch) |
+
+### `PdCfg`
+
+Caminho no YAML: `settings.pd`
+
+Bloco `/pd` (teto de prompt no lote misto); default desligado.
+
+| Chave | Tipo | Default | Descrição semântica |
+|---|---|---|---|
+| `enabled` | `bool` | `false` | kill switch de boot; false = zero chamadas /pd |
+| `kill_file` | `str` | `state_path('pd.disabled')` | kill switch runtime |
+| `tick_s` | `float` | `1` | intervalo do laco por backend (s) |
+| `timeout_s` | `float` | `0.8` | prazo por chamada GET/POST /pd (s) |
+| `recheck_s` | `float` | `300` | reteste de engine sem suporte (s) |
+| `max_prompt_tok` | `int` | `0` | teto configuravel; 0 = so' o espaco do lote |
+| `limites` | `dict[str, PdLimitsCfg]` | `{}` | por backend |
+| `lote_models` | `dict[str, str]` | `{}` | modelo -> classe |
+| `share` | `dict[str, int]` | `{}` | classe -> share 0..95 (default 0) |
+| `mode` | `str` | `'off'` | share automatico: off\|on\|auto |
+| `share_on` | `int` | `25` | share aplicado em mode on/auto (0..95) |
+| `min_prefill_tokens` | `int` | `4096` | piso de prefill longo (mode auto) |
+| `min_dwell_s` | `float` | `15` | tempo minimo ligado antes de desligar (mode auto) |
+| `cooldown_s` | `float` | `10` | espera minima entre toggles (mode auto) |
+| `http_timeout_s` | `float \| None` | `null` | timeout do POST /pd do share; None = timeout_s |
+
+### `PrivacyCfg`
+
+Caminho no YAML: `settings.privacy`
+
+| Chave | Tipo | Default | Descrição semântica |
+|---|---|---|---|
+| `purge_refused_by_session_header` | `bool` | `false` | P-012: recusa antes da fila com x-session-id explicito purga/marca sob esse id |
+| `key_binding` | `str` | `'off'` | P-014: sessao vinculada a chave do cliente (off\|transition\|strict; strict exige client_key_env e pk1/k1) |
 
 ### `Settings`
 
@@ -1620,6 +1697,8 @@ Caminho no YAML: `settings`
 
 | Chave | Tipo | Default | Descrição semântica |
 |---|---|---|---|
+| `privacy` | [`PrivacyCfg`](#privacycfg) | `PrivacyCfg()` | Parâmetro de `privacy` no contexto: Configuração do pool-proxy |
+| `pd` | [`PdCfg`](#pdcfg) | `PdCfg()` | bloco /pd (default desligado) |
 | `stt` | [`SttCfg`](#sttcfg) | `SttCfg()` | Parâmetro de `stt` no contexto: Configuração do pool-proxy |
 | `embed` | [`EmbedCfg`](#embedcfg) | `EmbedCfg()` | Parâmetro de `embed` no contexto: Configuração do pool-proxy |
 | `media` | [`MediaCfg`](#mediacfg) | `MediaCfg()` | F-106: produtos de midia (TTS/STT/ComfyUI) sob demanda. Default desligado. |
@@ -1716,10 +1795,10 @@ Caminho no YAML: `settings`
 | `low_handoff` | `bool` | `false` | faixa low: prefill do que falta na origem do handoff (3090), decode no destino |
 | `low_handoff_min_tokens` | `int` | `8192` | Parâmetro de `low_handoff_min_tokens` no contexto: Configuração do pool-proxy |
 | `low_handoff_est_factor` | `float` | `1` | estimativa sem tokenizar sai 30-40% abaixo do real em contexto de agente |
-| `low_handoff_wait_s` | `float` | `0` | espera a origem ociosa (turnos low na 3090 duram segundos; prefill frio nas MI50, minutos) # tokens a prefillar no destino (estimativa - estado restauravel) para valer |
+| `low_handoff_wait_s` | `float` | `0` | espera a origem ociosa (turnos low na 3090 duram segundos; prefill frio nas backend-e, minutos) |
 | `low_session_min_free_bytes` | `int` | `2 * 1024 ** 3` | folga minima no tmpfs antes de salvar (LEGADO: ver min_free_bytes) |
 | `min_free_bytes` | `int` | `0` | t2509 #7 (sugestao #7 da t2501): a folga do tmpfs em UM lugar. `0` = nao declarada: #: o valor sai de `units.scheduler.vault.min_free_bytes` (quando difere do default) ou #: de `low_session_min_free_bytes` (nome legado) e, sem nenhum dos dois, do default de #: 2 GiB — a resolucao mora em `kv/snapshot.py::min_free_bytes` e aparece no #: `/stats.scheduler.vault.floor` com a chave que decidiu (`source`). Vale para todo #: escritor de snapshot (cofre e sessoes da faixa low): antes eram dois numeros com o #: mesmo significado e a divergencia encheu o tmpfs na t2154. |
-| `low_session_save_from` | `list[str]` | `[]` | backends cujo save e seguro (MI50 split tensor: assert t43) |
+| `low_session_save_from` | `list[str]` | `[]` | backends cujo save e seguro (backend-e split tensor: assert t43) |
 | `low_wait_s` | `float` | `1800` | espera maxima de um pedido low por um vao (inclui janelas de GPU) |
 | `low_poll_s` | `float` | `2` | Parâmetro de `low_poll_s` no contexto: Configuração do pool-proxy |
 | `dirty_wait_s` | `float` | `120` | t1856: backpressure de KV sujo. Em vez de 503 imediato ("dirty snapshot unavailable; resident KV # preserved"), o pedido espera o writer/save terminar e o slot exclusivo sair, ate `dirty_wait_s`. # 0 = comportamento antigo (503 imediato). Vale para: `no exclusively owned low slot`, save em # andamento (postsave/writer pos-resposta) e writer pendente/fence de slot sujo. |
@@ -1727,9 +1806,9 @@ Caminho no YAML: `settings`
 | `fence_epoch_exit` | `bool` | `true` | t1856: saida do fence quando a engine/epoch provou reinicio (o KV residente ja foi perdido). # Registra a perda (WARNING com sid/slot/tokens), preserva snapshot anterior em disco e devolve o # backend ao roteamento. false = fence ate reconciliacao explicita (comportamento t1628 puro). |
 | `schema_normalize` | `bool` | `true` | t1526: reparo dos JSON Schemas de tools/response_format antes do forward (caminho unico). # `schema_normalize: false` desliga tudo (rollback de 1 linha, sem trocar codigo). |
 | `schema_minmax_cap` | `int` | `1000` | teto medido: maxItems 1000 ok, 2000 = 400 do conversor |
-| `model_body_defaults` | `dict[str, dict[str, object]]` | `{}` | t2423/F-095: defaults de CORPO por modelo da fachada (`alias -> {campo: valor}`), #: injetados no `chat()` com `setdefault` — **o cliente sempre vence**, a mesma #: semantica do `extra_body` do render do :4000 (t1524). Uso vigente: #: `inkling-2-mini-doc: {"speculative.n_max": 1}` — o MESMO engine do `inkling-2-mini` #: (sem segunda engine, preset intacto) com profundidade de draft 1, que a t2399 mediu #: como o otimo de documento longo (+9,7% sobre sem draft contra -14,7% do n=4). |
+| `model_body_defaults` | `dict[str, dict[str, object]]` | `{}` | t2423/F-095: defaults de CORPO por modelo da fachada (`alias -> {campo: valor}`), #: injetados no `chat()` com `setdefault` — **o cliente sempre vence** (t1524). Uso #: vigente: `inkling-2-mini-doc: {"speculative.n_max": 1}` (mesmo engine, draft 1, #: +9,7% em documento longo contra -14,7% do n=4 medido na t2399). |
 | `client_key_env` | `str` | `''` | variavel com a chave exigida dos clientes (vazio = sem auth) |
-| `plan_endpoint` | `bool` | `true` | t2876/L3: `GET /pool/plan` = previsao READ-ONLY da decisao ("o que aconteceria se eu pedisse X agora"); false = a rota responde 404 e nada e' calculado (kill switch). Auth = a do `/stats` (`client_key_env`), nunca dreno/setup |
+| `plan_endpoint` | `bool` | `true` | t2876/L3: `GET /pool/plan` = previsao READ-ONLY; false = rota 404 (kill switch) |
 | `nontext_routes` | `dict[str, dict[str, str]]` | `{}` | Parâmetro de `nontext_routes` no contexto: Configuração do pool-proxy |
 | `nontext_wait_s` | `float` | `600` | Parâmetro de `nontext_wait_s` no contexto: Configuração do pool-proxy |
 | `nontext_max_queue` | `int` | `32` | Parâmetro de `nontext_max_queue` no contexto: Configuração do pool-proxy |
@@ -1751,6 +1830,6 @@ Caminho no YAML: `settings`
 | `handoff_switch_overlap` | `bool` | `true` | destino router: troca/carga do modelo durante o prefill da origem |
 | `handoff_35b` | [`Handoff35`](#handoff35) | `Handoff35()` | Parâmetro de `handoff_35b` no contexto: Configuração do pool-proxy |
 | `testjobs` | [`TestJobsCfg`](#testjobscfg) | `TestJobsCfg()` | Parâmetro de `testjobs` no contexto: Configuração do pool-proxy |
-| `units` | [`UnitsCfg`](#unitscfg) | `UnitsCfg()` | t2098/R7: router de unidade do arranjo 3090 + RX + 1 MI50. Inerte sem `enabled`. |
+| `units` | [`UnitsCfg`](#unitscfg) | `UnitsCfg()` | t2098/R7: router de unidade do arranjo 3090 + RX + 1 backend-e. Inerte sem `enabled`. |
 
 <!-- END GERADO -->

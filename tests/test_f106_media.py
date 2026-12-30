@@ -514,13 +514,13 @@ async def test_admit_window_budget_zero_is_immediate():
 def test_modular_presets_and_demand_bridge():
     from pool_proxy.media.modular_bridge import note_demand, presets_for
     raw = voice_cfg("http://x")
-    raw["backends"]["tts-kokoro"]["coexist"] = ["rtx3090-27b"]
+    raw["backends"]["tts-kokoro"]["coexist"] = ["backend-au"]
     cfg = parse_media(raw, known_units={"u-3090"})
     pre = presets_for(cfg)
     assert set(pre) == {"tts-kokoro", "tts-qwen3", "stt-fw"}           # piper (cpu) fica fora
     k = pre["tts-kokoro"]
     assert k["slot"] == "3090" and k["kind"] == "media" and k["product"] == "tts"
-    assert k["coexist"] == ["rtx3090-27b"] and k["vram_gib"] == 1.0
+    assert k["coexist"] == ["backend-au"] and k["vram_gib"] == 1.0
     assert pre["stt-fw"]["product"] == "stt-palavras"
     seen = []
 
@@ -584,19 +584,19 @@ def test_presets_fit_and_workflow_vram_filter(tmp_path):
     from pool_proxy.media.comfy import ComfyProduct
     from pool_proxy.media.presets import WORKLOADS, fits
     assert fits("u-3090", WORKLOADS["comfy-qwen-image"]["vram_mib"])
-    assert not fits("u-mi50", WORKLOADS["comfy-qwen-image"]["vram_mib"])
+    assert not fits("u-backend-e", WORKLOADS["comfy-qwen-image"]["vram_mib"])
     assert fits("cpu", 10**9)
     raw = comfy_cfg("http://x", str(tmp_path))
-    raw["backends"]["comfyui-mi50"] = {"kind": "comfy", "host": "estudio", "unit": "comfyui-pool@mi50",
-                                       "url": "http://x:8190", "card": "u-mi50", "vram_mib": 12000}
-    raw["products"]["imagem"]["instances"] = ["comfyui-mi50", "comfyui-3090"]
+    raw["backends"]["comfyui-backend-e"] = {"kind": "comfy", "host": "estudio", "unit": "comfyui-pool@backend-e",
+                                       "url": "http://x:8190", "card": "u-backend-e", "vram_mib": 12000}
+    raw["products"]["imagem"]["instances"] = ["comfyui-backend-e", "comfyui-3090"]
     raw["products"]["imagem"]["workflows"]["z-image"] = {"vram_mib": 12000}
     raw["products"]["imagem"]["workflows"]["qwen"] = {"vram_mib": 24269}
-    cfg = parse_media(raw, known_units={"u-3090", "u-mi50"})
+    cfg = parse_media(raw, known_units={"u-3090", "u-backend-e"})
     p = ComfyProduct(cfg.products["imagem"], {n: ManagedBackend(b, None, None, None)
                                               for n, b in cfg.backends.items()}, lambda: None)
-    assert [b.name for b in p.candidates("z-image")] == ["comfyui-mi50", "comfyui-3090"]
-    assert [b.name for b in p.candidates("qwen")] == ["comfyui-3090"]     # nao cabe na MI50
+    assert [b.name for b in p.candidates("z-image")] == ["comfyui-backend-e", "comfyui-3090"]
+    assert [b.name for b in p.candidates("qwen")] == ["comfyui-3090"]     # nao cabe na backend-e
 
 
 async def test_comfy_cancel_interrupts_and_stops_before_release(tmp_path):

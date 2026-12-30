@@ -20,15 +20,15 @@ def profile(host, service, **kwargs):
 
 def test_f876b_inventory_stt_backup_cpu_e_media():
     settings = NS(units=NS(actuator=NS(command=COMMAND)),
-                  stt=NS(on_demand=profile('rtx3090', 'whisper'), backup=[profile('mi50', 'whisper')]),
-                  embed=NS(on_demand=profile('rtx3090', 'embed', fallback=profile('rtx3090', 'embed-cpu'))),
+                  stt=NS(on_demand=profile('backend-at', 'whisper'), backup=[profile('backend-e', 'whisper')]),
+                  embed=NS(on_demand=profile('backend-at', 'embed', fallback=profile('backend-at', 'embed-cpu'))),
                   media=NS(enabled=True, action_timeout_s=90, command=COMMAND, backends={
                       'stt': NS(host='CT-ID', unit='stt', always_on=False),
                       'tts': NS(host='', unit='', always_on=True),
                   }))
     targets = sm['inventory'](settings)
     assert {(t.host, t.unit) for t in targets} == {
-        ('rtx3090', 'whisper'), ('mi50', 'whisper'), ('rtx3090', 'embed'), ('rtx3090', 'embed-cpu'), ('CT-ID', 'stt')}
+        ('backend-at', 'whisper'), ('backend-e', 'whisper'), ('backend-at', 'embed'), ('backend-at', 'embed-cpu'), ('CT-ID', 'stt')}
     for t in targets:
         sm['verify_transport'](t)
     with pytest.raises(ValueError, match='chave'):
@@ -56,16 +56,16 @@ def fake(states, denied=None, fails=None):
 
 
 def test_f876b_confirma_stop_start_e_restauracao_em_todos_os_hosts():
-    a, b = target('rtx3090', 'whisper'), target('CT-ID', 'stt')
+    a, b = target('backend-at', 'whisper'), target('CT-ID', 'stt')
     states = {a: True, b: False}
     actions, run = fake(states)
     sm['smoke']([a, b], run)
-    assert actions == [('rtx3090', 'stop'), ('rtx3090', 'start'), ('CT-ID', 'start'), ('CT-ID', 'stop')]
+    assert actions == [('backend-at', 'stop'), ('backend-at', 'start'), ('CT-ID', 'start'), ('CT-ID', 'stop')]
     assert states == {a: True, b: False}
 
 
 def test_f876b_rc255_bloqueia_todas_as_mutacoes():
-    a, b = target('rtx3090', 'whisper'), target('CT-ID', 'stt')
+    a, b = target('backend-at', 'whisper'), target('CT-ID', 'stt')
     actions, run = fake({a: True, b: False}, denied=b)
     with pytest.raises(RuntimeError, match='CT-ID/stt.*rc=255'):
         sm['smoke']([a, b], run)

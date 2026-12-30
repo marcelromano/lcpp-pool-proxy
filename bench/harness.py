@@ -4,7 +4,7 @@ Uso típico num cenário:
 
     rig = await make_rig(tmp_path, [
         {"name": "3090", "np": 1, "profile": PROFILE_3090_27B},
-        {"name": "mi50", "np": 1, "profile": PROFILE_MI50_27B},
+        {"name": "backend-e", "np": 1, "profile": PROFILE_MI50_27B},
     ])
     status, headers, text = await rig.chat([{"role": "user", "content": "oi"}])
     await rig.stop()

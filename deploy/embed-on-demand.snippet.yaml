@@ -22,14 +22,14 @@ settings:
     on_demand:
       enabled: true
       name: bge-m3
-      url: http://192.0.2.1:8199      # rtx3090-host, :8199 do llama.cpp de embedding
-      host: root@rtx3090-host
+      url: http://192.0.2.1:8199      # backend-bz, :8199 do llama.cpp de embedding
+      host: root@backend-bz
       unit: u-3090                       # unidade do parque (gate de janela/setup)
       service: bge-m3-embed-nvidia       # systemd unit PRÓPRIA (nunca a de uma engine)
       # t2831: placa emprestada do companheiro (`gpu`). A perna `cpu` (no fim do bloco) nao
       # tem nenhuma dessas travas.
       device: gpu
-      companion: rtx3090-27b             # o 27B com quem a placa é dividida
+      companion: backend-au             # o 27B com quem a placa é dividida
       setups: [S-MIX]                    # só roda no setup padrão
       # Carga do GGUF (~0,9 GiB Q8) na 3090: ~10-20 s medidos na t2648; folga para o boot
       # do llama.cpp inteiro (CUDA init + mmap).
@@ -52,7 +52,7 @@ settings:
       idle_s: 300
       idle_policy: idle
       idle_max_s: 1800
-      # Portão da placa. t2831: LIGADO. A ponte VIVA do rtx3090-host (`nvidia-health-bridge`,
+      # Portão da placa. t2831: LIGADO. A ponte VIVA do backend-bz (`backend-ad`,
       # :8011/health) publica `gpu.vram_total_gib`/`vram_used_gib` e o `gate_values` passou a
       # derivar `free_mib` dos dois — antes ele so' lia `vram_free_mib`, entao o portao da
       # 3090 ficava `gate_unknown` para sempre (fail-closed) e a config viva deixava
@@ -63,7 +63,7 @@ settings:
       probe_url: http://192.0.2.1:8011/health
       min_free_mib: 1600
       min_free_inflight_mib: 600
-      # `max_junction_c` fica OFF: a ponte do rtx3090-host nao publica `junction_c` (so'
+      # `max_junction_c` fica OFF: a ponte do backend-bz nao publica `junction_c` (so'
       # `temp_max_c`) e piso com leitura ausente = `gate_unknown` = portao fechado sempre.
       max_junction_c: 0
       # ALERTA (não derruba nada): folga do 27B com o embedder quente → pool_embed_warm_vram_low.
@@ -81,16 +81,16 @@ settings:
       max_input_tokens: 512
       # ---- perna de CPU (t2831) ------------------------------------------------
       # A unit que aceita 8 192 tokens em QUALQUER setup: `-ngl 0` + CUDA_VISIBLE_DEVICES
-      # vazio = 0 MiB de VRAM. Medida no rtx3090-host (16 threads): 0,54 s/362 tokens, 40 s/6 002,
+      # vazio = 0 MiB de VRAM. Medida no backend-bz (16 threads): 0,54 s/362 tokens, 40 s/6 002,
       # 70 s/8 161; ~6,1 GiB de RAM quente; paridade com a placa cos = 0,99982.
       # Nao tem trava de placa (janela `gpu-run` em qualquer CT, turno do 27B, piso de VRAM,
       # setup) — `setups: []` e `device: cpu` fazem o pool ignorar tudo isso.
       fallback:
         enabled: true
         name: bge-m3-cpu
-        url: http://192.0.2.1:8198    # rtx3090-host, :8198 (mesmo GGUF, sem placa)
-        host: root@rtx3090-host
-        unit: cpu-221                    # nome lógico (a perna não disputa placa)
+        url: http://192.0.2.1:8198    # backend-bz, :8198 (mesmo GGUF, sem placa)
+        host: root@backend-bz
+        unit: cpu-backend-at                    # nome lógico (a perna não disputa placa)
         service: bge-m3-embed-cpu        # unit PRÓPRIA (scripts/openviking/)
         device: cpu
         companion: ""                    # sem placa compartilhada

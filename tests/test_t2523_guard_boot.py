@@ -63,7 +63,7 @@ async def test_o_boot_declara_a_linha_do_guard_no_journal_e_no_stats(tmp_path, c
     import logging
 
     with caplog.at_level(logging.INFO):
-        rig = await make_rig(tmp_path, [{"name": "rtx3090-27b", "np": 1}])
+        rig = await make_rig(tmp_path, [{"name": "backend-au", "np": 1}])
     try:
         linha = rig.app.startup.get("guard_line") or ""
         assert linha.startswith("guard: inativo ("), linha
@@ -81,7 +81,7 @@ async def test_o_boot_declara_a_linha_do_guard_no_journal_e_no_stats(tmp_path, c
 async def test_o_boot_diz_ativo_quando_o_guard_esta_travado(tmp_path, caplog):
     import logging
 
-    rig = await make_rig(tmp_path, [{"name": "rtx3090-27b", "np": 1}])
+    rig = await make_rig(tmp_path, [{"name": "backend-au", "np": 1}])
     guard = None
     try:
         cofre = tmp_path / "kvslots"
@@ -113,7 +113,7 @@ def _config_yaml(tmp_path: Path, *, com_cofre: bool) -> Path:
     caminho = tmp_path / "config.yaml"
     caminho.write_text(yaml.safe_dump({
         "host": "127.0.0.1", "port": 8100, "models": ["pool"],
-        "backends": [{"name": "rtx3090-27b", "url": "http://127.0.0.1:9", "np": 1}],
+        "backends": [{"name": "backend-au", "url": "http://127.0.0.1:9", "np": 1}],
         "settings": settings,
     }, sort_keys=False), encoding="utf-8")
     return caminho

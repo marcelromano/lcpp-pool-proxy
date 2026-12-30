@@ -12,7 +12,7 @@ from ..engine import target_of
 from ..f864_launch import run_trial
 
 
-PROBE_BACKENDS = {"S-Q4": "amd-block-q4", "S-MIX": "amd-block-35b"}
+PROBE_BACKENDS = {"S-Q4": "backend-d", "S-MIX": "backend-b"}
 MAX_EVENT_BYTES = 1024 * 1024
 
 

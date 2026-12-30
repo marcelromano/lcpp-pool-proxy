@@ -46,6 +46,7 @@ from dataclasses import dataclass, field
 from typing import Any, Sequence
 
 from ..engine import INPUT_TOKENS, EngineClient, EngineFail
+from ..strata import token_count
 from .slotselect import pick_prefix_slot
 
 log = logging.getLogger("pool_proxy.probe")
@@ -107,16 +108,19 @@ def prefix_share_count(value) -> int | None:
     return None
 
 
-def slot_cells(slot: dict) -> tuple[int, int]:
+def slot_cells(slot: dict, strata_compat: bool = False) -> tuple[int, int]:
     """(exclusive_cells, shared_cells) de um slot do `/slots`; (0, 0) quando o engine nao publica.
 
     O engine publica `kv_capacity.seq_cells` (todas as celulas do prefixo do slot) e
     `seq_exclusive_cells` (as que so' ele segura, `llama-kv-cells.h::get_seq_capacity`). A diferenca e'
     o que o slot divide com outro — no KV unificado com `--prefix-share` e' prefixo compartilhado de
-    fato (mesmas celulas, dois donos), e por isso nao custa VRAM nova.
+    fato (mesmas celulas, dois donos), e por isso nao custa VRAM nova. Com `strata_compat` (flag
+    `slotops_strata_compat`), `known:false` zera as celulas; OFF mantem o comportamento base.
     """
     cap = slot.get("kv_capacity") or {}
     if not isinstance(cap, dict):
+        return 0, 0
+    if strata_compat and cap.get("known") is False:
         return 0, 0
     try:
         seq = int(cap.get("seq_cells") or 0)
@@ -224,8 +228,15 @@ class ServerSlotProbe:
         to = self.s.probe_tokenize_timeout_s
         target = self._target(st)
         exact = self.exact_enabled()      # t2761: sem a flag o hash nao entra (contagem sim)
+        strata = bool(getattr(st.cfg, "strata_dialect", False))
         try:
-            if self._tok_mode.get(name) != "apply_tokenize":
+            if strata and self._tok_mode.get(name) == "strata_tokenize":
+                d = await self.engine.tokenize(target, tb, timeout=to)
+                n = token_count(d)
+                if n > 0:
+                    res = {"n": n, "hash": d.get("prefix_hash") if exact else None,
+                           "block": int(d.get("prefix_hash_block", 256) or 256)}
+            elif self._tok_mode.get(name) != "apply_tokenize":
                 reply = await self.engine.request(target, "POST", INPUT_TOKENS,
                                                   json_body={**tb, "return_ids": True},
                                                   timeout=to, parse="maybe")
@@ -237,19 +248,30 @@ class ServerSlotProbe:
                            "block": int(d.get("prefix_hash_block", 256) or 256)}
                 else:
                     self._tok_mode[name] = "apply_tokenize"
-            if res is None:
-                a = await self.engine.apply_template(target, tb, timeout=to)
-                if isinstance(a.get("prompt"), str):
-                    # mesma tokenizacao do chat: add_special=true, parse_special=true
-                    d = await self.engine.tokenize(target, {
-                        "content": a["prompt"], "add_special": True,
-                        "parse_special": True, "return_ids": True}, timeout=to)
-                    if isinstance(d, dict):
-                        ids = d.get("ids") or d.get("tokens") or []
-                        n = int(d.get("n_tokens") or len(ids) or 0)
-                        if n > 0:
-                            res = {"n": n, "hash": d.get("prefix_hash") if exact else None,
-                                   "block": int(d.get("prefix_hash_block", 256) or 256)}
+            if res is None and not (strata and self._tok_mode.get(name) == "strata_tokenize"):
+                try:
+                    a = await self.engine.apply_template(target, tb, timeout=to)
+                except EngineFail as exc:
+                    if not (strata and exc.status == 404):
+                        raise
+                    d = await self.engine.tokenize(target, tb, timeout=to)
+                    n = token_count(d)
+                    if n > 0:
+                        self._tok_mode[name] = "strata_tokenize"
+                        res = {"n": n, "hash": d.get("prefix_hash") if exact else None,
+                               "block": int(d.get("prefix_hash_block", 256) or 256)}
+                else:
+                    if isinstance(a.get("prompt"), str):
+                        # mesma tokenizacao do chat: add_special=true, parse_special=true
+                        d = await self.engine.tokenize(target, {
+                            "content": a["prompt"], "add_special": True,
+                            "parse_special": True, "return_ids": True}, timeout=to)
+                        if isinstance(d, dict):
+                            ids = d.get("ids") or d.get("tokens") or []
+                            n = int(d.get("n_tokens") or len(ids) or 0)
+                            if n > 0:
+                                res = {"n": n, "hash": d.get("prefix_hash") if exact else None,
+                                       "block": int(d.get("prefix_hash_block", 256) or 256)}
         except EngineFail:
             self._obs("tokenize", t0, name, err=True)
             return None
@@ -284,7 +306,8 @@ class ServerSlotProbe:
             for sl in slots:
                 if not isinstance(sl, dict):
                     continue
-                exc, shared = slot_cells(sl)
+                exc, shared = slot_cells(sl, strata_compat=bool(
+                    getattr(st.cfg, "slotops_strata_compat", False)))
                 rows.append({
                     "slot": sl.get("id"),
                     "reuse": usable_prefix(sl, tok.get("hash") or [], tok["n"], int(tok["block"])),

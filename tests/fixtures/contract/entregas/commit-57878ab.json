@@ -1,0 +1,11 @@
+{
+  "schema": "pool-entrega/2",
+  "entrega": "commit-57878ab",
+  "base": "origin/master 57878abb9: deploy/config-t2318-combined.yaml",
+  "motivo": "P-024: observador economico da migracao de KV em sombra (units.scheduler.migration_econ, mode shadow, par backend-cd->backend-d); so anota migration_econ no request-log, nao altera despacho e nao declara backend-e->3090 (sem medida). Rollback: remover a chave ou mode: off.",
+  "rollback": "Remover as duas folhas settings.units.scheduler.migration_econ.* do deploy ou trocar mode para off; nenhuma engine ou setup e' tocado.",
+  "added": [
+    "settings.units.scheduler.migration_econ.mode",
+    "settings.units.scheduler.migration_econ.pairs.0"
+  ]
+}

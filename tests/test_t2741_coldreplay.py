@@ -60,7 +60,7 @@ def _turnos(n: int = 6, tokens: int = 512) -> list[tuple[str, str, int, str]]:
     saida = []
     for i in range(n):
         saida.append(("2026-11-30T02:0%d:00+00:00" % i, "sid-%d" % (i % 3), tokens,
-                      "amd-block-35b"))
+                      "backend-b"))
     return saida
 
 

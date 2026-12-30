@@ -193,7 +193,7 @@ async def test_no_space_e_transporte_contam_no_mesmo_lugar(tmp_path, monkeypatch
     rec = sched.vault.ensure("s-sem-espaco", "27b", now=sched.clock())
     rec.tokens = 65_536
     with pytest.raises(Exception):
-        await sched._park_session("rtx3090-27b", 0, "s-sem-espaco", "", reason="eviction")
+        await sched._park_session("backend-au", 0, "s-sem-espaco", "", reason="eviction")
     assert metrics.scheduler_vault_saves[("refused", "no_space")] == 1
     assert sched.snapshot()["vault"]["saves"]["refused"]["no_space"] == 1
 
@@ -217,5 +217,5 @@ async def test_no_space_e_transporte_contam_no_mesmo_lugar(tmp_path, monkeypatch
     _healthy(sched2)
     sched2.vault.ensure("s-x", "27b", now=sched2.clock()).tokens = 1024
     with pytest.raises(Exception):
-        await sched2._park_session("rtx3090-27b", 0, "s-x", "", reason="eviction")
+        await sched2._park_session("backend-au", 0, "s-x", "", reason="eviction")
     assert metrics2.scheduler_vault_saves[("refused", "transport")] == 1

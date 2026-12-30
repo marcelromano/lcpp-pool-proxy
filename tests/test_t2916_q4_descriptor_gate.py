@@ -22,7 +22,8 @@ Por isso o backend que declara `handoff_require_descriptor: true` compara o
    exigindo do ROUTER;
 5. o `validate` recusa o arquivo quando dois backends do mesmo `handoff_state_format` exigem o
    descritor e declaram `handoff_preset` diferente (o erro e' do deploy, nao da janela);
-6. a config combinada declara o MESMO perfil especulativo nas duas pontas do `S-Q4`.
+6. a config combinada reflete a config viva (ponta curta Strata, ponta longa fork com
+   `draft-mtp` e descritor exigido); o gate de par gêmeo segue provado em fork x fork.
 """
 from __future__ import annotations
 
@@ -43,8 +44,12 @@ TESTS = Path(__file__).resolve().parent
 ROOT = TESTS.parents[2]
 COMBINED = ROOT / "containers" / "pool-proxy" / "deploy" / "config-t2318-combined.yaml"
 
-CURTO = "rtx3090-q4"
-LONGO = "amd-block-q4"
+CURTO = "backend-cd"
+LONGO = "backend-d"
+GGUF_PATH = "/models/qwen4-gsq-rco-mtp/Qwen4-35B-A3B-GSQ-RCO-MTPQ4K-00001-of-00002.gguf"
+FORMAT = "mainline-v4-denso-rot-q8_0-q4_0-ckp32"
+PRESET = {"cache-type-k": "q8_0", "cache-type-v": "q4_0", "kv-unified": "false",
+          "spec-type": "draft-mtp"}
 
 
 def desc(*, arch="qwen4exp", kv_unified="0", n_seq_max="1", rs_seq="3", rs_replay="1",
@@ -204,6 +209,110 @@ def test_portable_handoff_rejects_format_drift_even_with_equal_id(format_desc, r
     assert exc.value.reason == f"state_layout_descriptor_mismatch({reason})"
 
 
+# ---------------------------------------------------------------------------
+# 2b. F-1188: matriz CPU `seq_scope=portable` (np=1 <-> np=3 kv-unified)
+# ---------------------------------------------------------------------------
+
+PORTABLE_LAYOUT = "ss-0ace282b0556248a"
+SAME_FORMAT = "seq-portable-v1"
+SAME_PRESET = {"cache-type-k": "q8_0", "cache-type-v": "q4_0",
+               "spec-type": "draft-mtp"}
+
+
+def _portable_handoff_state(*, np: int, total_slots: int, kv_unified_ctx: int | None = None,
+                            descriptor: str | None = None) -> dict:
+    state = {"np": np, "total_slots": total_slots,
+             "state_contract": contrato(descriptor or portable_desc(), layout=PORTABLE_LAYOUT)}
+    if kv_unified_ctx is not None:
+        state["kv_unified_ctx"] = kv_unified_ctx
+    return state
+
+
+def _np1():
+    return _portable_handoff_state(np=1, total_slots=1)
+
+
+def _np3():
+    return _portable_handoff_state(np=3, total_slots=3, kv_unified_ctx=262144)
+
+
+@pytest.mark.parametrize("origem,destino", [("np1", "np3"), ("np3", "np1")])
+def test_portable_aceita_np1_sem_kv_unified_e_np3_kv_unified_nos_dois_sentidos(origem, destino):
+    """F-1188: `seq_scope=portable` aceita np=1 (1 slot, sem kv_unified_ctx) <-> np=3 (3 slots, KV unificado)."""
+    estados = {"np1": _np1(), "np3": _np3()}
+    a, b = estados[origem], estados[destino]
+    assert a["state_contract"] == b["state_contract"]
+    assert sc.compare_descriptor(a["state_contract"], b["state_contract"], required=True) == (True, "")
+    ColdHandoff._check_layout(a, b, require_descriptor=True)
+
+
+@pytest.mark.parametrize("origem,destino,motivo", [
+    ("portable", "legacy", "state_layout_descriptor_mismatch(kv_unified:-!=0)"),
+    ("legacy", "portable", "state_layout_descriptor_mismatch(kv_unified:0!=-)"),
+])
+def test_handoff_recusa_portatil_e_legado_nos_dois_sentidos(origem, destino, motivo):
+    estados = {
+        "portable": _np1(),
+        # mesma tag de proposito: quem precisa recusar e' o gate de descritor, nao o de layout
+        "legacy": {"np": 1, "total_slots": 1,
+                   "state_contract": contrato(desc(), layout=PORTABLE_LAYOUT)},
+    }
+    a, b = estados[origem], estados[destino]
+    assert sc.compare_descriptor(a["state_contract"], b["state_contract"], required=True) == (False, motivo)
+    with pytest.raises(HandoffLayoutMismatch) as exc:
+        ColdHandoff._check_layout(a, b, require_descriptor=True)
+    assert exc.value.reason == motivo
+
+
+@pytest.mark.parametrize("origem,destino", [("base", "largura576"), ("largura576", "base")])
+def test_portable_recusa_deriva_de_largura_como_seq_format_nos_dois_sentidos(origem, destino):
+    """Mesmo `state_layout` e mesmas folhas diagnosticas: mudar a largura do KV ainda recusa `seq_format`."""
+    estados = {
+        "base": _np1(),
+        "largura576": _portable_handoff_state(
+            np=1, total_slots=1,
+            descriptor=portable_desc().replace("q8_0/544", "q8_0/576")),
+    }
+    a, b = estados[origem], estados[destino]
+    motivo = "state_layout_descriptor_mismatch(seq_format)"
+    assert sc.compare_descriptor(a["state_contract"], b["state_contract"], required=True) == (False, motivo)
+    with pytest.raises(HandoffLayoutMismatch) as exc:
+        ColdHandoff._check_layout(a, b, require_descriptor=True)
+    assert exc.value.reason == motivo
+
+
+def _portable_pair_backends():
+    return [
+        {"name": "backend-cd", "url": "http://127.0.0.1:1", "np": 1,
+         "handoff_state_format": SAME_FORMAT, "handoff_preset": dict(SAME_PRESET),
+         "handoff_require_descriptor": True},
+        {"name": "backend-d", "url": "http://127.0.0.1:2", "np": 3,
+         "kv_unified_ctx": 262144,
+         "handoff_state_format": SAME_FORMAT, "handoff_preset": dict(SAME_PRESET),
+         "handoff_require_descriptor": True},
+    ]
+
+
+def test_validate_aceita_par_portatil_com_np_e_kv_unified_ctx_diferentes():
+    cfg = cfgmod.from_dict({"backends": _portable_pair_backends()})
+    curto = next(b for b in cfg.backends if b.name == "backend-cd")
+    longo = next(b for b in cfg.backends if b.name == "backend-d")
+    assert curto.np == 1 and curto.kv_unified_ctx == 0
+    assert longo.np == 3 and longo.kv_unified_ctx == 262144
+    assert curto.handoff_require_descriptor is True
+    assert longo.handoff_require_descriptor is True
+    assert curto.handoff_state_format == longo.handoff_state_format == SAME_FORMAT
+    assert curto.handoff_preset == longo.handoff_preset == SAME_PRESET
+
+
+def test_validate_ainda_recusa_preset_diferente_no_par_portatil():
+    backends = _portable_pair_backends()
+    backends[1]["handoff_preset"] = {**SAME_PRESET, "cache-type-v": "q8_0"}
+    with pytest.raises(ValueError) as exc:
+        cfgmod.from_dict({"backends": backends})
+    assert "handoff_preset diferente" in str(exc.value)
+
+
 def test_required_recusa_duas_pontas_legadas_que_o_check_antigo_aceitava():
     legado = {"state_contract": contrato("")}
     # comportamento anterior: LEGACY x LEGACY = "nada a comparar" (verde)
@@ -277,22 +386,36 @@ def test_as_duas_pontas_declaram_o_mesmo_perfil_especificativo():
     cfg = cfgmod.load(str(COMBINED))
     curto = next(b for b in cfg.backends if b.name == CURTO)
     longo = next(b for b in cfg.backends if b.name == LONGO)
-    assert curto.handoff_require_descriptor is True
+    # Config viva (f0bd51b13): a ponta curta é Strata (`strata-strsess-v1`, sem preset de fork
+    # nem descritor); a longa é fork com o perfil denso + `draft-mtp` e exige o descritor.
+    assert curto.engine_kind == "strata"
+    assert curto.handoff_state_format == "strata-strsess-v1"
+    assert curto.handoff_preset == {}
+    assert curto.handoff_require_descriptor is False
+    assert longo.engine_kind in ("", "fork")
     assert longo.handoff_require_descriptor is True
-    assert curto.handoff_preset == longo.handoff_preset
-    assert curto.handoff_preset["spec-type"] == "draft-mtp"
-    assert curto.handoff_state_format == longo.handoff_state_format
-    # e a `q4.env` do par entrega esse perfil (o wrapper do par liga `--spec-type draft-mtp`)
-    env = (ROOT / "containers" / "amd" / "hip-q4" / "q4.env").read_text(encoding="utf-8")
-    assert "U_HIP_SPEC_TYPE=draft-mtp" in env
+    assert longo.handoff_preset == PRESET
+    assert longo.handoff_state_format == FORMAT
+    # e a `env-16.conf` do par entrega esse perfil (o wrapper do par liga `--spec-type draft-mtp`)
+    env = (ROOT / "containers" / "amd" / "hip-q4" / "env-16.conf").read_text(encoding="utf-8")
+    assert "backend-cx=draft-mtp" in env
 
 
 def test_validate_recusa_o_mesmo_contrato_com_preset_diferente(tmp_path):
+    """Par gêmeo fork x fork (cópia em memória do YAML): mesmo contrato, os dois exigem o
+    descritor; mudar só o preset de KV de uma ponta tem de ser recusado no `validate`."""
     dados = _raw()
+    curto = next(b for b in dados["backends"] if b["name"] == CURTO)
+    curto.update({
+        "engine_kind": "fork",
+        "handoff_state_format": FORMAT,
+        "handoff_preset": dict(PRESET),
+        "handoff_require_descriptor": True,
+        "handoff_model_path": GGUF_PATH,
+        "handoff_gguf_path": GGUF_PATH,
+    })
     longo = next(b for b in dados["backends"] if b["name"] == LONGO)
-    longo = next(b for b in dados["backends"] if b["name"] == CURTO)
-    longo["handoff_preset"] = {"cache-type-k": "q8_0", "cache-type-v": "q8_0",
-                               "kv-unified": "false", "spec-type": "draft-mtp"}
+    longo["handoff_preset"] = {**PRESET, "cache-type-v": "q8_0"}
     alvo = tmp_path / "config.yaml"
     alvo.write_text(yaml.safe_dump(dados, allow_unicode=True), encoding="utf-8")
     with pytest.raises(ValueError) as exc:
@@ -301,17 +424,17 @@ def test_validate_recusa_o_mesmo_contrato_com_preset_diferente(tmp_path):
 
 
 def test_o_preset_do_par_bate_com_o_qwen4_medido_e_nao_inventa_campo():
-    """`spec-type: draft-mtp` e' o UNICO campo novo; K/V/kv-unified continuam os do `q4.env`."""
+    """`spec-type: draft-mtp` e' o UNICO campo novo; K/V/kv-unified continuam os do `env-16.conf`."""
     cfg = cfgmod.load(str(COMBINED))
     longo = next(b for b in cfg.backends if b.name == LONGO)
     env = {}
-    for linha in (ROOT / "containers" / "amd" / "hip-q4" / "q4.env").read_text(
+    for linha in (ROOT / "containers" / "amd" / "hip-q4" / "env-16.conf").read_text(
             encoding="utf-8").splitlines():
         linha = linha.strip()
         if linha and not linha.startswith("#") and "=" in linha:
             k, v = linha.split("=", 1)
             env[k.strip()] = v.strip()
-    assert longo.handoff_preset["cache-type-k"] == env["U_HIP_CACHE_TYPE_K"]
-    assert longo.handoff_preset["cache-type-v"] == env["U_HIP_CACHE_TYPE_V"]
-    assert longo.handoff_preset["kv-unified"] == ("false" if env["U_HIP_KV_UNIFIED"] == "0" else "true")
+    assert longo.handoff_preset["cache-type-k"] == env["backend-cl"]
+    assert longo.handoff_preset["cache-type-v"] == env["backend-cm"]
+    assert longo.handoff_preset["kv-unified"] == ("false" if env["backend-cr"] == "0" else "true")
     assert set(longo.handoff_preset) == {"cache-type-k", "cache-type-v", "kv-unified", "spec-type"}

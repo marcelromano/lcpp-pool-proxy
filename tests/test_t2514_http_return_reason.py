@@ -53,13 +53,13 @@ def _config(shared: Path, urls: dict[str, str], gguf: Path, **over) -> cfgmod.Co
     return cfgmod.from_dict({
         "models": ["pool", "qwen3.6-35b", "inkling-2-mini"],
         "backends": [
-            {"name": "amd-block-35b", "url": urls["amd-block-35b"], "np": 2,
+            {"name": "backend-b", "url": urls["backend-b"], "np": 2,
              "ctx_max": 262144, "models": ["pool", "qwen3.6-35b"],
              "engine_id": "e-amd-35", "engine_owner": "pool-proxy",
              "handoff_model_path": str(gguf), "handoff_gguf_path": str(gguf),
              "slotops_ledger_dir": str(shared.parent / "ledger"),
              "prefill_tps": 1270, "decode_tps": 108},
-            {"name": "rtx3090-inkling", "url": urls["rtx3090-inkling"], "np": 2,
+            {"name": "backend-ca", "url": urls["backend-ca"], "np": 2,
              "ctx_max": 131072, "models": ["pool", "inkling-2-mini"],
              "engine_id": "e-3090-ink", "engine_owner": "pool-proxy",
              "handoff_model_path": str(gguf), "handoff_gguf_path": str(gguf),
@@ -74,11 +74,11 @@ def _config(shared: Path, urls: dict[str, str], gguf: Path, **over) -> cfgmod.Co
                 "enabled": True,
                 "default_mode": "S-MIX",
                 "units": {
-                    "u-hip-35b": {"arch": "hip", "vram_gib": 19.2},
+                    "backend-ch": {"arch": "hip", "vram_gib": 19.2},
                     "u-3090": {"arch": "cuda", "vram_gib": 23.5},
                 },
                 "products": {
-                    "35b": {"ctx_min": 262144, "prefer": ["u-hip-35b"],
+                    "35b": {"ctx_min": 262144, "prefer": ["backend-ch"],
                             "models": ["pool", "qwen3.6-35b"]},
                     "inkling": {"ctx_min": 131072, "prefer": ["u-3090"],
                                 "models": ["pool", "inkling-2-mini"]},
@@ -86,12 +86,12 @@ def _config(shared: Path, urls: dict[str, str], gguf: Path, **over) -> cfgmod.Co
                 "modes": {
                     # o setup de PRODUCAO: o 35B no par AMD, sem Inkling
                     "S-MIX": {"block": True, "placements": [
-                        {"product": "35b", "backend": "amd-block-35b",
-                         "units": ["u-hip-35b"], "model": "qwen3.6-35b", "ctx": 262144},
+                        {"product": "35b", "backend": "backend-b",
+                         "units": ["backend-ch"], "model": "qwen3.6-35b", "ctx": 262144},
                     ]},
                     # o setup sob demanda: o Inkling ocupa a 3090; o 35B NAO existe aqui
                     "S-INK": {"block": True, "placements": [
-                        {"product": "inkling", "backend": "rtx3090-inkling",
+                        {"product": "inkling", "backend": "backend-ca",
                          "units": ["u-3090"], "model": "inkling-2-mini", "ctx": 131072},
                     ]},
                 },
@@ -112,8 +112,8 @@ async def _start(tmp_path: Path, **over):
     gguf = tmp_path / "m.gguf"
     gguf.write_bytes(b"gguf-t2514")
     engines = {}
-    for name, per in (("amd-block-35b", KV_BYTES_PER_TOKEN_35B),
-                      ("rtx3090-inkling", KV_BYTES_PER_TOKEN_27B)):
+    for name, per in (("backend-b", KV_BYTES_PER_TOKEN_35B),
+                      ("backend-ca", KV_BYTES_PER_TOKEN_27B)):
         directory = tmp_path / name
         directory.mkdir(exist_ok=True)
         engine = FakeEngine(name, directory, CostModel(kv_bytes_per_token=per),

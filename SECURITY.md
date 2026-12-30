@@ -28,12 +28,42 @@ the problem is in the HTTP surface.
 - **Crash and denial of service from a malformed request**: a single request must not be
   able to wedge the queue, the event loop or the drain path.
 
+## Authentication by route
+
+The URL prefix `/pool/` is **not** an authentication boundary. Most `/pool/*` handlers
+check a key of their own, but `/pool/plan` uses the client key and the `/pool/media/*`
+routes now use the client key too (F-1139). Set `settings.client_key_env` before enabling
+`settings.media.enabled`: with no client key configured every media request is refused
+with `403` and an explicit JSON error, rather than opening a TTS/STT/Comfy route
+that can start an engine. With `media.enabled` and no named, non-empty key variable the
+process refuses to start (exit code 5). With a key configured, a missing or wrong bearer
+token gets `401 unauthorized`, exactly as on `/v1/*`.
+
+| Route | Key checked | Where |
+|---|---|---|
+| `GET /health` | none (intentional liveness probe) | middleware |
+| `POST /v1/chat/completions`, `/v1/embeddings`, `/v1/ocr`, `/v1/audio/transcriptions`, `/inference`, `GET /v1/models`, `/metrics`, `/stats`, `/slots` | client key, **only if** `client_key_env` is set (empty default = open) | middleware |
+| `POST /v1/audio/speech` (when `media.enabled`) | client key, only if `client_key_env` is set | middleware |
+| `GET /pool/plan` | client key, only if `client_key_env` is set (exception to the `/pool/` exemption) | middleware |
+| `POST /pool/media/v1/audio/transcriptions` (when `media.enabled`) | client key **required**; `403` if `client_key_env` is empty, `401` on missing/wrong key | middleware |
+| `POST /pool/media/comfy/{product}/jobs` (when `media.enabled`) | client key **required** | middleware |
+| `GET`, `DELETE /pool/media/comfy/jobs/{job_id}` (when `media.enabled`) | client key **required** | middleware |
+| `GET /pool/media/stats` (when `media.enabled`) | client key **required** | middleware |
+| `POST /pool/drain`, `/pool/resume`, `/pool/vault/purge` | `POOL_DRAIN_KEY` | handler |
+| `GET`, `POST /pool/setup` | `POOL_SETUP_KEY` (falls back to `POOL_DRAIN_KEY`); the `X-Pool-Operation: f864` variant requires `POOL_F864_KEY` **and** a loopback peer | handler |
+| `/pool/gpu-window*`, `/pool/stats`, `/pool/testjobs*` (when testjobs enabled) | configured test-job token (`token_env`) | handler |
+
+Leaving `client_key_env` empty still leaves most non-media routes unauthenticated by
+design; keep the listener on a private network or behind an authenticating reverse proxy.
+
 ## Out of scope (by design)
 
 - **No TLS**: the service speaks plain HTTP and is meant to sit behind a reverse proxy or on
   a private network.
-- **No multi-tenant authorization**: client authentication is a single optional bearer key.
-  Anyone holding the key is trusted; there are no per-user quotas or scopes.
+- **No multi-tenant authorization**: client authentication is a single bearer key. It is
+  optional on most routes when `client_key_env` is empty, but **required** on
+  `/pool/media/*` when media is enabled. Anyone holding the key is trusted; there are no
+  per-user quotas or scopes.
 - **No sandboxing of the engines**: the proxy starts/stops engines and setups that the
   operator declared, using the actuators in the deployment unit. A wrong actuator in a
   config is an operational problem, not a vulnerability.

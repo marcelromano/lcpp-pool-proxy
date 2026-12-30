@@ -1,6 +1,6 @@
 """Reparo dos JSON Schemas de ferramentas antes de encaminhar a engine (t1526).
 
-O `json_schema_to_grammar` do llama.cpp (mainline na 3090 e o fork do MI50) recusa
+O `json_schema_to_grammar` do llama.cpp (mainline na 3090 e o fork do backend-e) recusa
 `pattern` que nao comece com '^' e termine com '$':
 
     400 JSON schema conversion failed: Pattern must start with '^' and end with '$'

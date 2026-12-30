@@ -60,7 +60,7 @@ L_B = "ss-bbbbbbbbbbbbbbbb"
 #: o identificador que a celula lacrada da t2595 publicou (hash do cabecalho replay)
 L_T2595 = "ss-a21bf685175acbd4"
 
-BACKEND = "amd-block-35b"
+BACKEND = "backend-b"
 PROFILE_35B_MHIP = CostModel(prefill_tps=1350, decode_tps=150, save_mbps=400,
                              restore_mbps=RESTORE_MBPS["mi50"],
                              kv_bytes_per_token=KV_BYTES_PER_TOKEN_35B, load_s=10)
@@ -226,11 +226,11 @@ async def test_blob_marcado_contra_engine_legado_recusa_sem_post(setup_pair, tmp
         entry["state_contract"] = contract(L_A)
         entry["state_layout"] = L_A
         refusal = {}
-        assert await p.app.sessions.restore_into(p.app.pool.states["mi50"], entry, 0,
+        assert await p.app.sessions.restore_into(p.app.pool.states["backend-e"], entry, 0,
                                                 refusal=refusal) is False
         assert refusal["restore_refused"] == "state_layout_mismatch"
         assert not [e for e in b.events if e[0] == "restore"]      # nada foi pedido
-        assert p.app.metrics.state_layout_refusals[("mi50", "state_layout_mismatch")] == 1
+        assert p.app.metrics.state_layout_refusals[("backend-e", "state_layout_mismatch")] == 1
     finally:
         release(p, src)
 
@@ -311,11 +311,11 @@ def _scheduler(tmp_path) -> GlobalScheduler:
             "handoff_target_dir": str(shared),
             "units": {
                 "enabled": True, "default_mode": "S-MIX",
-                "units": {"u-hip-35b": {"arch": "hip", "vram_gib": 19.2}},
-                "products": {"35b": {"ctx_min": 262144, "prefer": ["u-hip-35b"]}},
+                "units": {"backend-ch": {"arch": "hip", "vram_gib": 19.2}},
+                "products": {"35b": {"ctx_min": 262144, "prefer": ["backend-ch"]}},
                 "modes": {"S-MIX": {"placements": [{
                     "product": "35b", "backend": BACKEND,
-                    "units": ["u-hip-35b"], "model": "qwen3.6-35b-mhip", "ctx": 262144,
+                    "units": ["backend-ch"], "model": "qwen3.6-35b-mhip", "ctx": 262144,
                 }]}},
                 "scheduler": {"enabled": True, "checkpoint_on_turn": False,
                               "virtual_slots": {"enabled": True, "min_park_tokens": 0}},
@@ -462,11 +462,11 @@ def _config(tmp_path: Path, url: str, engine, *, np: int = 1):
             "handoff_target_dir": str(shared),
             "units": {
                 "enabled": True, "default_mode": "S-MIX",
-                "units": {"u-hip-35b": {"arch": "hip", "vram_gib": 19.2}},
-                "products": {"35b": {"ctx_min": 262144, "prefer": ["u-hip-35b"]}},
+                "units": {"backend-ch": {"arch": "hip", "vram_gib": 19.2}},
+                "products": {"35b": {"ctx_min": 262144, "prefer": ["backend-ch"]}},
                 "modes": {"S-MIX": {"placements": [{
                     "product": "35b", "backend": BACKEND,
-                    "units": ["u-hip-35b"], "model": "qwen3.6-35b-mhip", "ctx": 262144,
+                    "units": ["backend-ch"], "model": "qwen3.6-35b-mhip", "ctx": 262144,
                 }]}},
                 "scheduler": {
                     "enabled": True, "checkpoint_on_turn": False, "rx_thermal_gate": False,

@@ -1,63 +1,63 @@
 {
   "budget": "value",
   "drain": {
-    "amd-block-27b": {
+    "backend-a": {
       "fenced": "value",
       "inflight": "value",
       "paused": "value",
       "queued": "value",
       "ttl_s": "value"
     },
-    "amd-block-35b": {
+    "backend-b": {
       "fenced": "value",
       "inflight": "value",
       "paused": "value",
       "queued": "value",
       "ttl_s": "value"
     },
-    "amd-block-q4": {
+    "backend-d": {
       "fenced": "value",
       "inflight": "value",
       "paused": "value",
       "queued": "value",
       "ttl_s": "value"
     },
-    "mi50-inkling": {
+    "backend-t": {
       "fenced": "value",
       "inflight": "value",
       "paused": "value",
       "queued": "value",
       "ttl_s": "value"
     },
-    "rtx3090-27b": {
+    "backend-au": {
       "fenced": "value",
       "inflight": "value",
       "paused": "value",
       "queued": "value",
       "ttl_s": "value"
     },
-    "rtx3090-35b": {
+    "backend-bx": {
       "fenced": "value",
       "inflight": "value",
       "paused": "value",
       "queued": "value",
       "ttl_s": "value"
     },
-    "rtx3090-inkling": {
+    "backend-ca": {
       "fenced": "value",
       "inflight": "value",
       "paused": "value",
       "queued": "value",
       "ttl_s": "value"
     },
-    "rtx3090-inkling-long": {
+    "backend-cb": {
       "fenced": "value",
       "inflight": "value",
       "paused": "value",
       "queued": "value",
       "ttl_s": "value"
     },
-    "rtx3090-q4": {
+    "backend-cd": {
       "fenced": "value",
       "inflight": "value",
       "paused": "value",
@@ -231,7 +231,7 @@
     "prefix_hash_exact": "value"
   },
   "health": {
-    "amd-block-27b": {
+    "backend-a": {
       "absent_after": "value",
       "absent_hold_s": "value",
       "healthy": "value",
@@ -241,7 +241,7 @@
       "state": "value",
       "streak": "value"
     },
-    "amd-block-35b": {
+    "backend-b": {
       "absent_after": "value",
       "absent_hold_s": "value",
       "healthy": "value",
@@ -251,7 +251,7 @@
       "state": "value",
       "streak": "value"
     },
-    "amd-block-q4": {
+    "backend-d": {
       "absent_after": "value",
       "absent_hold_s": "value",
       "healthy": "value",
@@ -261,7 +261,7 @@
       "state": "value",
       "streak": "value"
     },
-    "mi50-inkling": {
+    "backend-t": {
       "absent_after": "value",
       "absent_hold_s": "value",
       "healthy": "value",
@@ -271,7 +271,7 @@
       "state": "value",
       "streak": "value"
     },
-    "rtx3090-27b": {
+    "backend-au": {
       "absent_after": "value",
       "absent_hold_s": "value",
       "healthy": "value",
@@ -281,7 +281,7 @@
       "state": "value",
       "streak": "value"
     },
-    "rtx3090-35b": {
+    "backend-bx": {
       "absent_after": "value",
       "absent_hold_s": "value",
       "healthy": "value",
@@ -291,7 +291,7 @@
       "state": "value",
       "streak": "value"
     },
-    "rtx3090-inkling": {
+    "backend-ca": {
       "absent_after": "value",
       "absent_hold_s": "value",
       "healthy": "value",
@@ -301,7 +301,7 @@
       "state": "value",
       "streak": "value"
     },
-    "rtx3090-inkling-long": {
+    "backend-cb": {
       "absent_after": "value",
       "absent_hold_s": "value",
       "healthy": "value",
@@ -311,7 +311,7 @@
       "state": "value",
       "streak": "value"
     },
-    "rtx3090-q4": {
+    "backend-cd": {
       "absent_after": "value",
       "absent_hold_s": "value",
       "healthy": "value",
@@ -357,7 +357,7 @@
     "backpressure_rejects": "value",
     "backpressure_waits": "value",
     "boards": {
-      "amd-block-35b": {
+      "backend-b": {
         "arch": "value",
         "backend": "value",
         "engine_epoch": "value",
@@ -394,7 +394,7 @@
         "vram_total_gib": "value",
         "vram_used_gib": "value"
       },
-      "rtx3090-27b": {
+      "backend-au": {
         "arch": "value",
         "backend": "value",
         "engine_epoch": "value",
@@ -431,6 +431,44 @@
         "vram_total_gib": "value",
         "vram_used_gib": "value"
       }
+    },
+    "checkpoint_idle": {
+      "defer_max_s": "value",
+      "enabled": "value",
+      "events": {
+        "deferred": {
+          "busy": "value",
+          "idle": "value",
+          "queued": "value"
+        },
+        "dropped": {
+          "invalid": "value",
+          "private": "value"
+        },
+        "failed": {
+          "contract": "value",
+          "error": "value",
+          "no_space": "value",
+          "transport": "value"
+        },
+        "saved": {
+          "idle": "value",
+          "max_age": "value",
+          "turn": "value"
+        }
+      },
+      "idle_delay_s": "value",
+      "pause_count": {
+        "idle": "value",
+        "max_age": "value",
+        "turn": "value"
+      },
+      "pause_seconds": {
+        "idle": "value",
+        "max_age": "value",
+        "turn": "value"
+      },
+      "pending": "value"
     },
     "cold_paid": {
       "pending": "value",
@@ -468,7 +506,7 @@
       "return_setup": "value",
       "units": {
         "u-3090": "value",
-        "u-mi50": "value",
+        "u-backend-e": "value",
         "u-rx": "value"
       }
     },
@@ -506,7 +544,7 @@
         "3090": {
           "[]": "value"
         },
-        "mi50": {
+        "backend-e": {
           "[]": "value"
         },
         "par": {
@@ -1049,7 +1087,7 @@
   },
   "seats": {
     "backends": {
-      "amd-block-27b": {
+      "backend-a": {
         "free": "value",
         "last_ceiling_s": "value",
         "refusals_lost": "value",
@@ -1059,7 +1097,7 @@
         "waits_ok": "value",
         "waits_timeout": "value"
       },
-      "amd-block-35b": {
+      "backend-b": {
         "free": "value",
         "last_ceiling_s": "value",
         "refusals_lost": "value",
@@ -1069,7 +1107,7 @@
         "waits_ok": "value",
         "waits_timeout": "value"
       },
-      "amd-block-q4": {
+      "backend-d": {
         "free": "value",
         "last_ceiling_s": "value",
         "refusals_lost": "value",
@@ -1079,7 +1117,7 @@
         "waits_ok": "value",
         "waits_timeout": "value"
       },
-      "mi50-inkling": {
+      "backend-t": {
         "free": "value",
         "last_ceiling_s": "value",
         "refusals_lost": "value",
@@ -1089,7 +1127,7 @@
         "waits_ok": "value",
         "waits_timeout": "value"
       },
-      "rtx3090-27b": {
+      "backend-au": {
         "free": "value",
         "last_ceiling_s": "value",
         "refusals_lost": "value",
@@ -1099,7 +1137,7 @@
         "waits_ok": "value",
         "waits_timeout": "value"
       },
-      "rtx3090-35b": {
+      "backend-bx": {
         "free": "value",
         "last_ceiling_s": "value",
         "refusals_lost": "value",
@@ -1109,7 +1147,7 @@
         "waits_ok": "value",
         "waits_timeout": "value"
       },
-      "rtx3090-inkling": {
+      "backend-ca": {
         "free": "value",
         "last_ceiling_s": "value",
         "refusals_lost": "value",
@@ -1119,7 +1157,7 @@
         "waits_ok": "value",
         "waits_timeout": "value"
       },
-      "rtx3090-inkling-long": {
+      "backend-cb": {
         "free": "value",
         "last_ceiling_s": "value",
         "refusals_lost": "value",
@@ -1129,7 +1167,7 @@
         "waits_ok": "value",
         "waits_timeout": "value"
       },
-      "rtx3090-q4": {
+      "backend-cd": {
         "free": "value",
         "last_ceiling_s": "value",
         "refusals_lost": "value",

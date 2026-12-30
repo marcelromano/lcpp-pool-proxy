@@ -27,14 +27,14 @@ async def setup_pair(tmp_path):
         dst.mkdir(exist_ok=True)
         gguf = tmp_path / "27b.gguf"
         gguf.write_bytes(b"same model")
-        a, b = await SlotEngine("3090", src).start(), await SlotEngine("mi50", dst).start()
+        a, b = await SlotEngine("3090", src).start(), await SlotEngine("backend-e", dst).start()
         a.np = b.np = np
         a.chat_tokens = b.chat_tokens = "tokenize"   # decode usa o mesmo tokenizador do /tokenize
         backends = [be(f, np=np, prefill_tps=1000 if f is a else 100,
                        handoff_model_path=f.gguf, handoff_gguf_path=str(gguf),
                        handoff_state_format="mainline-q8-q4") for f in (a, b)]
         cfg = make_cfg(backends, probe_enabled=False, long_prompt_tokens=1,
-                       handoff_enabled=enabled, handoff_source="3090", handoff_target="mi50",
+                       handoff_enabled=enabled, handoff_source="3090", handoff_target="backend-e",
                        handoff_models=["pool"], handoff_min_tokens=8,
                        handoff_transport=transport, handoff_source_dir=str(src), handoff_target_dir=str(dst),
                        handoff_stage_overhead_s=0.5)
@@ -64,7 +64,7 @@ U = [{"role": "user", "content": "a" * 60}]
 async def test_handoff_success(setup_pair, transport, stream):
     p, a, b = await setup_pair(transport)
     status, backend, reason, text = await p.chat(U, body={"stream": stream, "temperature": 0.3})
-    assert (status, backend, reason) == (200, "mi50", "handoff")
+    assert (status, backend, reason) == (200, "backend-e", "handoff")
     assert [e[0] for e in a.events] == ["template", "prefill", "save"]
     assert [e[0] for e in b.events] == ["template", "restore"]
     prefill = a.events[1][1]
@@ -73,7 +73,7 @@ async def test_handoff_success(setup_pair, transport, stream):
                                        "temperature": 0.3, "id_slot": 0, "cache_prompt": True}
     assert not list(a.directory.iterdir()) and not list(b.directory.iterdir())
     assert all(st.inflight == 0 and not st.handoff_busy for st in p.app.pool.states.values())
-    assert p.app.pool._affinity_lookup(RequestInfo.from_body({"messages": U + U}, p.app.cfg.settings)) == "mi50"
+    assert p.app.pool._affinity_lookup(RequestInfo.from_body({"messages": U + U}, p.app.cfg.settings)) == "backend-e"
 
 
 @pytest.mark.parametrize("stage", ["prefill", "save", "restore", "partial", "busy", "gguf", "tokens", "hash"])
@@ -88,7 +88,7 @@ async def test_failures_fall_back(setup_pair, tmp_path, stage):
     elif stage == "hash":
         other = tmp_path / "other.gguf"
         other.write_bytes(b"other quant")
-        p.app.pool.states["mi50"].cfg.handoff_gguf_path = str(other)
+        p.app.pool.states["backend-e"].cfg.handoff_gguf_path = str(other)
         p.app.cold_handoff.ready_digest(str(other))
         await asyncio.gather(*list(p.app.cold_handoff.hash_tasks.values()))
     else:
@@ -115,10 +115,10 @@ async def test_other_requests_keep_routing(setup_pair, kind):
         body["messages"] = [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "x"}}]}]
     info = RequestInfo.from_body(body, p.app.cfg.settings)
     if kind == "reuse":
-        info.reuse["mi50"] = 1
+        info.reuse["backend-e"] = 1
     if kind == "mirror":
         info.chain.append("extension")
-        p.app.pool.record_affinity(RequestInfo.from_body(body, p.app.cfg.settings), "mi50")
+        p.app.pool.record_affinity(RequestInfo.from_body(body, p.app.cfg.settings), "backend-e")
     if kind == "occupied":
         p.app.pool.states["3090"].queued = 1
     assert await p.app.cold_handoff.attempt(None, b"", body, info) is None
@@ -143,7 +143,7 @@ async def test_normal_request_waits_and_source_is_released(setup_pair):
     a.pause.set()
     results = await asyncio.gather(first, second)
     assert all(r[0] == 200 for r in results)
-    assert results[0][1:3] == ("mi50", "handoff")
+    assert results[0][1:3] == ("backend-e", "handoff")
     assert all(st.inflight == 0 and st.queued == 0 for st in p.app.pool.states.values())
 
 
@@ -195,9 +195,9 @@ async def test_source_available_during_decode_and_np2_reserved(setup_pair):
         await asyncio.sleep(0.005)
     assert b.active == 1
     assert p.app.pool.states["3090"].inflight == 0
-    assert p.app.pool.states["mi50"].inflight == 2
+    assert p.app.pool.states["backend-e"].inflight == 2
     assert (await p.chat(U))[1] == "3090"
-    assert (await task)[1] == "mi50"
+    assert (await task)[1] == "backend-e"
     assert all(st.inflight == 0 for st in p.app.pool.states.values())
 
 
@@ -227,7 +227,7 @@ async def test_pending_hash_routes_without_reserving_or_blocking(setup_pair, mon
     finally:
         release.set()
         await asyncio.gather(*list(cold.hash_tasks.values()))
-    assert (await p.chat(U))[1:3] == ("mi50", "handoff")
+    assert (await p.chat(U))[1:3] == ("backend-e", "handoff")
     assert len(calls) == 1
 
 
@@ -297,8 +297,8 @@ async def test_stale_epoch_unacknowledged_operation_is_fenced_and_succeeds(tmp_p
     from pool_proxy.slotops import SlotOperations, SlotOperationError
     import time
     db_path = tmp_path / "test-slotops.sqlite3"
-    client = SlotOperations(db_path, "backend:rtx3090-27b", timeout_s=10.0,
-                            engine_id="rtx3090-27b", engine_owner="proxy",
+    client = SlotOperations(db_path, "backend:backend-au", timeout_s=10.0,
+                            engine_id="backend-au", engine_owner="proxy",
                             endpoint="http://127.0.0.1:8001", model="qwen3.8-27b")
 
     # Simula registro de operacao na epoca antiga que ficou pendente

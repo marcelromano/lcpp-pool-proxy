@@ -45,8 +45,9 @@ BASES = {
 }
 
 #: Id de entrega: `tNNNN` (com sufixo de variante, ex. `t2852c`) ou o commit quando o assunto
-#: nao cita tarefa (`commit-1df0e2e`). Id inventado (`outros`, `final2`) nao entra.
-ID_ENTREGA = re.compile(r"^(?:t\d{4}[a-z]?|f\d{3,5}-(?:p\d+|[a-z])|commit-[0-9a-f]{7})$")
+#: nao cita tarefa (`commit-1df0e2e`), inclusive slug tematico (`commit-pd-auto`). Id inventado
+#: (`outros`, `final2`) nao entra.
+ID_ENTREGA = re.compile(r"^(?:t\d{4}[a-z]?|f\d{3,5}-(?:p\d+|[a-z])|commit-(?:[0-9a-f]{7}|[a-z0-9]+(?:-[a-z0-9]+)*))$")
 
 
 def _flat(obj, path=()) -> dict[tuple[str, ...], object]:
@@ -95,7 +96,8 @@ def test_o_registro_carrega_e_cada_entrega_diz_por_que_existe():
     dados = carregar()
     assert len(dados) >= 20, f"registro pequeno demais ({len(dados)} entregas): suspeito"
     for nome, entrega in dados.items():
-        assert ID_ENTREGA.match(nome), f"{nome}: id fora do padrao (tNNNN, fNNN-fatia ou commit-<sha7>)"
+        assert ID_ENTREGA.match(nome), (f"{nome}: id fora do padrao "
+                                        "(tNNNN, fNNN-fatia ou commit-<sha7|slug>)")
         assert entrega["motivo"].strip() and entrega["rollback"].strip(), nome
         if not entrega.get("added"):
             # entrega sem folha nova so' se declara `changed`/`removed`/`dropped`
@@ -168,8 +170,8 @@ def test_as_contagens_do_catalogo_nao_mudaram_na_migracao():
 
     O primeiro numero e' o TAMANHO do catalogo e cresce a cada entrega aditiva: 474 era o
     conjunto no dia da migracao; a t2896 acrescentou 25 folhas (o par denso->denso do Qwen4:
-    seis `handoff_*` no `amd-block-q4` e o backend `rtx3090-q4`), entao 499; a t2916
-    acrescentou 7 (descritor exigido e `spec-type` nas duas pontas, `rtx3090-q4` no atuador/
+    seis `handoff_*` no `backend-d` e o backend `backend-cd`), entao 499; a t2916
+    acrescentou 7 (descritor exigido e `spec-type` nas duas pontas, `backend-cd` no atuador/
     ponte/log, `low_session_save_from` e o `prefer[2]` do produto), entao 506; a t2942
     (ativada pela t2946/F-807) acrescentou 43 (a folha `scheduler.policy` e o bloco
     `units.traffic` em `mode: shadow`: matriz de 10 perfis, janela e histerese), entao 549; a
@@ -181,13 +183,21 @@ def test_as_contagens_do_catalogo_nao_mudaram_na_migracao():
     a mesma t3003 acrescenta 2 (`declared_only` do preset comfyui-3090 e `exclude_named.1`
     = S-COMFY-3090 com modular ACTIVE), total 707; F-936 P1 e A acrescentam uma
     folha cada (flag e base declarada), total 709; F-937 (commit-b35ff80) acrescenta 1
-    (`scheduler.qwen4_pressure_balance`), total 710.
+    (`scheduler.qwen4_pressure_balance`), total 710; P-024 acrescenta 2
+    (`settings.units.scheduler.migration_econ.mode` e `.pairs.0`), total 720.
+    F-1146 (STT de 20/12) muda 2 folhas contra a viva do control-host (`companion` e `setups.0` da
+    perna 3090), entao as mudadas `live-CT-ID` vao de 15 a 17.
+    P-025 (25/12) acrescenta `backends.backend-d.kv_unified_ctx`, total 721.
+    O PD automatico (commit-pd-auto) acrescenta as 7 folhas de `settings.pd`, total 728.
+    commit-strata-3090 (Strata na 3090) troca 4 `handoff_preset.*` por 4 chaves de engine
+    (`engine_kind`, `strata_dialect`, `slotops_strata_compat`, `health_loaded_field`),
+    mantendo o catalogo em 728 folhas; as 4 descartadas sobem o descarte a 10.
     Os outros cinco numeros (removidas/descartadas/mudadas) ficam congelados.
     """
     assert (len(acrescentadas()), len(removidas(base="live-t2275")),
             len(removidas(base="live-CT-ID")), len(descartadas()),
             len(mudancas(base="live-t2275")), len(mudancas(base="live-CT-ID"))) \
-        == (718, 8, 6, 6, 4, 15)  # F-964: seis folhas novas e novo escopo do canário
+        == (728, 8, 6, 10, 4, 17)  # +4 novas e -4 handoff_preset descartadas (Strata 3090)
 
 
 # --------------------------------------------------- 3. promover entrega = escrever UM arquivo

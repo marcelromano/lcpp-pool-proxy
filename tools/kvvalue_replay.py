@@ -51,7 +51,7 @@ GIB = 1024 ** 3
 
 # --- ancoras medidas no parque (nao inventadas) -----------------------------
 # t2311/J1: snapshot v4 do 35B (q8_0 KV + KV do draft MTP) = 188,5 MiB + 12 980 B/token,
-# residuo zero em 5 pontos. Confere com os `unit-amd-block-35b-*` do control-host (1 044 782 344 B
+# residuo zero em 5 pontos. Confere com os `unit-backend-b-*` do control-host (1 044 782 344 B
 # para ~65k tokens, 441 213 176 B para ~19k tokens).
 SNAP_BASE = {"qwen3.6-35b": 188.5 * 1024 ** 2}
 SNAP_PER_TOKEN = {"qwen3.6-35b": 12980}

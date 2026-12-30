@@ -36,8 +36,8 @@ DEPLOY_DIR = Path(__file__).resolve().parents[1] / "deploy"
 UUID = "GPU-2d4056c3af2f7817"
 R1_CANDIDATE = DEPLOY_DIR / "config-r1-candidate.yaml"
 
-BRIDGE_ENGINES = {"rx-27b": "u-rx-27b", "amd-block-27b": "u-hip-35b",
-                  "amd-block-35b": "u-hip-35b"}
+BRIDGE_ENGINES = {"rx-27b": "u-rx-27b", "backend-a": "backend-ch",
+                  "backend-b": "backend-ch"}
 
 
 def bridge_payload(
@@ -74,9 +74,9 @@ def bridge_payload(
             "journal_lines": 1965, "cpu_fallback": cpu_fallback if journal_checked else None,
             "on_gpu": bool(active and vram_gib >= 0.5 and journal_checked and not cpu_fallback),
         },
-        "u-hip-35b": {
-            "unit": "u-hip-35b", "port": 8005,
-            "backends": ["amd-block-27b", "amd-block-35b"],
+        "backend-ch": {
+            "unit": "backend-ch", "port": 8005,
+            "backends": ["backend-a", "backend-b"],
             "active": False, "unit_state": "inactive", "sub_state": "dead",
             "main_pid": 0, "pid": None, "started_at": None, "uptime_s": None,
             "health_ok": False, "health_status_code": None, "health_status": None,
@@ -131,20 +131,20 @@ def collector(payload: dict | None, **kwargs) -> HttpHealthCollector:
 
 async def test_happy_path_maps_thermal_and_engine_on_gpu():
     col = collector(bridge_payload())
-    b = board_for("amd-block-35b")
-    # a unit u-hip-35b esta inativa no payload padrao -> fail-closed para o 35B
+    b = board_for("backend-b")
+    # a unit backend-ch esta inativa no payload padrao -> fail-closed para o 35B
     sample = await col.collect(b)
     assert sample is not None
     assert sample.engine_on_gpu is False
     assert sample.thermal is not None and sample.thermal.in_contract is True
 
     engines = bridge_payload()["engines"]
-    engines["u-hip-35b"] = dict(engines["u-rx-27b"], unit="u-hip-35b", port=8005,
-                                backends=["amd-block-27b", "amd-block-35b"],
+    engines["backend-ch"] = dict(engines["u-rx-27b"], unit="backend-ch", port=8005,
+                                backends=["backend-a", "backend-b"],
                                 vram_gib=12.4, vram_rx_gib=8.2)
     payload = bridge_payload(engines=engines)
     col = collector(payload)
-    sample = await col.collect(board_for("amd-block-35b"))
+    sample = await col.collect(board_for("backend-b"))
     assert sample.engine_on_gpu is True
     assert sample.http_ok is True
     assert sample.vram_used_gib == pytest.approx(12.4)
@@ -250,7 +250,7 @@ async def test_fail_closed_on_wrong_uuid():
 
 async def test_fail_closed_on_missing_engine_in_payload():
     payload = bridge_payload()
-    payload["engines"] = {"u-hip-35b": payload["engines"]["u-hip-35b"]}
+    payload["engines"] = {"backend-ch": payload["engines"]["backend-ch"]}
     col = collector(payload)
     b = board_for("rx-27b")
     _assert_fail_closed(await col.collect(b), b)
@@ -303,16 +303,16 @@ async def test_backend_outside_bridge_goes_to_fallback(tmp_path: Path):
                         encoding="utf-8")
     from pool_proxy.scheduler import EngineGpuLogVramCollector
     fallback = CompositeHealthCollector(
-        gpu_collector=EngineGpuLogVramCollector({"rtx3090-27b": str(log_3090)}),
+        gpu_collector=EngineGpuLogVramCollector({"backend-au": str(log_3090)}),
         rx_collector=RxSysfsThermalCollector(str(tmp_path), expected_uuid=UUID),
     )
     col = collector(bridge_payload(), fallback=fallback)
-    sample = await col.collect(board_for("rtx3090-27b", thermal_required=False))
+    sample = await col.collect(board_for("backend-au", thermal_required=False))
     assert sample.engine_on_gpu is True
     assert sample.vram_used_gib == pytest.approx(0.0)
     # backend fora do mapa e sem fallback -> None (o scheduler aplica o fail-closed)
     col_no_fb = collector(bridge_payload())
-    assert await col_no_fb.collect(board_for("rtx3090-27b")) is None
+    assert await col_no_fb.collect(board_for("backend-au")) is None
 
 
 def _sched(backends: list[dict], scheduler: dict) -> GlobalScheduler:
@@ -326,7 +326,7 @@ def _sched(backends: list[dict], scheduler: dict) -> GlobalScheduler:
             "products": {"27b": {"ctx_min": 131072, "prefer": ["u-rx"]},
                          "35b": {"ctx_min": 262144, "prefer": ["u-rx"]}},
             "modes": {"S-MIX": {"placements": [
-                {"product": "35b", "backend": "amd-block-35b", "units": ["u-rx"], "ctx": 262144},
+                {"product": "35b", "backend": "backend-b", "units": ["u-rx"], "ctx": 262144},
                 {"product": "27b", "backend": "rx-27b", "units": ["u-rx"], "ctx": 131072},
             ]}},
             "scheduler": scheduler,
@@ -340,7 +340,7 @@ def _sched(backends: list[dict], scheduler: dict) -> GlobalScheduler:
 async def test_scheduler_board_available_via_bridge():
     sched = _sched(
         [{"name": "rx-27b", "url": "http://127.0.0.1:1", "np": 2, "ctx_max": 131072},
-         {"name": "amd-block-35b", "url": "http://127.0.0.1:2", "np": 2, "ctx_max": 262144}],
+         {"name": "backend-b", "url": "http://127.0.0.1:2", "np": 2, "ctx_max": 262144}],
         {"enabled": True, "rx_thermal_units": ["u-rx"],
          "health_bridge_url": "http://192.0.2.1:8010/health",
          "health_bridge_engines": {"rx-27b": "u-rx-27b"},
@@ -424,15 +424,15 @@ async def test_real_http_transport_against_local_bridge():
 
 
 def test_r1_candidate_config_points_to_bridge():
-    """t2156/R1c: a config do R1 usa a forma MULTIPLA (rx-host :8010 + rtx3090-host :8011)."""
+    """t2156/R1c: a config do R1 usa a forma MULTIPLA (rx-host :8010 + backend-bz :8011)."""
     cfg = cfgmod.load(str(R1_CANDIDATE))
     sc = cfg.settings.units.scheduler
     bridges = {b.url: b for b in sc.health_bridges}
     rx = bridges["http://192.0.2.1:8010/health"]
     assert rx.engines == {
         "rx-27b": "u-rx-27b",
-        "amd-block-27b": "u-hip-35b",
-        "amd-block-35b": "u-hip-35b",
+        "backend-a": "backend-ch",
+        "backend-b": "backend-ch",
         # t2195/FN8: a ponte do rx-host tambem cobre a engine do setup S-FN (:8003);
         # a expectativa deste teste ficou para tras no deploy da t2195 (t2196).
         "rx-flashnext": "u-rx-flashnext",
@@ -441,9 +441,9 @@ def test_r1_candidate_config_points_to_bridge():
     assert rx.timeout_s == pytest.approx(2.0)
     assert rx.max_age_s == pytest.approx(10.0)
     rtx3090 = bridges["http://192.0.2.1:8011/health"]
-    # t2160: engine de 35B (S-35N) entra na mesma ponte do rtx3090-host (:8001).
-    assert rtx3090.engines == {"rtx3090-27b": "nvidia-ik",
-                            "rtx3090-35b": "nvidia-ik-35b"}
+    # t2160: engine de 35B (S-35N) entra na mesma ponte do backend-bz (:8001).
+    assert rtx3090.engines == {"backend-au": "backend-ae",
+                            "backend-bx": "backend-af"}
     assert rtx3090.expected_uuid == "GPU-63063a5a-39b7-6276-8837-53730aefc19d"
     # o sysfs local continua declarado para o caso de o pool rodar na maquina da RX
     assert sc.rx_sysfs_root == "/sys/bus/pci/devices/0000:85:00.0"
@@ -459,8 +459,8 @@ def test_app_builds_http_collector_from_config():
     rx = col.collector_for("rx-27b")
     assert rx.url == "http://192.0.2.1:8010/health"
     assert rx.expected_uuid == "2d4056c3af2f7817"
-    assert rx.engines["amd-block-35b"] == "u-hip-35b"
-    gpu = col.collector_for("rtx3090-27b")
+    assert rx.engines["backend-b"] == "backend-ch"
+    gpu = col.collector_for("backend-au")
     assert gpu.url == "http://192.0.2.1:8011/health"
     assert gpu.expected_uuid == "63063a5a-39b7-6276-8837-53730aefc19d"
     assert isinstance(col.fallback, CompositeHealthCollector)

@@ -18,7 +18,7 @@ from pool_proxy.units import EndpointFacts
 from pool_proxy.virtual_slots import VirtualSlotPolicy
 from test_r0_scheduler import FakeParkAndTransport, FakeProbe
 
-AMD, RTX = "amd-block-q4", "rtx3090-q4"
+AMD, RTX = "backend-d", "backend-cd"
 BOARDS = {AMD, RTX}
 TOKENS = 131_087
 SIZE = 1024  # scaled disk footprint; token counts and admission/restore logic are not scaled
@@ -75,8 +75,8 @@ def test_deploy_scopes_virtual_slots_and_keeps_product_budgets():
     virt = VirtualSlotPolicy(cfg.settings.units.scheduler.virtual_slots)
     assert virt.cfg.host_cap_bytes == 0 and cfg.settings.units.scheduler.vault.cold.enabled
     assert all(virt.applies(b, "qwen4") for b in BOARDS)
-    assert not virt.applies("amd-block-35b", "35b")
-    assert not virt.applies("rtx3090-inkling", "inkling")
+    assert not virt.applies("backend-b", "35b")
+    assert not virt.applies("backend-ca", "inkling")
     assert virt.park_ceiling("35b") == 3_758_096_384
     assert virt.park_ceiling("inkling") == 5_368_709_120
     assert virt.kv_bytes(TOKENS, "qwen4") >= 2_015_600_356  # F-963 measured blob
@@ -92,6 +92,8 @@ def replay(tmp_path, monkeypatch):
 
     def make(*, host_cap=0, cold_enabled=True):
         cfg = config.load(str(CONFIG))
+        amd = next(b for b in cfg.backends if b.name == AMD)
+        amd.np, amd.kv_unified_ctx = 1, 0  # F-964/F-965 modelam o cenario np=1
         units = cfg.settings.units
         units.default_mode = "S-Q4"
         units.scheduler.health_fail_closed = False

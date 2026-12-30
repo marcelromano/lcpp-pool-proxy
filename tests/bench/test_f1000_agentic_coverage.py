@@ -16,7 +16,7 @@ WINDOWS = (
 
 def source_row(*, stamp: str, sid: str, f999: bool = False, failed: str | None = None) -> dict:
     row = {
-        "timestamp": stamp, "status": 200, "sid": sid, "backend": "amd-block-q4",
+        "timestamp": stamp, "status": 200, "sid": sid, "backend": "backend-d",
         "prompt_tokens": 1024, "generation_tokens": 64,
         "timings": {"prompt_n": 512, "cache_n": 512, "prompt_ms": 100.0},
         # Campos antigos NÃO podem virar measurement dos campos F-999.

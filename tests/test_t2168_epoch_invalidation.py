@@ -73,7 +73,7 @@ async def test_health_collector_extracts_pid_and_started_at() -> None:
     )
     board = BoardState(
         backend="rx-27b", units=("u-rx",), arch="hip", setup="S-AG",
-        product="27b", model="qwen3.8-27b-rx7900xt",
+        product="27b", model="qwen3.8-27b-backend-cf",
     )
     sample = await col.collect(board)
     assert sample is not None
@@ -84,7 +84,7 @@ async def test_health_collector_extracts_pid_and_started_at() -> None:
 async def test_epoch_change_via_health_parks_and_restores_warm_v4() -> None:
     clock = FakeClock()
     ops = FakeParkAndTransport(clock)
-    ops.facts["amd-block-27b"] = EndpointFacts(
+    ops.facts["backend-a"] = EndpointFacts(
         model_path=GGUF_27B, gguf_sha256="sha-27b", state_contract=V4,
         ctx_slot=131072, np=2, cache_type_k="q8_0", cache_type_v="q4_0",
         engine_epoch="ep-1",
@@ -94,52 +94,52 @@ async def test_epoch_change_via_health_parks_and_restores_warm_v4() -> None:
         cfg.settings.units, {b.name: b for b in cfg.backends}, ops=ops, transport=ops,
         host_probe=FakeProbe(), clock=clock.now, sleep=clock.sleep,
     )
-    # Isola o teste na amd-block-27b mantendo a 3090 indisponivel
-    sched.update_board_health("rtx3090-27b", BoardHealthSample(http_ok=False, engine_on_gpu=False))
+    # Isola o teste na backend-a mantendo a 3090 indisponivel
+    sched.update_board_health("backend-au", BoardHealthSample(http_ok=False, engine_on_gpu=False))
     sched.update_board_health(
-        "amd-block-27b",
+        "backend-a",
         BoardHealthSample(http_ok=True, engine_on_gpu=True, vram_used_gib=18.0,
                           vram_total_gib=20.0, thermal=ThermalState(required=False),
                           engine_epoch="1001:500.0"),
     )
 
-    # Turno 1: frio na amd-block-27b, gera checkpoint v4 no cofre
+    # Turno 1: frio na backend-a, gera checkpoint v4 no cofre
     lease1 = await sched.submit("sess-rx", "27b", 12000, 32, priority=Priority.INTERACTIVE)
-    assert lease1.board == "amd-block-27b"
+    assert lease1.board == "backend-a"
     assert not lease1.migrated
     assert lease1.cache_reuse_tokens == 0
     await sched.complete_turn(lease1, 12032)
     lease1.release()
 
-    assert sched.boards["amd-block-27b"].slot_sessions[lease1.slot] == "sess-rx"
+    assert sched.boards["backend-a"].slot_sessions[lease1.slot] == "sess-rx"
     assert sched.vault.get("sess-rx").v4_snapshot is not None
 
     # Drain + restart (nova epoch) + resume
-    sched.sync_drain_fence("amd-block-27b", True)
+    sched.sync_drain_fence("backend-a", True)
     sched.update_board_health(
-        "amd-block-27b",
+        "backend-a",
         BoardHealthSample(http_ok=False, engine_on_gpu=False, engine_epoch=None),
     )
     # Enquanto engine esta fora, snapshot continua preservado e epoch anterior nao e apagada
-    assert sched.boards["amd-block-27b"].engine_epoch == "1001:500.0"
+    assert sched.boards["backend-a"].engine_epoch == "1001:500.0"
 
     sched.update_board_health(
-        "amd-block-27b",
+        "backend-a",
         BoardHealthSample(http_ok=True, engine_on_gpu=True, vram_used_gib=18.0,
                           vram_total_gib=20.0, thermal=ThermalState(required=False),
                           engine_epoch="2002:600.0"),
     )
-    sched.sync_drain_fence("amd-block-27b", False)
+    sched.sync_drain_fence("backend-a", False)
 
     # slot_sessions foi limpo, sessao ficou parked (board=None) com snapshot v4
-    assert sched.boards["amd-block-27b"].slot_sessions[lease1.slot] is None
+    assert sched.boards["backend-a"].slot_sessions[lease1.slot] is None
     rec = sched.vault.get("sess-rx")
     assert rec is not None and rec.board is None and rec.v4_snapshot is not None
 
     # Turno 2: restaura do cofre (warm_v4) em vez de bater frio como scheduler_affinity
     restores_before = sum(1 for e in ops.events if e[0] == "restore_v4")
     lease2 = await sched.submit("sess-rx", "27b", 12032, 32, priority=Priority.INTERACTIVE)
-    assert lease2.board == "amd-block-27b"
+    assert lease2.board == "backend-a"
     assert lease2.migrated is True
     assert lease2.migration_result is not None
     assert lease2.migration_result.outcome == MigrationOutcome.WARM_V4
@@ -158,9 +158,9 @@ async def test_epoch_change_without_snapshot_falls_back_to_explicit_cold() -> No
         cfg.settings.units, {b.name: b for b in cfg.backends}, ops=ops, transport=ops,
         host_probe=FakeProbe(), clock=clock.now, sleep=clock.sleep,
     )
-    sched.update_board_health("rtx3090-27b", BoardHealthSample(http_ok=False, engine_on_gpu=False))
+    sched.update_board_health("backend-au", BoardHealthSample(http_ok=False, engine_on_gpu=False))
     sched.update_board_health(
-        "amd-block-27b",
+        "backend-a",
         BoardHealthSample(http_ok=True, engine_on_gpu=True, engine_epoch="1001:500.0"),
     )
 
@@ -171,13 +171,13 @@ async def test_epoch_change_without_snapshot_falls_back_to_explicit_cold() -> No
 
     # Restart -> nova epoch
     sched.update_board_health(
-        "amd-block-27b",
+        "backend-a",
         BoardHealthSample(http_ok=True, engine_on_gpu=True, engine_epoch="2002:600.0"),
     )
-    assert sched.boards["amd-block-27b"].slot_sessions[lease1.slot] is None
+    assert sched.boards["backend-a"].slot_sessions[lease1.slot] is None
 
     lease2 = await sched.submit("sess-cold", "27b", 10032, 32)
-    assert lease2.board == "amd-block-27b"
+    assert lease2.board == "backend-a"
     assert lease2.migrated is False
     assert lease2.cache_reuse_tokens == 0
     lease2.release()
@@ -187,7 +187,7 @@ async def test_epoch_change_without_snapshot_falls_back_to_explicit_cold() -> No
 async def test_slotops_epoch_change_detected_at_dispatch_restores_warm_v4() -> None:
     clock = FakeClock()
     ops = FakeParkAndTransport(clock)
-    ops.facts["amd-block-27b"] = EndpointFacts(
+    ops.facts["backend-a"] = EndpointFacts(
         model_path=GGUF_27B, gguf_sha256="sha-27b", state_contract=V4,
         ctx_slot=131072, np=2, cache_type_k="q8_0", cache_type_v="q4_0",
         engine_epoch="slotops-ep-1",
@@ -197,22 +197,22 @@ async def test_slotops_epoch_change_detected_at_dispatch_restores_warm_v4() -> N
         cfg.settings.units, {b.name: b for b in cfg.backends}, ops=ops, transport=ops,
         host_probe=FakeProbe(), clock=clock.now, sleep=clock.sleep,
     )
-    sched.update_board_health("rtx3090-27b", BoardHealthSample(http_ok=False, engine_on_gpu=False))
-    sched.update_board_health("amd-block-27b", BoardHealthSample(http_ok=True, engine_on_gpu=True))
+    sched.update_board_health("backend-au", BoardHealthSample(http_ok=False, engine_on_gpu=False))
+    sched.update_board_health("backend-a", BoardHealthSample(http_ok=True, engine_on_gpu=True))
 
     lease1 = await sched.submit("sess-slotops", "27b", 12000, 32)
     await sched.complete_turn(lease1, 12032)
     lease1.release()
 
     # Simula restart sem passar pelo health_collector: apenas a epoch de slot-operations muda
-    ops.facts["amd-block-27b"] = EndpointFacts(
+    ops.facts["backend-a"] = EndpointFacts(
         model_path=GGUF_27B, gguf_sha256="sha-27b", state_contract=V4,
         ctx_slot=131072, np=2, cache_type_k="q8_0", cache_type_v="q4_0",
         engine_epoch="slotops-ep-2",
     )
     restores_before = sum(1 for e in ops.events if e[0] == "restore_v4")
     lease2 = await sched.submit("sess-slotops", "27b", 12032, 32, require_cache_n=True)
-    assert lease2.board == "amd-block-27b"
+    assert lease2.board == "backend-a"
     assert lease2.migrated is True
     assert lease2.migration_result is not None
     assert lease2.migration_result.outcome == MigrationOutcome.WARM_V4

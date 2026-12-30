@@ -30,7 +30,7 @@ REASONS = WAITABLE + FINAL
 
 @dataclass(frozen=True)
 class CardDemand:
-    unit: str                 # `u-3090`, `u-rx`, `u-mi50` ou `cpu`
+    unit: str                 # `u-3090`, `u-rx`, `u-backend-e` ou `cpu`
     vram_mib: int
     owner: str                # backend/estagio que segura o lease
     exclusive: bool = False   # True = ninguem mais de midia na placa (ComfyUI grande)

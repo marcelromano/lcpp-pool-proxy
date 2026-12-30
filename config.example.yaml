@@ -17,7 +17,7 @@ settings:
   probe_slots_ttl_s: 1.5
 
 backends:
-  - name: rtx3090            # LXC rtx3090-host, ik_llama :8001
+  - name: backend-at            # LXC backend-bz, ik_llama :8001
     url: http://192.0.2.1:8001
     key_env: POOL_KEY_RTX3090
     vision: true
@@ -27,7 +27,7 @@ backends:
     prefill_tps: 1000
     decode_tps: 68
 
-  - name: mi50-0             # LXC mi50-host, mainline, -sm none
+  - name: backend-f             # LXC backend-r, mainline, -sm none
     url: http://192.0.2.1:8011
     key_env: POOL_KEY_MI50
     vision: false
@@ -36,7 +36,7 @@ backends:
     prefill_tps: 140
     decode_tps: 31
 
-  - name: mi50-1
+  - name: backend-g
     url: http://192.0.2.1:8012
     key_env: POOL_KEY_MI50
     vision: false
@@ -57,7 +57,7 @@ backends:
   # Backend em router mode (llama-server mainline sem --model, --no-models-autoload). Um arranjo de
   # modelos ("modo") ativo por vez; o pool-proxy troca de modo por demanda (doc 23, sec. 4.2).
   # Pedidos sao roteados para ele pelo campo `model` (nome canonico, alias ou default_model).
-  # - name: mi50-router         # LXC mi50-host; preset com stop-timeout=120 e slot-save-path por modelo
+  # - name: backend-u         # LXC backend-r; preset com stop-timeout=120 e slot-save-path por modelo
   #   url: http://192.0.2.1:8010
   #   key_env: POOL_KEY_MI50
   #   router: true
@@ -66,10 +66,10 @@ backends:
   #   prefill_tps: 140
   #   decode_tps: 31
   #   default_mode: m27         # modo aplicado no start se o conjunto carregado nao casar com nenhum
-  #   default_model: qwen38-27b-mi50a # modelo para pedidos cujo `model` o router nao conhece (ex.: "qwen3.8-27b")
-  #   model_aliases: {qwen3.8-27b: qwen38-27b-mi50a, qwen3.6-35b: qwen35-moe-2gpu}
+  #   default_model: qwen38-27b-backend-z # modelo para pedidos cujo `model` o router nao conhece (ex.: "qwen3.8-27b")
+  #   model_aliases: {qwen3.8-27b: qwen38-27b-backend-z, qwen3.6-35b: qwen35-moe-2gpu}
   #   modes:                    # modo -> modelos (nomes das secoes do preset INI do router)
-  #     m27: [qwen38-27b-mi50a, qwen38-27b-mi50b]   # carregados um de cada vez, na ordem
+  #     m27: [qwen38-27b-backend-z, qwen38-27b-backend-aa]   # carregados um de cada vez, na ordem
   #     m35: [qwen35-moe-2gpu]
   #   no_slot_save: []          # modelos sem --slot-save-path (ex.: MinerU): pula save/restore (501 tambem e tratado como "sem estado")
   #   mode_policy:              # tudo em segundos
@@ -82,7 +82,7 @@ backends:
   #     drain_timeout_s: 120        # espera dos pedidos em voo; estourou => troca abortada, nada descarregado
   #     switch_timeout_s: 120       # espera de um pedido por modelo indisponivel; depois spill/503
   #     load_timeout_s: 300
-  #     unload_timeout_s: 180       # >= stop-timeout do preset (MI50: 120)
+  #     unload_timeout_s: 180       # >= stop-timeout do preset (backend-e: 120)
   #     fail_backoff_s: 60          # apos falha, dobra a cada falha seguida (max x64)
   #     recover_interval_s: 30
   #     save_slots: true

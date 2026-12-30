@@ -94,7 +94,7 @@ def test_f3_config_viva_parseia_e_chave_desconhecida_reprova():
     import os
     yaml = os.path.join(os.path.dirname(__file__), "..", "deploy", "config-handoff-router.yaml")
     cfg = cfgmod.load(yaml)
-    assert [b.name for b in cfg.backends] == ["rtx3090-27b", "mi50-router"]
+    assert [b.name for b in cfg.backends] == ["backend-au", "backend-u"]
     with pytest.raises(ValueError):
         cfgmod.from_dict({"backends": [{"name": "a", "url": "http://x", "inexistente": 1}]})
     with pytest.raises(ValueError):

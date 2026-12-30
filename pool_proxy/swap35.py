@@ -1,7 +1,7 @@
 """Handoff do Qwen3.6-35B-A3B: prefill na RTX 3090 (engine de troca) -> decode nas MI50.
 
 O 35B (22,3 GB de pesos+KV na 3090) NAO coexiste com o 27B residente (18,5 GB). Por isso o
-caminho tem uma janela: o `prefill35-ctl` (LXC rtx3090-host) para o `nvidia-ik` COM DRENO, sobe o engine
+caminho tem uma janela: o `prefill35-ctl` do host de prefill para o `nvidia-ik` COM DRENO, sobe o engine
 35B de prefill, e o pool-proxy faz prefill+save, restaura o slot no `mi50-35b` do router e
 decodifica nas MI50. Em QUALQUER falha o pedido segue para o 35B direto nas MI50 e o 27B volta
 para a 3090 (garantia do ctl: finally + TTL + ledger/reconcile no boot e no startup do proxy).
@@ -18,6 +18,7 @@ Gate (todos obrigatorios, checados antes de reservar qualquer coisa):
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
 import os
@@ -26,11 +27,14 @@ from pathlib import Path
 
 import aiohttp
 
+from . import slot_privacy
 from .handoff import HandoffError
 from .engine import MODELS
 from .kv import snapshot as snaps
 from .routerctl import RouterError
 from .slotops import SlotOperationError, SlotOperations
+from .strata import (prefill_path_for, prefill_refused, prefill_request, require_published_for,
+                     strata_compat_for, token_ids)
 
 log = logging.getLogger("pool_proxy.swap35")
 
@@ -50,7 +54,7 @@ class Handoff35Error(Exception):
 
 
 class CtlClient:
-    """Cliente HTTP do prefill35-ctl (LXC rtx3090-host) + passthrough para o engine de prefill."""
+    """Cliente HTTP do prefill35-ctl + passthrough para o engine de prefill."""
 
     def __init__(self, app, settings):
         self.app = app
@@ -285,7 +289,15 @@ class Swap35:
 
     async def _state_pair(self, mgr):
         from .authdiag import env_key, observer as auth_observer, sent_key_of
+        from .config.strata_cfg import same_kind
         from .state_contract import check_layout, discover, select
+        states = getattr(getattr(getattr(self, "app", None), "pool", None), "states", {})
+        src_cfg = getattr(states.get(getattr(self.s, "source", "")), "cfg", None)
+        dst_cfg = getattr(states.get(getattr(mgr, "name", None) or getattr(self.s, "target", "")), "cfg", None)
+        if not same_kind(src_cfg, dst_cfg):
+            raise Handoff35Error('engine_kind_mismatch')
+        if prefill_refused(src_cfg):
+            raise Handoff35Error('strata_prefill_unsupported')
         # t2421 (F-092): as duas pernas do par rotulam o proprio 401. Origem = o ctl do
         # prefill (a chave que o pool manda a ele; a do engine e' do ctl, ver t2420 no ctl);
         # destino = o router (a chave que o RouterCtl manda) + epoch conhecida do backend.
@@ -295,11 +307,17 @@ class Swap35:
                                        key=sent_key_of(getattr(mgr, "ctl", None)),
                                        engine_epoch=getattr(mgr, "engine_epoch", None))
         try:
+            source_extra = ({"require_published": True}
+                            if require_published_for(getattr(self, "app", None),
+                                                     getattr(self.s, "source", "")) else {})
+            target_extra = ({"require_published": True}
+                            if require_published_for(getattr(self, "app", None),
+                                                     getattr(self.s, "target", "")) else {})
             source = await discover(self._engine_request, self._source_operations(),
-                                    observe=source_observe)
+                                    observe=source_observe, **source_extra)
             target = await discover(mgr.ctl.slotop_request(self.s.router_model),
                                     mgr.ctl.slot_operations_for(self.s.router_model),
-                                    observe=target_observe)
+                                    observe=target_observe, **target_extra)
             # t2405/F-055: o identificador derivado do layout de estado tem de casar nas duas
             # pontas; sem isso o swap do 35B cairia num restore condenado.
             layout_ok, layout_why = check_layout(source['state_contract'], target['state_contract'])
@@ -343,22 +361,39 @@ class Swap35:
         send = {k: v for k, v in body.items() if k != "model"}
         try:
             if source:
-                templated = await self.ctl.engine("POST", "/apply-template", send,
-                                                  timeout=self.s.tokens_timeout_s)
-                result = await self.ctl.engine("POST", "/tokenize",
-                                               {"content": templated.get("prompt", ""),
-                                                "add_special": True, "parse_special": True},
-                                               timeout=self.s.tokens_timeout_s)
+                native = bool(getattr(getattr(self.app.pool.states.get(self.s.source), "cfg", None),
+                                     "strata_dialect", False))
+                try:
+                    templated = await self.ctl.engine("POST", "/apply-template", send,
+                                                      timeout=self.s.tokens_timeout_s)
+                except CtlError as exc:
+                    if not (native and exc.status == 404):
+                        raise
+                    result = await self.ctl.engine("POST", "/tokenize", send,
+                                                   timeout=self.s.tokens_timeout_s)
+                else:
+                    result = await self.ctl.engine("POST", "/tokenize",
+                                                   {"content": templated.get("prompt", ""),
+                                                    "add_special": True, "parse_special": True},
+                                                   timeout=self.s.tokens_timeout_s)
             else:
+                native = bool(getattr(getattr(self.app.pool.states.get(self.s.target), "cfg", None),
+                                     "strata_dialect", False))
                 req = self.app.modes[self.s.target].ctl.slotop_request(self.s.router_model)
-                templated = await req("POST", "/apply-template", send)
-                result = await req("POST", "/tokenize",
-                                   {"content": templated.get("prompt", ""),
-                                    "add_special": True, "parse_special": True})
+                try:
+                    templated = await req("POST", "/apply-template", send)
+                except RouterError as exc:
+                    if not (native and exc.status == 404):
+                        raise
+                    result = await req("POST", "/tokenize", send)
+                else:
+                    result = await req("POST", "/tokenize",
+                                       {"content": templated.get("prompt", ""),
+                                        "add_special": True, "parse_special": True})
         except (CtlError, RouterError, aiohttp.ClientError, asyncio.TimeoutError, OSError) as exc:
             raise Handoff35Error("tokenize", str(exc)) from None
-        tokens = result.get("tokens") if isinstance(result, dict) else None
-        if not isinstance(tokens, list) or not tokens or any(type(t) is not int for t in tokens):
+        tokens = token_ids(result)
+        if tokens is None:
             raise Handoff35Error("tokenize", "tokens invalidos")
         return tokens
 
@@ -373,7 +408,124 @@ class Swap35:
                 and type(s.get("id")) is int]
         if not idle:
             raise Handoff35Error("source_slots", "sem slot ocioso")
+        privacy = getattr(getattr(self, 'app', None), 'kv_privacy', None)
+        if privacy is not None:
+            backend = getattr(self.s, 'source', '')
+            clean = [s for s in idle if not privacy.slot(backend, s["id"])]
+            if not clean:
+                raise Handoff35Error("privacy", "slot de origem marcado")
+            idle = clean
         return min(idle, key=lambda s: (s.get("n_cached_tokens", 0), s["id"]))["id"]
+
+    def _privacy_blocked(self, request, info, source, slot: int | None = None) -> bool:
+        """Sessao `no_kv_persist`/marcada ou slot marcado nunca vao para disco (fail-closed)."""
+        try:
+            if info is not None:
+                if bool(getattr(info, 'no_kv_persist', False)):
+                    return True
+                request_sid, protected = slot_privacy.request_identity(self.app, request, info)
+                if protected:
+                    return True
+            else:
+                request_sid = None
+            backend = (getattr(getattr(source, 'cfg', None), 'name', '')
+                       or getattr(self.s, 'source', ''))
+            if slot is None:
+                privacy = getattr(self.app, 'kv_privacy', None)
+                np = getattr(getattr(source, 'cfg', None), 'np', None)
+                if privacy is not None and np is not None and hasattr(privacy, 'slot'):
+                    if all(privacy.slot(backend, i) for i in range(int(np))):
+                        return True
+            return snaps.persist_blocked(self.app, info=info, sid=request_sid,
+                                         backend=backend, slot=None if slot is None else int(slot))
+        except Exception:                      # noqa: BLE001 - privacidade manda: falha = bloqueia
+            return True
+
+    def _slot_marked(self, backend: str, slot) -> bool:
+        """Marca `kv_privacy.slot` (inclusive wildcard), fail-closed na leitura."""
+        try:
+            privacy = getattr(self.app, 'kv_privacy', None)
+            if privacy is None or slot is None or not backend:
+                return False
+            if hasattr(privacy, 'slot') and privacy.slot(backend, int(slot)):
+                return True
+            if hasattr(privacy, 'contains') and privacy.contains('slot', f'{backend}:*'):
+                return True
+            return False
+        except Exception:                      # noqa: BLE001 - privacidade manda: falha = bloqueia
+            return True
+
+    async def _discard_saved(self, filename: str) -> bool:
+        """Descarta o snapshot recem-salvo (tier ou flat) sem restaurar."""
+        if not filename:
+            return False
+        cold = getattr(self.app, 'cold_handoff', None)
+        if cold is not None:
+            try:
+                for name in ('cleanup_async', 'cleanup'):
+                    fn = getattr(cold, name, None)
+                    if fn is None:
+                        continue
+                    ok = fn(filename)
+                    if inspect.isawaitable(ok):
+                        ok = await ok
+                    if ok:
+                        return True
+            except Exception:                  # noqa: BLE001 - descarte nunca troca a recusa
+                log.warning("handoff35: falha no cleanup do snapshot %s", filename)
+        if self._tiers():
+            return False
+        settings = getattr(getattr(self.app, 'cfg', None), 'settings', None)
+        dirs = []
+        for attr in ('handoff_source_dir', 'handoff_target_dir'):
+            directory = (getattr(settings, attr, '') if settings is not None else '')
+            if not directory:
+                directory = getattr(self.s, attr, '')
+            if directory and str(directory) not in dirs:
+                dirs.append(str(directory))
+        ok = bool(dirs)
+        for directory in dirs:
+            try:
+                for path in snaps.family(Path(directory), filename):
+                    try:
+                        path.unlink(missing_ok=True)
+                    except OSError:
+                        ok = False
+            except OSError:
+                ok = False
+        for directory in dirs:
+            for path in snaps.family(Path(directory), filename):
+                if path.exists() or path.is_symlink():
+                    ok = False
+        return ok
+
+    async def _privacy_guard(self, request, info, source, src_slot, filename, stage,
+                             *, target=None, dst_slot=None) -> None:
+        target_marked = bool(
+            target is not None and dst_slot is not None
+            and self._slot_marked(getattr(getattr(target, 'cfg', None), 'name', ''), dst_slot))
+        if not target_marked and not self._privacy_blocked(
+                request, info, source, slot=src_slot):
+            return
+        await self._discard_saved(filename)
+        raise Handoff35Error(
+            "privacy", f"slot {src_slot} marcado/sessao privada ({stage}); snapshot descartado")
+
+    def _privacy_abort_blocked(self, request, info, source, target, src_slot, dst_slot) -> bool:
+        """Falha depois do save: precisa descartar o arquivo se a privacidade mudou no meio."""
+        if self._privacy_blocked(request, info, source, slot=src_slot):
+            return True
+        if dst_slot is not None:
+            backend = getattr(getattr(target, 'cfg', None), 'name', '')
+            return self._slot_marked(backend, dst_slot)
+        try:
+            cfg = getattr(target, 'cfg', None)
+            backend = getattr(cfg, 'name', '')
+            np = int(getattr(cfg, 'np', 0) or 0)
+            return bool(backend and np and all(
+                self._slot_marked(backend, i) for i in range(np)))
+        except Exception:                      # noqa: BLE001 - privacidade manda: falha = bloqueia
+            return True
 
     def _source_operations(self) -> SlotOperations:
         if self._source_ops is None:
@@ -381,15 +533,20 @@ class Swap35:
             self._source_ops = SlotOperations(
                 db, "handoff35:prefill", timeout_s=self.s.stage_timeout_s,
                 engine_id=self.s.engine_id, engine_owner=self.s.engine_owner,
-                endpoint=self.s.ctl_url, model="")
+                endpoint=self.s.ctl_url, model="",
+                strata_compat=strata_compat_for(self.app, self.s.source))
         self._source_ops.tier_adapter = self._tiers()
+        self._source_ops.kv_privacy = getattr(self.app, 'kv_privacy', None)
+        self._source_ops.backend = getattr(self.s, 'source', '')
         return self._source_ops
 
     async def _engine_request(self, method, path, body):
         try:
             return await self.ctl.engine(method, path, body, timeout=self.s.stage_timeout_s)
         except CtlError as exc:
-            raise SlotOperationError(f"prefill engine: {exc}", status=exc.status) from None
+            err = SlotOperationError(f"prefill engine: {exc}", status=exc.status)
+            err.body = exc.body
+            raise err from None
 
     async def _dst_slot(self, mgr) -> int:
         try:
@@ -399,9 +556,7 @@ class Swap35:
         st = self.app.pool.states[self.s.target]
         busy = set(getattr(st, "slot_busy", ()))
         busy.update(getattr(st, 'slot_dirty', {}))
-        privacy = getattr(self.app, 'kv_privacy', None)
-        if privacy:
-            busy.update(i for i in range(st.cfg.np) if privacy.slot(st.cfg.name, i))
+        busy.update(i for i in range(st.cfg.np) if self._slot_marked(st.cfg.name, i))
         if getattr(st, 'dirty_fenced', False) or getattr(st, 'operation_blocked', False):
             raise Handoff35Error('target_slots', 'resident writer/privacy fence')
         # `has_media` nao existe em toda versao do /slots: ausente == sem midia
@@ -441,6 +596,9 @@ class Swap35:
                 or source.paused or target.paused
                 or source.operation_blocked or target.operation_blocked):
             self._metric("skip_backend")
+            return None
+        if self._privacy_blocked(request, info, source):
+            self._metric("skip_private")
             return None
         mgr = target.modes
         if mgr is None or mgr.resolve(info.model) != s.router_model:
@@ -484,14 +642,18 @@ class Swap35:
         filename = snaps.swap_filename()
         held, lease, token = [], None, None
         opened = False
+        save_attempted = False
+        src_slot = dst_slot = None
         close_task: asyncio.Task | None = None
         self._metric("attempt")
         try:
+            if self._privacy_blocked(request, info, source):
+                raise Handoff35Error("privacy", "privacidade bloqueia o save da origem")
             source.handoff_busy = True
             for _ in range(source.cfg.np):
                 await source.sem.acquire()
                 source.inflight += 1
-                held.append(source)
+                held.append(self.app.pool.new_permit(source))
             await self.app._flush_dirty(source, list(source.slot_dirty))
             if self._tiers():
                 state = await self.ctl.call('GET', '/state', timeout=s.reconcile_timeout_s)
@@ -547,22 +709,38 @@ class Swap35:
                 raise Handoff35Error("context", f"{len(tokens)}+{max_tokens} > {s.source_ctx_slot}")
             # 3) prefill + save na 3090 (protocolo de operacao de slot, igual a producao)
             src_slot = await self._source_slot()
+            if self._privacy_blocked(request, info, source, slot=src_slot):
+                raise Handoff35Error(
+                    "privacy", f"slot {src_slot} marcado/sessao privada: save recusado")
             prefix = tokens[:-1]
             budget = s.prefill_budget_s(len(tokens))
             t = time.monotonic()
-            await self.ctl.engine("POST", "/completion",
-                                  {"prompt": prefix, "n_predict": 0, "cache_prompt": True,
-                                   "id_slot": src_slot}, timeout=budget)
+            path, payload = prefill_request(prefill_path_for(self.app, self.s.source), prefix, src_slot)
+            await self.ctl.engine("POST", path, payload, timeout=budget)
+            if self._privacy_blocked(request, info, source, slot=src_slot):
+                raise Handoff35Error(
+                    "privacy", f"slot {src_slot} marcado/sessao privada durante o prefill")
+            try:
+                request_sid, _protected = slot_privacy.request_identity(self.app, request, info)
+            except Exception:                  # noqa: BLE001 - identidade so' rotula metadata
+                request_sid = None
+            save_attempted = True
             saved = await self._source_operations().execute(
                 self._engine_request, "save", src_slot, filename, {},
                 metadata={'state_epoch': state_pair[0]['engine_epoch'],
-                          'state_contract': state_pair[0]['state_contract']})
+                          'state_contract': state_pair[0]['state_contract'],
+                          'backend': source.cfg.name,
+                          'slot': src_slot,
+                          'session_id': request_sid,
+                          'is_private': False})
+            await self._privacy_guard(request, info, source, src_slot, filename, "pos-save")
             stages["prefill_save"] = round(time.monotonic() - t, 2)
             n_saved = saved.get("n_saved", saved.get("n_tokens"))
             if n_saved != len(prefix) or int(saved.get("n_written") or 0) <= 0:
                 raise Handoff35Error("save", f"n_saved={n_saved} n_written={saved.get('n_written')}")
             if await self._state_pair(mgr) != state_pair:
                 raise Handoff35Error('state_epoch_changed')
+            await self._privacy_guard(request, info, source, src_slot, filename, "pos-save-pair")
             # 4) hardlink para o diretorio do preset do destino (tmpfs compartilhado 220/221/223)
             t = time.monotonic()
             if self._tiers():
@@ -573,11 +751,16 @@ class Swap35:
                 if int(linked.get("bytes") or 0) < int(saved.get("n_written") or 0):
                     raise Handoff35Error("link", "tamanho do link menor que o salvo")
             stages["transfer"] = round(time.monotonic() - t, 2)
+            await self._privacy_guard(request, info, source, src_slot, filename, "pos-transfer")
             # 5) restore no mi50-35b do router
             dst_slot = await self._dst_slot(mgr)
+            await self._privacy_guard(request, info, source, src_slot, filename, "pre-restore",
+                                      target=target, dst_slot=dst_slot)
             t = time.monotonic()
             restored = await mgr.ctl.slot_restore(s.router_model, dst_slot, filename,
                                                   metadata={'state_epoch': state_pair[1]['engine_epoch']})
+            await self._privacy_guard(request, info, source, src_slot, filename, "pos-restore",
+                                      target=target, dst_slot=dst_slot)
             stages["restore"] = round(time.monotonic() - t, 2)
             n_restored = restored.get("n_restored", restored.get("n_tokens"))
             if n_restored != len(prefix):
@@ -607,15 +790,24 @@ class Swap35:
                 self.app.metrics.affinity_result(target.cfg.name, len(prefix), cache_n)
             return resp
         except Handoff35Error as exc:
+            if (save_attempted and exc.reason != "privacy"
+                    and self._privacy_abort_blocked(request, info, source, target, src_slot, dst_slot)):
+                await self._discard_saved(filename)
             self.last_error = str(exc)
             self._metric("fallback")
             self._metric("fallback_" + exc.reason)
             log.info("handoff35: %s -> 35B direto nas MI50", exc)
             return None
         except asyncio.CancelledError:
+            if (save_attempted
+                    and self._privacy_abort_blocked(request, info, source, target, src_slot, dst_slot)):
+                await self._discard_saved(filename)
             self._metric("cancel")
             raise
         except Exception as exc:                       # noqa: BLE001 - qualquer falha cai no direto
+            if (save_attempted
+                    and self._privacy_abort_blocked(request, info, source, target, src_slot, dst_slot)):
+                await self._discard_saved(filename)
             self.last_error = f"{type(exc).__name__}: {exc}"
             self._metric("fallback_error")
             log.warning("handoff35: falha inesperada (%s); 35B direto nas MI50", self.last_error)
@@ -628,8 +820,7 @@ class Swap35:
             if held:                       # nada aberto: devolve as permissoes na hora
                 for st in held:
                     try:
-                        st.inflight -= 1
-                        st.sem.release()
+                        self.app.pool.release_permit(st)
                     except (ValueError, AttributeError):
                         pass
                 source.handoff_busy = False
@@ -671,8 +862,7 @@ class Swap35:
                 self._pending_close = None
                 for st in held:
                     try:
-                        st.inflight -= 1
-                        st.sem.release()
+                        self.app.pool.release_permit(st)
                     except (ValueError, AttributeError):
                         pass
                 if source is not None:

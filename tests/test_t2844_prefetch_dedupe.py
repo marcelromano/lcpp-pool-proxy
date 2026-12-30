@@ -1,7 +1,7 @@
 """t2844 — o prefetch do GGUF nao se repete dentro da MESMA troca.
 
 Aceite da t2841 (journal do control-host, 07/12 15:39): numa unica troca `S-INK-35 -> S-MIX` o
-pool chamou `engine-ctl unit prefetch nvidia-ik` **duas vezes** (15:39:52 e 15:39:54, 2,5 s
+pool chamou `engine-ctl unit prefetch backend-ae` **duas vezes** (15:39:52 e 15:39:54, 2,5 s
 cada), as duas rc 1 pelo modelo morto do env. A causa e' o dedupe do `PoolParkOps`: ele
 so' gravava o instante em caso de SUCESSO, entao `_start_prefetch` (fase 3, antes do
 `deactivate`) falhava sem deixar registro e o `activate` repetia a leitura.

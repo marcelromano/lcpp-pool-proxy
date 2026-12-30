@@ -18,7 +18,7 @@ from conftest import make_cfg
 from pool_proxy.obs.metrics import Metrics
 
 ROUTE = '/v1/chat/completions'
-SECRET = 'private-prompt-never-a-label'
+SECRET = '${TEST_SECRET_002}'
 RAW = ('{"n":2,"messages":[{"content":"' + SECRET + '"}]}').encode()
 
 

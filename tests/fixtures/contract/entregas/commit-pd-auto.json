@@ -1,0 +1,16 @@
+{
+  "schema": "pool-entrega/2",
+  "entrega": "commit-pd-auto",
+  "base": "aa4f847c1 (pd/controlador-on-master): deploy/config-t2318-combined.yaml",
+  "motivo": "Ativa o controlador PD em runtime na config combinada do deploy: `settings.pd` liga o bloco `/pd` (`enabled: true`) com share automatico (`mode: auto`, `share_on: 25`) para prefill longo (`min_prefill_tokens: 32768`), histerese (`min_dwell_s: 15.0`, `cooldown_s: 10.0`) e kill switch em `/var/lib/pool-proxy/pd.kill`.",
+  "rollback": "Remover o bloco `settings.pd` de containers/pool-proxy/deploy/config-t2318-combined.yaml (ou trocar `enabled: false` / `mode: off`) e redeployar: o controlador volta ao default desligado.",
+  "added": [
+    "settings.pd.cooldown_s",
+    "settings.pd.enabled",
+    "settings.pd.kill_file",
+    "settings.pd.min_dwell_s",
+    "settings.pd.min_prefill_tokens",
+    "settings.pd.mode",
+    "settings.pd.share_on"
+  ]
+}

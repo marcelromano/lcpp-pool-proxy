@@ -14,19 +14,15 @@ Fica em modulo proprio para o `vault.py` nao passar do teto de 900 linhas do pac
 (`vault.index.enabled`/`vault.cold.enabled`, as duas `false` por padrao).
 """
 from __future__ import annotations
-
 import asyncio
 import logging
-
 from ..kv import snapshot as snaps
 from ..kvtier_api import DEFERRED
 from ..obs.metrics import SAVE_REFUSED_REASONS
 from ..virtual_slots import ABSENT, VirtualSlotRefused, slot_tokens, victim_block
 from . import vaultsize
 from .vault import SessionRecord
-
 log = logging.getLogger("pool_proxy.scheduler")
-
 #: Motivos de despejo que o `/stats` publica sempre (forma estavel, zeros inclusive).
 #: A forma do `/stats` e' contrato (`tests/fixtures/contract/stats-tree*.json`): um mapa
 #: com chave dinamica reescreveria o snapshot a cada motivo novo.
@@ -76,14 +72,7 @@ class VaultTierMixin:
                 cold.drop(ref)
             return False
         size = int(ref.get("size") or 0)
-        try:
-            path.unlink()
-        except FileNotFoundError:
-            pass
-        except OSError as exc:
-            log.warning("scheduler: cofre nao liberou %s apos a copia fria (%s); geracao "
-                        "descartada e a sessao continua quente", path, type(exc).__name__)
-            cold.drop(ref)
+        if not self._vault_location_demote_unlink(rec, path, cold, ref):
             return False
         rec.v4_cold = ref
         rec.v4_snapshot = None
@@ -161,7 +150,8 @@ class VaultTierMixin:
         if cold is None or not cold.active() or not isinstance(rec.v4_cold, dict):
             return False
         ref = rec.v4_cold
-        handle = await asyncio.to_thread(cold.promote, rec)
+        handle = self._vault_drop_if_private(rec.session_id,
+                                             await asyncio.to_thread(cold.promote, rec))
         if not isinstance(handle, dict):
             if self.metrics is not None:
                 self.metrics._safe(self.metrics.scheduler_vault_transfer,
@@ -190,7 +180,7 @@ class VaultTierMixin:
         log.info("scheduler: %s promovida do frio (%d bytes)", rec.session_id, rec.v4_bytes)
         return True
 
-    def recover_vault_index(self) -> int:
+    def recover_vault_index(self, is_private=None) -> int:
         """Boot: recupera as sessoes do indice duravel **antes** de qualquer poda (t2503).
 
         Devolve quantas sessoes voltaram ao `SessionVault`. Sem `vault.index.enabled` e'
@@ -208,9 +198,13 @@ class VaultTierMixin:
         restored = 0
         for meta in meta_rows:
             sid = str(meta.get("sid") or meta.get("session_id") or "")
-            if not sid:
+            if not sid or sid in self.vault.records:
                 continue
-            if sid in self.vault.records:
+            if is_private is not None and is_private(sid):
+                # P-010: a marca persistida de privacidade vence a linha do indice. A copia
+                # fria sai; a linha cai no laco de limpeza e o quente vira orfao da poda.
+                if cold is not None and cold.active():
+                    cold.drop_session(sid)
                 continue
             filename = str(meta.get("file") or "")
             cold_ref = meta.get("cold") if isinstance(meta.get("cold"), dict) else None
@@ -239,6 +233,8 @@ class VaultTierMixin:
                                 last_active_at=float(meta.get("last_active_at") or 0.0)
                                 or self.clock())
             rec.tokens = int(meta.get("tokens") or 0)
+            rec.v4_snapshot_tokens = rec.tokens
+            rec.v4_stale = bool(meta.get("stale"))
             rec.v4_owner = str(meta.get("owner") or sid)
             # t2597: a identidade do layout sobrevive ao restart (o restore compara o blob
             # com o destino antes do POST); linha antiga sem o campo fica com "" e o
@@ -259,6 +255,8 @@ class VaultTierMixin:
                 rec.v4_snapshot = ref
                 rec.v4_bytes = int(ref.get("bytes") or 0)
             self.vault.records[sid] = rec
+            if is_private is not None and is_private(sid):
+                self.mark_session_private(sid)   # marcada durante este laco (503 do boot)
             # t2728: o ritmo persistido volta para a politica de valor (a sessao recuperada
             # nao e' "primeiro turno": a meia-vida rapida dela ja' foi medida antes).
             politica = getattr(self, "vault_value", None)
@@ -602,7 +600,7 @@ class VaultTierMixin:
         `refuse_on_save_failure`, `VirtualSlotRefused(park_failed)` -> o pedido que estava
         ENTRANDO tomava 503 (e no caminho de migracao, 500) por um KV que nao existe.
 
-        Antes de corrigir: journal do control-host de 01/12, `rtx3090-27b slot 1` a cada troca de
+        Antes de corrigir: journal do producao de 01/12, `backend-au slot 1` a cada troca de
         slot, com um 500 de 3,5 min no meio. Depois: linha unica em INFO, slot liberado e
         o pedido segue frio.
         """
@@ -658,10 +656,7 @@ class VaultTierMixin:
     def _vault_space_ok(self, need: int) -> bool:
         """Guarda de espaco livre antes de qualquer save/park do cofre (t2503 passo 0b).
 
-        Exige `vault.min_free_bytes` de folga **depois** do save. Sem folga, despeja LRU
-        (respeitando protegidas/troca de setup, como o `sweep_vault`) e mede de novo. Nao
-        mede -> nao bloqueia (comportamento anterior: o ENOSPC da engine continua sendo o
-        sinal, mas so' quando nao ha' como ler o mount).
+        Exige `vault.min_free_bytes` de folga depois do save; sem leitura do mount nao bloqueia.
         """
         free = self._vault_free_bytes()
         if free is None:
@@ -749,17 +744,14 @@ class VaultTierMixin:
     def _settle_evicted_slot(self, board, slot: int, session_id: str, *, parked: bool) -> None:
         """Fecha a posse de um slot despejado por `evict_unified_if_needed` (t2605).
 
-        O `BoardState.evict_unified_if_needed` limpa o slot **antes** do save (o KV
-        unificado precisa sair agora) e quem despeja e' o `_finalize_dispatch`. Quando o
-        save falha — ou a sessao e' `no_kv_persist` — o cofre ficava dizendo `vram` num
-        slot que o board ja' nao reconhecia: a producao disso e' exatamente o
-        `slot_de_outra_sessao` que a reconciliacao rebaixava depois (9 linhas no journal do
-        control-host, 8 delas desse tipo). Aqui a visao do cofre acompanha o board: snapshot vivo
-        => `host`; sem snapshot => a sessao nao esta' em lugar nenhum (`absent`).
+        O board soltou o slot antes do save; quando o save falha (ou a sessao e' privada)
+        a visao do cofre acompanha: snapshot vivo => `host`; sem snapshot => `absent`.
         """
         rec = self.virt.get(session_id)
         if rec is None or parked:
             return                    # `_park_session` ja' marcou `host`
+        if self._slot_owner_is_stale(board, slot, session_id):
+            return                    # posse velha local: nao toca no registro real
         if board.slot_sessions.get(slot) == session_id:
             return                    # o board nao soltou o slot: nada divergiu
         vault_rec = self.vault.get(session_id)
@@ -781,7 +773,7 @@ class VaultTierMixin:
         `victim_busy` e escondia que havia vitima ociosa na mesma placa.
         """
         rotulo = {"": "ociosa", ABSENT: "sem_posse", "busy": "em_uso",
-                  "inflight": "em_voo", "immovable": "imovel"}
+                  "inflight": "em_voo", "private": "privada"}
         saida = []
         inflight = set(self._inflight_sessions)
         for slot in range(board.slots_total):
@@ -792,23 +784,26 @@ class VaultTierMixin:
             if slot in board.slot_busy:
                 saida.append(f"slot{slot}=em_uso")
                 continue
-            motivo = victim_block(self.virt.get(sid), set(), inflight)
+            vrec = self.virt.get(sid)
+            motivo = victim_block(vrec, set(), inflight)
+            if not motivo and vrec is not None and not vrec.movable:
+                motivo = "private"
             saida.append(f"slot{slot}={rotulo.get(motivo, motivo)}")
         return ",".join(saida)
 
     async def _park_slot_for(self, board, slot: int, session_id: str) -> None:
         """Antes de ligar `session_id` ao slot, tira de la a sessao residente (se houver).
 
-        O despejo so cai sobre sessao **ociosa** (nunca em voo/fila/migracao) e respeita o
-        teto do cofre; sem vitima possivel a admissao recusa em vez de sobrescrever.
-
-        BoardState is authoritative for a resident not yet tracked by the vault (t2589).
-        The victim is fenced across awaits so pressure dispatch cannot move it mid-save.
+        O despejo so cai sobre sessao ociosa; board e' autoridade para posse nao rastreada
+        (t2589) e a vitima fica cercada durante os awaits.
         """
         if not self.virt.applies(board.backend, board.product):
             return
         previous = board.slot_sessions.get(slot)
         if previous is None or previous == session_id:
+            return
+        if self._slot_owner_is_stale(board, slot, previous):
+            self._release_stale_slot(board, slot, previous)
             return
         busy, inflight = self._virt_busy_sessions(board, exclude_slot=slot)
         victim = self.virt.get(previous)
@@ -831,7 +826,10 @@ class VaultTierMixin:
             raise VirtualSlotRefused(motivo)
         self._inflight_sessions[previous] = 1
         try:
-            await self._park_idle_victim(board, slot, previous, victim)
+            if self._is_private_session(previous, victim=victim) or self._slot_is_kv_marked(board.backend, slot):
+                self._discard_private_victim(board, slot, previous, victim)
+            else:
+                await self._park_idle_victim(board, slot, previous, victim)
         finally:
             self._inflight_sessions.pop(previous, None)
             self._notify_waiters()

@@ -55,7 +55,7 @@ def test_response_guarda_draft_n_e_deriva_draft_round():
     request = {}
     rl.begin(request)
     rl.body(request, {"model": "inkling-2-mini"}, ["inkling-2-mini"])
-    rl.backend(request, "rtx3090-inkling")
+    rl.backend(request, "backend-ca")
     rl.response(request, json.dumps({
         "usage": {"prompt_tokens": 8192, "completion_tokens": 256},
         "timings": {"prompt_n": 8192, "predicted_n": 256,
@@ -92,12 +92,12 @@ def test_stream_nao_conta_o_draft_duas_vezes_no_observador(monkeypatch):
 # --- expositor ---------------------------------------------------------------
 def test_metrics_publica_draft_por_round_e_contadores_por_modelo():
     m = Metrics()
-    m.draft_observe({"model": "inkling-2-mini-doc", "backend": "rtx3090-inkling",
+    m.draft_observe({"model": "inkling-2-mini-doc", "backend": "backend-ca",
                      "draft": {"n": 590, "accepted": 107, "rounds": 149}})
-    m.draft_observe({"model": "inkling-2-mini-doc", "backend": "rtx3090-inkling",
+    m.draft_observe({"model": "inkling-2-mini-doc", "backend": "backend-ca",
                      "draft": {"n": 200, "accepted": 50, "rounds": 100}})
     text = m.render([])
-    labels = 'model="inkling-2-mini-doc",backend="rtx3090-inkling"'
+    labels = 'model="inkling-2-mini-doc",backend="backend-ca"'
     assert f"pool_draft_per_round{{{labels}}} 3.1727" in text     # 790 / 249 = 3,1727
     assert f"pool_draft_tokens_total{{{labels}}} 790" in text
     assert f"pool_draft_accepted_total{{{labels}}} 157" in text
@@ -106,7 +106,7 @@ def test_metrics_publica_draft_por_round_e_contadores_por_modelo():
 
 def test_metrics_nao_publica_serie_sem_draft():
     m = Metrics()
-    m.draft_observe({"model": "local/pool", "backend": "rtx3090-27b"})   # sem spec-dec
+    m.draft_observe({"model": "local/pool", "backend": "backend-au"})   # sem spec-dec
     m.draft_observe({"model": None, "backend": "x", "draft": None})
     assert "pool_draft" not in m.render([])
 

@@ -33,8 +33,8 @@ from pool_proxy.scheduler import AdmissionLease, BoardHealthSample, GlobalSchedu
 from pool_proxy.scheduler.queue import BackpressureReject, CtxUnreachable, Priority, QueueTimeoutError
 from pool_proxy.units import EndpointFacts
 
-PAR = "amd-block-q4"
-SHORT = "rtx3090-q4"
+PAR = "backend-d"
+SHORT = "backend-cd"
 RESERVE_TOKENS = 262144
 
 
@@ -124,7 +124,7 @@ class ReplayOps:
         self.clock = clock
         self.costs = costs
         self.ready = {PAR: True, SHORT: True}
-        self.present = {"u-rx": True, "u-mi50": True, "u-3090": True}
+        self.present = {"u-rx": True, "u-backend-e": True, "u-3090": True}
         self.facts = {b: EndpointFacts(model_path="/models/qwen4-redacted.gguf",
                                        gguf_sha256="0" * 64, ctx_slot=262144, np=2,
                                        cache_type_k="q8_0", cache_type_v="q4_0",
@@ -431,12 +431,12 @@ def config_for(arm: str, seed: int) -> cfgmod.Config:
         "settings": {"units": {
             "enabled": True, "default_mode": "S-Q4",
             "units": {"u-rx": {"arch": "hip", "vram_gib": 19.2},
-                      "u-mi50": {"arch": "hip", "vram_gib": 15.4},
+                      "u-backend-e": {"arch": "hip", "vram_gib": 15.4},
                       "u-3090": {"arch": "cuda", "vram_gib": 23.5}},
-            "products": {"qwen4": {"ctx_min": 1, "prefer": ["u-rx", "u-mi50", "u-3090"],
+            "products": {"qwen4": {"ctx_min": 1, "prefer": ["u-rx", "u-backend-e", "u-3090"],
                                    "models": ["qwen4-35b"]}},
             "modes": {"S-Q4": {"placements": [
-                {"product": "qwen4", "backend": PAR, "units": ["u-rx", "u-mi50"],
+                {"product": "qwen4", "backend": PAR, "units": ["u-rx", "u-backend-e"],
                  "model": "qwen4-35b", "ctx": 262144},
                 {"product": "qwen4", "backend": SHORT, "units": ["u-3090"],
                  "model": "qwen4-35b", "ctx": 262144},

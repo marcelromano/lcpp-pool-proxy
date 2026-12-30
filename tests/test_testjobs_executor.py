@@ -1,6 +1,6 @@
 """Fiacao do executor de GPU co-localizado no pool (t1767).
 
-O executor de verdade fica no mi50-host/221; aqui ele e um servico aiohttp em processo que reproduz o
+O executor de verdade fica no backend-r/backend-bz; aqui ele e um servico aiohttp em processo que reproduz o
 contrato (`/health`, `/v1/jobs`, log, abort). Nada toca rede externa nem `/opt`: o que se prova e
 que o pool (a) so admite job de GPU com executor de pe e fila do `gpu-run` livre, (b) manda o
 comando/budget/resume certos, (c) streama o log, (d) preempta pelo executor e retoma com
@@ -23,7 +23,7 @@ from pool_proxy import testjobs as tj
 from pool_proxy.obs.metrics import Metrics
 from pool_proxy.testjobs_runtime import (JobRejected, TestJobsRuntime, validate_remote_command)
 
-TOKEN = "chave-de-testjob-do-pool"
+TOKEN = "${TEST_SECRET_008}"
 REMOTE_ROOT = "/var/lib/gpu-executor/jobs"
 
 
@@ -31,7 +31,7 @@ REMOTE_ROOT = "/var/lib/gpu-executor/jobs"
 class FakeExecutor:
     """Executor de mentira: mesmos endpoints/estados do servico real (sem gpu-run)."""
 
-    def __init__(self, board="mi50", *, finish_after=0.0, reject=None, queue=0,
+    def __init__(self, board="backend-e", *, finish_after=0.0, reject=None, queue=0,
                  job_root=REMOTE_ROOT):
         self.board, self.finish_after, self.reject = board, finish_after, reject
         self.queue = queue
@@ -154,16 +154,16 @@ def _cfg(tmp_path: Path, *, boards=None, policy=None, **extra) -> cfgmod.TestJob
                    "queue_short_s": 0.2, "drain_s": 2, "kill_grace_s": 2,
                    "require_engine_stopped": True, **(policy or {})},
         "boards": boards or {
-            "mi50": {"backends": ["mi50-router"], "holds": "file",
+            "backend-e": {"backends": ["backend-u"], "holds": "file",
                      "holds_dir": str(tmp_path / "holds"), "max_daily_s": 3600},
         },
     }
     raw.update(extra)
-    return cfgmod._testjobs(raw, {"mi50-router", "rtx3090-27b"})
+    return cfgmod._testjobs(raw, {"backend-u", "backend-au"})
 
 
 def _remote_board(tmp_path: Path, url: str, **extra) -> dict:
-    board = {"backends": ["mi50-router"], "holds": "file",
+    board = {"backends": ["backend-u"], "holds": "file",
              "holds_dir": str(tmp_path / "holds"), "max_daily_s": 3600,
              "allow_gpu_jobs": True, "executor_url": url,
              "executor_job_root": REMOTE_ROOT, "executor_probe_s": 0.0}
@@ -187,9 +187,9 @@ async def executor():
 def _rt(tmp_path: Path, url: str, monkeypatch, *, states=None, board_extra=None,
         policy=None) -> TestJobsRuntime:
     monkeypatch.setenv("TJ_TOKEN", TOKEN)
-    cfg = _cfg(tmp_path, boards={"mi50": _remote_board(tmp_path, url, **(board_extra or {}))},
+    cfg = _cfg(tmp_path, boards={"backend-e": _remote_board(tmp_path, url, **(board_extra or {}))},
                policy=policy)
-    return TestJobsRuntime(FakeApp(states or [_state("mi50-router", healthy=False)]), cfg)
+    return TestJobsRuntime(FakeApp(states or [_state("backend-u", healthy=False)]), cfg)
 
 
 def _prepare(rt: TestJobsRuntime) -> None:
@@ -214,24 +214,24 @@ RESUME_CMD = [f"{REMOTE_ROOT}/f2/run.sh", "--resume"]
 # --------------------------------------------------------------------------- config
 def test_config_allow_gpu_jobs_sem_executor_fica_no_caminho_local(tmp_path):
     """Sem `executor_url` o pool executa localmente (prototipo t1762); em producao, executor."""
-    cfg = _cfg(tmp_path, boards={"mi50": {"backends": ["mi50-router"], "allow_gpu_jobs": True}})
-    assert cfg.boards["mi50"].allow_gpu_jobs is True and cfg.boards["mi50"].executor_url == ""
+    cfg = _cfg(tmp_path, boards={"backend-e": {"backends": ["backend-u"], "allow_gpu_jobs": True}})
+    assert cfg.boards["backend-e"].allow_gpu_jobs is True and cfg.boards["backend-e"].executor_url == ""
 
 
 def test_config_executor_url_so_rede_interna(tmp_path):
-    for bad in ("http://8.8.8.8:8110", "http://0.0.0.0:8110", "http://user:senha@mi50-host:8110",
-                "ftp://mi50-host:8110", "http://192.0.2.1:8110/v1"):
+    for bad in ("http://8.8.8.8:8110", "http://0.0.0.0:8110", "https://user:${TEST_SECRET_001}@example.invalid/:8110",
+                "ftp://backend-r:8110", "http://192.0.2.1:8110/v1"):
         with pytest.raises(ValueError, match="executor_url"):
-            _cfg(tmp_path, boards={"mi50": _remote_board(tmp_path, bad)})
-    cfg = _cfg(tmp_path, boards={"mi50": _remote_board(tmp_path, "http://192.0.2.1:8110")})
-    assert cfg.boards["mi50"].executor_url == "http://192.0.2.1:8110"
+            _cfg(tmp_path, boards={"backend-e": _remote_board(tmp_path, bad)})
+    cfg = _cfg(tmp_path, boards={"backend-e": _remote_board(tmp_path, "http://192.0.2.1:8110")})
+    assert cfg.boards["backend-e"].executor_url == "http://192.0.2.1:8110"
 
 
 def test_config_executor_sem_job_root_reprova(tmp_path):
     board = _remote_board(tmp_path, "http://192.0.2.1:8110")
     board["executor_job_root"] = ""
     with pytest.raises(ValueError, match="executor_job_root"):
-        _cfg(tmp_path, boards={"mi50": board})
+        _cfg(tmp_path, boards={"backend-e": board})
 
 
 # --------------------------------------------------------------------------- allowlist remota
@@ -248,24 +248,24 @@ def test_validate_remote_command_formato():
 
 def test_parse_job_gpu_usa_root_do_executor(tmp_path, executor, monkeypatch):
     rt = _rt(tmp_path, executor.url, monkeypatch)
-    spec = rt.parse_job({"id": "g1", "board": "mi50", "kind": "ab", "claim": "gpu-kernel",
+    spec = rt.parse_job({"id": "g1", "board": "backend-e", "kind": "ab", "claim": "gpu-kernel",
                          "gpu_cmd": GPU_CMD, "resume_cmd": RESUME_CMD, "budget_s": 30})
     assert spec.gpu_cmd[0] == GPU_CMD[0] and spec.resume_cmd == tuple(RESUME_CMD)
     with pytest.raises(JobRejected, match="fora de"):
-        rt.parse_job({"id": "g2", "board": "mi50", "kind": "ab", "claim": "gpu-kernel",
+        rt.parse_job({"id": "g2", "board": "backend-e", "kind": "ab", "claim": "gpu-kernel",
                       "gpu_cmd": [str(tmp_path / "jobs" / "run.sh")], "budget_s": 30})
 
 
 # --------------------------------------------------------------------------- admissao
 async def test_gpu_admitido_com_executor_de_pe_e_engine_parada(tmp_path, executor, monkeypatch):
-    rt = _rt(tmp_path, executor.url, monkeypatch, states=[_state("mi50-router", healthy=False)])
-    rt.scheduler.submit(rt.parse_job({"id": "g10", "board": "mi50", "kind": "ab",
+    rt = _rt(tmp_path, executor.url, monkeypatch, states=[_state("backend-u", healthy=False)])
+    rt.scheduler.submit(rt.parse_job({"id": "g10", "board": "backend-e", "kind": "ab",
                                       "claim": "gpu-kernel", "gpu_cmd": GPU_CMD,
                                       "budget_s": 30}))
     _prepare(rt)
     try:
         sig = await rt.signals()          # engine parada + executor de pe: cedivel
-        assert sig["mi50"].engine_up is False and sig["mi50"].unhealthy is False
+        assert sig["backend-e"].engine_up is False and sig["backend-e"].unhealthy is False
         await rt.tick(sig)
         assert await _until(lambda: "g10" in rt.running, 5.0)
         assert executor.submits and executor.submits[0]["budget_s"] == 30.0
@@ -274,34 +274,34 @@ async def test_gpu_admitido_com_executor_de_pe_e_engine_parada(tmp_path, executo
         doc = json.loads((rt.job_root / "g10" / "job.json").read_text())
         assert doc["remote"] is True and doc["executor"] == executor.url and doc["rc"] == 0
         assert "linha 1" in (rt.job_root / "g10" / "job.log").read_text()
-        assert rt.budget.used_today("mi50") > 0
+        assert rt.budget.used_today("backend-e") > 0
     finally:
         await rt.stop()
 
 
 async def test_executor_fora_do_ar_nao_abre_janela(tmp_path, monkeypatch):
     rt = _rt(tmp_path, "http://127.0.0.1:1", monkeypatch,
-             states=[_state("mi50-router", healthy=False)])
-    rt.scheduler.submit(rt.parse_job({"id": "g11", "board": "mi50", "kind": "ab",
+             states=[_state("backend-u", healthy=False)])
+    rt.scheduler.submit(rt.parse_job({"id": "g11", "board": "backend-e", "kind": "ab",
                                       "claim": "gpu-kernel", "gpu_cmd": GPU_CMD,
                                       "budget_s": 30}))
     _prepare(rt)
     try:
         sig = await rt.signals()
-        assert sig["mi50"].unhealthy is True          # executor mudo = placa nao cedivel
+        assert sig["backend-e"].unhealthy is True          # executor mudo = placa nao cedivel
         acts = await rt.tick(sig)
         assert any(a.kind == "hold" and "unhealthy" in a.detail.get("gpu_blockers", [])
                    for a in acts)
         assert rt.scheduler.get("g11").state is tj.JobState.QUEUED
-        assert not list(Path(rt.cfg.boards["mi50"].holds_dir).glob("hold-*.json"))
+        assert not list(Path(rt.cfg.boards["backend-e"].holds_dir).glob("hold-*.json"))
     finally:
         await rt.stop()
 
 
 async def test_fila_do_gpu_run_ocupada_nao_toma_lease(tmp_path, executor, monkeypatch):
     executor.queue = 2                                # ticket de outro worker na frente
-    rt = _rt(tmp_path, executor.url, monkeypatch, states=[_state("mi50-router", healthy=False)])
-    rt.scheduler.submit(rt.parse_job({"id": "g12", "board": "mi50", "kind": "ab",
+    rt = _rt(tmp_path, executor.url, monkeypatch, states=[_state("backend-u", healthy=False)])
+    rt.scheduler.submit(rt.parse_job({"id": "g12", "board": "backend-e", "kind": "ab",
                                       "claim": "gpu-kernel", "gpu_cmd": GPU_CMD,
                                       "budget_s": 30}))
     _prepare(rt)
@@ -309,7 +309,7 @@ async def test_fila_do_gpu_run_ocupada_nao_toma_lease(tmp_path, executor, monkey
         acts = await rt.tick()
         assert any(a.kind == "hold" and "gpu-queue-busy" in a.detail.get("gpu_blockers", [])
                    for a in acts)
-        assert not list(Path(rt.cfg.boards["mi50"].holds_dir).glob("hold-*.json"))
+        assert not list(Path(rt.cfg.boards["backend-e"].holds_dir).glob("hold-*.json"))
         assert executor.submits == []
     finally:
         await rt.stop()
@@ -319,8 +319,8 @@ async def test_fila_do_gpu_run_ocupada_nao_toma_lease(tmp_path, executor, monkey
 async def test_preempta_no_executor_e_retoma_com_resume(tmp_path, monkeypatch):
     ex = await FakeExecutor(finish_after=-1).start()    # so termina se for abortado
     monkeypatch.setenv("TJ_TOKEN", TOKEN)
-    rt = _rt(tmp_path, ex.url, monkeypatch, states=[_state("mi50-router", healthy=False)])
-    rt.scheduler.submit(rt.parse_job({"id": "g20", "board": "mi50", "kind": "ab",
+    rt = _rt(tmp_path, ex.url, monkeypatch, states=[_state("backend-u", healthy=False)])
+    rt.scheduler.submit(rt.parse_job({"id": "g20", "board": "backend-e", "kind": "ab",
                                       "claim": "gpu-kernel", "gpu_cmd": GPU_CMD,
                                       "resume_cmd": RESUME_CMD, "budget_s": 60}))
     _prepare(rt)
@@ -328,7 +328,7 @@ async def test_preempta_no_executor_e_retoma_com_resume(tmp_path, monkeypatch):
         await rt.tick(await rt.signals())
         assert await _until(lambda: rt.scheduler.get("g20").state is tj.JobState.RUNNING, 5.0)
         # trafego de producao chega: o pool cede a placa
-        await rt.tick({"mi50": tj.BoardSignals(board="mi50", inflight=1, idle_s=0.0,
+        await rt.tick({"backend-e": tj.BoardSignals(board="backend-e", inflight=1, idle_s=0.0,
                                                engine_up=False)})
         job = rt.scheduler.get("g20")
         assert job.preemptions == 1 and job.resumed == 1 and job.state is tj.JobState.QUEUED
@@ -349,8 +349,8 @@ async def test_preempta_no_executor_e_retoma_com_resume(tmp_path, monkeypatch):
 async def test_kill_switch_do_pool_aborta_no_executor(tmp_path, monkeypatch):
     ex = await FakeExecutor(finish_after=-1).start()
     monkeypatch.setenv("TJ_TOKEN", TOKEN)
-    rt = _rt(tmp_path, ex.url, monkeypatch, states=[_state("mi50-router", healthy=False)])
-    rt.scheduler.submit(rt.parse_job({"id": "g21", "board": "mi50", "kind": "ab",
+    rt = _rt(tmp_path, ex.url, monkeypatch, states=[_state("backend-u", healthy=False)])
+    rt.scheduler.submit(rt.parse_job({"id": "g21", "board": "backend-e", "kind": "ab",
                                       "claim": "gpu-kernel", "gpu_cmd": GPU_CMD,
                                       "budget_s": 60}))
     _prepare(rt)
@@ -370,8 +370,8 @@ async def test_kill_switch_do_pool_aborta_no_executor(tmp_path, monkeypatch):
 async def test_executor_recusa_submit_vira_failed(tmp_path, monkeypatch):
     ex = await FakeExecutor(reject="comando fora de /var/lib/gpu-executor/jobs").start()
     monkeypatch.setenv("TJ_TOKEN", TOKEN)
-    rt = _rt(tmp_path, ex.url, monkeypatch, states=[_state("mi50-router", healthy=False)])
-    rt.scheduler.submit(rt.parse_job({"id": "g30", "board": "mi50", "kind": "ab",
+    rt = _rt(tmp_path, ex.url, monkeypatch, states=[_state("backend-u", healthy=False)])
+    rt.scheduler.submit(rt.parse_job({"id": "g30", "board": "backend-e", "kind": "ab",
                                       "claim": "gpu-kernel", "gpu_cmd": GPU_CMD,
                                       "budget_s": 30}))
     _prepare(rt)
@@ -389,8 +389,8 @@ async def test_executor_recusa_submit_vira_failed(tmp_path, monkeypatch):
 async def test_executor_some_no_meio_nao_deixa_job_pendurado(tmp_path, monkeypatch):
     ex = await FakeExecutor(finish_after=-1).start()
     monkeypatch.setenv("TJ_TOKEN", TOKEN)
-    rt = _rt(tmp_path, ex.url, monkeypatch, states=[_state("mi50-router", healthy=False)])
-    rt.scheduler.submit(rt.parse_job({"id": "g31", "board": "mi50", "kind": "ab",
+    rt = _rt(tmp_path, ex.url, monkeypatch, states=[_state("backend-u", healthy=False)])
+    rt.scheduler.submit(rt.parse_job({"id": "g31", "board": "backend-e", "kind": "ab",
                                       "claim": "gpu-kernel", "gpu_cmd": GPU_CMD,
                                       "budget_s": 60}))
     _prepare(rt)
@@ -408,11 +408,11 @@ async def test_executor_some_no_meio_nao_deixa_job_pendurado(tmp_path, monkeypat
 
 
 async def test_status_expoe_executor_por_placa(tmp_path, executor, monkeypatch):
-    rt = _rt(tmp_path, executor.url, monkeypatch, states=[_state("mi50-router", healthy=False)])
+    rt = _rt(tmp_path, executor.url, monkeypatch, states=[_state("backend-u", healthy=False)])
     _prepare(rt)
     try:
-        ok, info = await rt.executor_health("mi50")
-        assert ok and info["board"] == "mi50"
+        ok, info = await rt.executor_health("backend-e")
+        assert ok and info["board"] == "backend-e"
         assert executor.health_calls >= 1
     finally:
         await rt.stop()
@@ -421,8 +421,8 @@ async def test_status_expoe_executor_por_placa(tmp_path, executor, monkeypatch):
 # --------------------------------------------------------------------------- gate/lease
 async def test_gate_testjob_lease_ve_o_lease_depois_do_fim(tmp_path, executor, monkeypatch):
     """O gate `testjob-lease` audita o fim do job: o ultimo lease tem de sobreviver ao release."""
-    rt = _rt(tmp_path, executor.url, monkeypatch, states=[_state("mi50-router", healthy=False)])
-    rt.scheduler.submit(rt.parse_job({"id": "g40", "board": "mi50", "kind": "ab",
+    rt = _rt(tmp_path, executor.url, monkeypatch, states=[_state("backend-u", healthy=False)])
+    rt.scheduler.submit(rt.parse_job({"id": "g40", "board": "backend-e", "kind": "ab",
                                       "claim": "gpu-kernel", "gpu_cmd": GPU_CMD,
                                       "budget_s": 30}))
     _prepare(rt)

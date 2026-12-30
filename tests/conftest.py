@@ -20,7 +20,7 @@ from threads_probe import threads_e_audit_do_plugin  # noqa: F401  (fixture auto
 
 #: t2527/F-400: `parkpipe` (o dono do preset do parque, `preset_contract`) mora em
 #: `scripts/build-registry/`, FORA do pacote do pool. Dois testes de contrato do parque
-#: (t2143-u-hip-35b, t2179-hip27b) o importam; sem esta linha o import dependia de quem roda
+#: (t2143-backend-ch, t2179-hip27b) o importam; sem esta linha o import dependia de quem roda
 #: ter a raiz no `PYTHONPATH` — foi o que reprovou no venv limpo do CT (t2520 §3, grupo 3).
 #: Na arvore publica a pasta nao existe e o `importorskip` daqueles testes pulam com motivo.
 _BUILD_REGISTRY = Path(__file__).resolve().parents[3] / "scripts" / "build-registry"
@@ -125,13 +125,23 @@ PLUGIN_SKIP_REASON = ("plugin de KV em tiers: este arquivo importa o `kvtiers` (
 INTEGRATION_FILES: dict[str, str] = {
     # -- sobe o pool inteiro (App + servidor HTTP ou so' o build) --
     "tests/test_pool.py": "ponta a ponta com backend falso",
+    "tests/test_pd_engine_config.py": "cliente /pd e rotas negativas com servidor falso (S2)",
+    "tests/test_b1_strata_tokenize.py": "probe/tokenize nativo Strata contra engine falsa (B1)",
+    "tests/test_b2_readiness_health.py": "health readiness/loaded como loading com engine falsa (B2)",
+    "tests/test_hib_e2e_handoff.py": "hibrida + fork: roteamento, handoff, recusas e privacidade em HTTP real",
+    "tests/test_hib_real_np1.py": "troca da 3090 para a hibrida Strata real (np=1): cofre, fila, privado e ledger em HTTP",
+    "tests/test_strata72_portable_restore.py": "restore cross-engine STRSESS v3 portavel e recusas de legado em HTTP",
+    "tests/test_b3_slotops_compat.py": "condemned/400 unsupported no ledger slotops com Strata falsa (B3)",
+    "tests/test_b3_strata_erase_unsupported.py": "erase recusado 400/501 tolerado por backend Strata (B3)",
+    "tests/test_b4_prefill_completions.py": "prefill /v1/completions opt-in no handoff/swap35 (B4)",
+    "tests/test_pd_loop.py": "laco /pd com engine falsa e relogio controlado (S3)",
     "tests/test_f106_media.py": "midia F-106 contra estudio/ComfyUI falsos (TestServer)",
     "tests/test_metrics_integration.py": "middleware + endpoints do App",
     "tests/test_metrics_gates.py": "gates do App com engine falsa",
     "tests/test_handoff.py": "handoff com transporte real (estagios/timeout)",
     "tests/test_handoff_router.py": "transporte do handoff contra router falso",
     "tests/test_modes.py": "troca de modelo no router falso",
-    "tests/test_mi50_modes.py": "modos do router MI50 (config + engine falsa)",
+    "tests/test_mi50_modes.py": "modos do router backend-e (config + engine falsa)",
     "tests/test_snapshot_reboot.py": "boot com estado em disco",
     "tests/test_drain.py": "dreno/lease do App",
     "tests/test_contention.py": "contencao com espera de liberacao",

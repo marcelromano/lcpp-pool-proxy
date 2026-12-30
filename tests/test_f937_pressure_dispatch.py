@@ -12,9 +12,9 @@ from test_r0_scheduler import make_sched
 
 def fixture(enabled=True):
     sched, _, clock, _, _ = make_sched(scheduler_over={"qwen4_pressure_balance": enabled})
-    amd = BoardState("amd-block-q4", ("u-rx", "u-mi50"), "hip", "S-Q4", "qwen4", "qwen4",
+    amd = BoardState("backend-d", ("u-rx", "u-backend-e"), "hip", "S-Q4", "qwen4", "qwen4",
                      slots_total=2, ctx_max=262144, prefill_tps=1000)
-    rtx = BoardState("rtx3090-q4", ("u-3090",), "cuda", "S-Q4", "qwen4", "qwen4",
+    rtx = BoardState("backend-cd", ("u-3090",), "cuda", "S-Q4", "qwen4", "qwen4",
                      ctx_max=262144, prefill_tps=1000)
     sched.boards.clear()
     sched.boards.update({b.backend: b for b in (amd, rtx)})

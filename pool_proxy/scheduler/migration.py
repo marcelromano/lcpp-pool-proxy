@@ -6,29 +6,24 @@ o plano (save na origem, restore no destino, cold fallback so' com contrato).
 """
 
 from __future__ import annotations
-
 import inspect
 import logging
 import time
-
 from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Callable, Protocol
-
 from .. import state_contract
+from .. import strata as strata_rules
 from ..config import ProductContractCfg
 from ..units import EndpointFacts, ParkOps
 from ..virtual_slots import VirtualSlotRefused
-from .layout import blob_provenance, layout_of_facts
+from .layout import blob_provenance, layout_of_facts, note_layout_verdict
+from .migrate_econ import econ_note_contract, econ_observe_migration
 from .vaultsize import retire_previous
-
 if TYPE_CHECKING:
     from .queue import AdmissionLease
     from .vault import SessionRecord
-
 log = logging.getLogger("pool_proxy.scheduler")
-
-
 @dataclass(frozen=True)
 class ProductContract:
     """Contrato v4 esperado para um produto (27b: q8_0/q4_0; 35b: q8_0/q8_0).
@@ -60,6 +55,12 @@ class ProductContract:
     def accepts(self, version) -> bool:
         return type(version) is int and version in self.versions()
 
+    def admits(self, facts) -> bool:
+        """Estado guardavel: hibrida com contrato publicado (STRSESS, da engine) ou versao do fork."""
+        sc = getattr(facts, "state_contract", None) or {}
+        if getattr(facts, "engine_kind", "") == "strata":
+            return bool(sc.get("family")) and sc.get("state_version") in strata_rules.STRSS_VERSIONS
+        return self.accepts(sc.get("state_version"))
 
 @dataclass(frozen=True)
 class CompatibilityVerdict:
@@ -76,7 +77,6 @@ class CompatibilityVerdict:
     # documenta que a retomada nao perde o draft; a t2136 presumia o contrario
     mtp_draft_reset_expected: bool = False
 
-
 def check_v4_compatibility(
     contract: ProductContract,
     source_facts: EndpointFacts | None,
@@ -92,7 +92,7 @@ def check_v4_compatibility(
     contrato do filho):
 
     * o fork multi-arch AMD **anuncia v4** (`mainline-v1.0.0+fork`, `state_version=4`,
-      `compat_v2=false`) e o `mi50-router` passou a repassar o `state_contract` do filho ativo em
+      `compat_v2=false`) e o `backend-u` passou a repassar o `state_contract` do filho ativo em
       `/props` e `/slot-operations`; logo uma leitura v2 significa engine legada ou router antigo,
       nao "porte pendente";
     * o estado do draft MTP viaja no snapshot v4;
@@ -105,35 +105,49 @@ def check_v4_compatibility(
             reason="missing_endpoint_facts",
             pending_fork_compat=False,
         )
-    if not source_facts.gguf_sha256 or not target_facts.gguf_sha256:
-        return CompatibilityVerdict(
-            compatible=False,
-            reason="missing_gguf_sha256",
-        )
-    if source_facts.gguf_sha256 != target_facts.gguf_sha256:
-        return CompatibilityVerdict(
-            compatible=False,
-            reason="gguf_sha256_mismatch",
-            pending_fork_compat=True,
-            pending_detail=(
-                "G4b: GGUF diferente entre as pontas (o contrato exige o mesmo sha256; "
-                "unificar o 27B no Swift 1.5 nas tres placas)"
-            ),
-        )
-    if (source_facts.model_path and target_facts.model_path
-            and source_facts.model_path != target_facts.model_path):
-        return CompatibilityVerdict(
-            compatible=False,
-            reason="model_path_mismatch",
-            pending_detail="G4b: mesmo GGUF montado em caminhos diferentes entre pontas",
-        )
+    if (getattr(source_facts, "engine_kind", "")
+            != getattr(target_facts, "engine_kind", "")):
+        return CompatibilityVerdict(compatible=False, reason="engine_kind_mismatch")
+    strata = getattr(source_facts, "engine_kind", "") == "strata"
+    portable_pair = strata and strata_rules.portable_pair(
+        source_facts.state_contract, target_facts.state_contract)
+    if not portable_pair:
+        if not source_facts.gguf_sha256 or not target_facts.gguf_sha256:
+            return CompatibilityVerdict(
+                compatible=False,
+                reason="missing_gguf_sha256",
+            )
+        if source_facts.gguf_sha256 != target_facts.gguf_sha256:
+            return CompatibilityVerdict(
+                compatible=False,
+                reason="gguf_sha256_mismatch",
+                pending_fork_compat=True,
+                pending_detail=(
+                    "G4b: GGUF diferente entre as pontas (o contrato exige o mesmo sha256; "
+                    "unificar o 27B no Swift 1.5 nas tres placas)"
+                ),
+            )
+        if (source_facts.model_path and target_facts.model_path
+                and source_facts.model_path != target_facts.model_path):
+            return CompatibilityVerdict(
+                compatible=False,
+                reason="model_path_mismatch",
+                pending_detail="G4b: mesmo GGUF montado em caminhos diferentes entre pontas",
+            )
     try:
         src_c = state_contract.normalize(source_facts.state_contract)
         dst_c = state_contract.normalize(target_facts.state_contract)
     except state_contract.StateContractError as exc:
         return CompatibilityVerdict(compatible=False, reason=f"invalid_state_contract:{exc}")
 
-    for side, c in (("source", src_c), ("target", dst_c)):
+    # Hibrida x hibrida: o produto descreve o blob do fork; vale o contrato que as DUAS publicam.
+    if strata:
+        reason = strata_rules.migration_reason(
+            src_c, dst_c,
+            same_engine=strata_rules.same_endpoint(source_facts, target_facts))
+        if reason:
+            return CompatibilityVerdict(compatible=False, reason=reason)
+    for side, c in (() if strata else (("source", src_c), ("target", dst_c))):
         if not contract.accepts(c["state_version"]):
             is_v2 = c["state_version"] < 4
             accepted = ",".join(f"v{v}" for v in contract.versions()) or "(sem versao)"
@@ -142,7 +156,7 @@ def check_v4_compatibility(
                 reason=f"{side}_fork_state_version_v{c['state_version']}",
                 pending_detail=(
                     f"{side}: anuncia state_version={c['state_version']}; aceitos {accepted}"
-                    + ("; o fork multi-arch anuncia v4 (G4a) e o mi50-router repassa o contrato do "
+                    + ("; o fork multi-arch anuncia v4 (G4a) e o backend-u repassa o contrato do "
                        "filho (G4b) — conferir engine/build instalado e a versao do router"
                        if is_v2 else
                        "; configurar `units.handoff.state_versions_aceitos` (t2415) se a engine "
@@ -173,24 +187,25 @@ def check_v4_compatibility(
     # t2597: `identity` e' a identidade do BLOB ja' resolvida (metadado + cabecalho dos bytes),
     # o que cobre o sentido "blob com tag x engine legado" e o blob antigo sem discriminante no
     # metadado; sem ela vale a identidade do contrato lido na origem, como antes.
-    blob = identity if identity is not None else state_contract.layout_identity(src_c)
-    layout_ok, layout_why = state_contract.compare_layout(
-        blob, state_contract.layout_identity(dst_c))
-    if not layout_ok:
-        return CompatibilityVerdict(
-            compatible=False,
-            reason=layout_why,
-            pending_detail=(
-                f"source {blob[1] or '(' + blob[0] + ')'} != "
-                f"target {state_contract.layout_of(dst_c) or '(sem id)'}"
-            ),
-        )
+    if not portable_pair:
+        blob = identity if identity is not None else state_contract.layout_identity(src_c)
+        layout_ok, layout_why = state_contract.compare_layout(
+            blob, state_contract.layout_identity(dst_c))
+        if not layout_ok:
+            return CompatibilityVerdict(
+                compatible=False,
+                reason=layout_why,
+                pending_detail=(
+                    f"source {blob[1] or '(' + blob[0] + ')'} != "
+                    f"target {state_contract.layout_of(dst_c) or '(sem id)'}"
+                ),
+            )
 
-    if state_contract.select(src_c, dst_c, identity=blob) is None:
-        return CompatibilityVerdict(
-            compatible=False,
-            reason="state_contract_unnegotiable",
-        )
+        if state_contract.select(src_c, dst_c, identity=blob) is None:
+            return CompatibilityVerdict(
+                compatible=False,
+                reason="state_contract_unnegotiable",
+            )
 
     if (limit := contract.handoff_max_tokens) and tokens > limit:
         return CompatibilityVerdict(False, f"handoff_max_tokens:{tokens}>{limit}")
@@ -208,7 +223,6 @@ def check_v4_compatibility(
         mtp_draft_reset_expected=False,
     )
 
-
 class StateTransport(Protocol):
     """Interface de transporte de estado v4 entre quaisquer placas do parque."""
 
@@ -216,7 +230,7 @@ class StateTransport(Protocol):
         ...
 
     async def save_v4(
-        self, backend: str, slot: int, session_id: str, model: str = ""
+        self, backend: str, slot: int, session_id: str, model: str = "", *, filename: str | None = None
     ) -> tuple[Any, int, float]:
         """Salva KV do slot e devolve ``(state_handle, bytes, elapsed_s)``."""
         ...
@@ -251,14 +265,13 @@ class ParkStateTransport:
         return await self.ops.endpoint_facts(backend, model)
 
     async def save_v4(
-        self, backend: str, slot: int, session_id: str, model: str = ""
+        self, backend: str, slot: int, session_id: str, model: str = "", *, filename: str | None = None
     ) -> tuple[Any, int, float]:
         t0 = self.clock()
         kw: dict[str, Any] = {}
-        if self._supports_kw(self.ops.save_state, "slot"):
-            kw["slot"] = slot
-        if self._supports_kw(self.ops.save_state, "session_id"):
-            kw["session_id"] = session_id
+        if self._supports_kw(self.ops.save_state, "slot"): kw["slot"] = slot
+        if self._supports_kw(self.ops.save_state, "session_id"): kw["session_id"] = session_id
+        if filename and self._supports_kw(self.ops.save_state, "filename"): kw["filename"] = filename
         handle = await self.ops.save_state(backend, model, **kw)
         dt = max(0.0, self.clock() - t0)
         nbytes = 0
@@ -413,6 +426,7 @@ Contrato v4 por produto, veredito de compatibilidade entre forks, escolha do mod
             log.debug("scheduler: endpoint_facts %s falhou (%s)", backend, type(exc).__name__)
             return None
         if facts is not None:
+            econ_note_contract(self, backend, facts)
             self._vault_observe_contract(backend, facts)   # t2921/F-523: identidade vigente
         if facts is not None and facts.engine_epoch:
             b = self.boards.get(backend)
@@ -429,23 +443,6 @@ Contrato v4 por produto, veredito de compatibilidade entre forks, escolha do mod
                     )
         return facts
 
-    def _note_layout_verdict(self, backend: str, verdict: CompatibilityVerdict, session_id: str = "") -> None:
-        """t2597: motivo de layout recusado sai no journal E no contador proprio.
-
-        O veredito ja' recusava a restore antes do POST (t2405), mas o cold prefill ficava
-        silencioso: `state_layout_mismatch` num destino sem tag e o blob sem proveniencia
-        contra um destino marcado eram indistinguiveis de "faltou facts".
-        """
-        if verdict.compatible or verdict.reason not in ("state_layout_mismatch",
-                                                        "state_layout_unknown"):
-            return
-        log.warning("scheduler: restore de %s recusado por layout de estado backend=%s "
-                    "motivo=%s (%s); prefill frio sem POST",
-                    session_id or "?", backend, verdict.reason, verdict.pending_detail)
-        metrics = self.metrics
-        if metrics is not None:
-            self.metrics._safe(metrics.state_layout_refusal, backend, verdict.reason)
-
     async def plan_migration(
         self,
         session_id: str,
@@ -454,7 +451,7 @@ Contrato v4 por produto, veredito de compatibilidade entre forks, escolha do mod
         *,
         source_board: str | None = None,
         target_slot: int | None = None,
-        allow_cold_fallback: bool | None = None,
+        allow_cold_fallback: bool | None = None, no_kv_persist: bool = False,
     ) -> MigrationPlan:
         rec = self.vault.get(session_id)
         if rec is None:
@@ -465,6 +462,8 @@ Contrato v4 por produto, veredito de compatibilidade entre forks, escolha do mod
         src_name = source_board if source_board is not None else rec.board
         src_slot = rec.slot
         tokens = rec.tokens
+        stale_fn = getattr(self, "_ckpt_snapshot_stale", None)
+        stale_tokens = self._ckpt_snapshot_tokens(rec) if callable(stale_fn) and stale_fn(rec) else tokens
         src_b = self.boards.get(src_name) if src_name else None
         src_slot_valid = (
             src_b is not None and src_slot is not None
@@ -472,7 +471,7 @@ Contrato v4 por produto, veredito de compatibilidade entre forks, escolha do mod
         )
         has_own_snapshot = self._snapshot_belongs_to(rec, session_id)
 
-        if rec.no_kv_persist:
+        if rec.no_kv_persist or no_kv_persist:
             reason = "no_kv_persist"
             if not allow_cold:
                 raise MigrationRejected(f"migracao v4 recusada: {reason}")
@@ -490,7 +489,7 @@ Contrato v4 por produto, veredito de compatibilidade entre forks, escolha do mod
                 return MigrationPlan(
                     session_id=session_id, product=product, source_board=src_name,
                     target_board=None, source_slot=src_slot, target_slot=None,
-                    tokens=tokens, trigger=trigger, mode="park_v4",
+                    tokens=stale_tokens, trigger=trigger, mode="park_v4",
                     compatibility=CompatibilityVerdict(True, "ok"),
                 )
             if src_b is None or not src_b.healthy:
@@ -516,7 +515,7 @@ Contrato v4 por produto, veredito de compatibilidade entre forks, escolha do mod
                     cold_fallback_reason=reason,
                 )
             src_facts = await self._facts_for(src_name, src_b.model)
-            if src_facts is not None and contract.accepts((src_facts.state_contract or {}).get("state_version")):
+            if src_facts is not None and contract.admits(src_facts):
                 return MigrationPlan(
                     session_id=session_id, product=product, source_board=src_name,
                     target_board=None, source_slot=src_slot, target_slot=None,
@@ -550,14 +549,14 @@ Contrato v4 por produto, veredito de compatibilidade entre forks, escolha do mod
             dst_facts = await self._facts_for(target_board, dst_b.model)
             # t2597: quem restaura e' o BLOB do cofre -- a identidade dele (metadado +
             # cabecalho dos bytes) e' que vale contra o destino, nao so' o contrato da origem.
-            verdict = check_v4_compatibility(contract, src_facts, dst_facts, tokens, dst_b.ctx_max,
+            verdict = check_v4_compatibility(contract, src_facts, dst_facts, stale_tokens, dst_b.ctx_max,
                                              identity=blob_provenance(rec, self.snapshot_dir)[0])
-            self._note_layout_verdict(dst_b.backend, verdict, session_id)
+            note_layout_verdict(self, dst_b.backend, verdict, session_id)
             if verdict.compatible:
                 return MigrationPlan(
                     session_id=session_id, product=product, source_board=src_name,
                     target_board=target_board, source_slot=src_slot, target_slot=target_slot,
-                    tokens=tokens, trigger=trigger, mode="warm_v4",
+                    tokens=stale_tokens, trigger=trigger, mode="warm_v4",
                     compatibility=verdict,
                 )
             if not allow_cold:
@@ -565,7 +564,7 @@ Contrato v4 por produto, veredito de compatibilidade entre forks, escolha do mod
             return MigrationPlan(
                 session_id=session_id, product=product, source_board=src_name,
                 target_board=target_board, source_slot=src_slot, target_slot=target_slot,
-                tokens=tokens, trigger=trigger, mode="cold_fallback",
+                tokens=stale_tokens, trigger=trigger, mode="cold_fallback",
                 compatibility=verdict, cold_fallback_reason=verdict.reason,
             )
 
@@ -597,7 +596,7 @@ Contrato v4 por produto, veredito de compatibilidade entre forks, escolha do mod
         src_facts = await self._facts_for(src_b.backend, src_b.model)
         dst_facts = await self._facts_for(dst_b.backend, dst_b.model)
         verdict = check_v4_compatibility(contract, src_facts, dst_facts, tokens, dst_b.ctx_max)
-        self._note_layout_verdict(dst_b.backend, verdict, session_id)
+        note_layout_verdict(self, dst_b.backend, verdict, session_id)
         if verdict.compatible:
             return MigrationPlan(
                 session_id=session_id, product=product, source_board=src_b.backend,
@@ -614,7 +613,8 @@ Contrato v4 por produto, veredito de compatibilidade entre forks, escolha do mod
             compatibility=verdict, cold_fallback_reason=verdict.reason,
         )
 
-    async def execute_migration(self, plan: MigrationPlan, *, record_now: bool = True) -> MigrationResult:
+    async def execute_migration(self, plan: MigrationPlan, *, record_now: bool = True,
+                                no_kv_persist: bool = False) -> MigrationResult:
         t0 = self.clock()
         rec = self.vault.get(plan.session_id)
         if rec is None:
@@ -630,13 +630,13 @@ Contrato v4 por produto, veredito de compatibilidade entre forks, escolha do mod
         # t2155: sessao em migracao ativa nunca e despejada pelo TTL/LRU do cofre.
         self._migrating_session = plan.session_id
         try:
-            return await self._execute_migration(plan, rec, t0, record_now=record_now)
+            return await self._execute_migration(plan, rec, t0, record_now=record_now, no_kv_persist=no_kv_persist)
         finally:
             if self._migrating_session == plan.session_id:
                 self._migrating_session = None
 
     async def _execute_migration(
-        self, plan: MigrationPlan, rec: SessionRecord, t0: float, *, record_now: bool = True,
+        self, plan: MigrationPlan, rec: SessionRecord, t0: float, *, record_now: bool = True, no_kv_persist: bool = False,
     ) -> MigrationResult:
         # t2605: park the destination owner even on a cold fallback; never overwrite it.
         if self.virt.enabled and plan.target_board and plan.target_slot is not None:
@@ -667,7 +667,7 @@ Contrato v4 por produto, veredito de compatibilidade entre forks, escolha do mod
             self._record_migration(res)
             return res
 
-        if rec.no_kv_persist:
+        if rec.no_kv_persist or no_kv_persist:
             res = MigrationResult(
                 plan=plan, outcome=MigrationOutcome.COLD_FALLBACK,
                 total_s=max(0.0, self.clock() - t0),
@@ -693,10 +693,12 @@ Contrato v4 por produto, veredito de compatibilidade entre forks, escolha do mod
         has_own = self._snapshot_belongs_to(rec, plan.session_id)
         source = self.boards.get(plan.source_board)
         virtual_source = source and self.virt.applies(source.backend, plan.product)
-        if (virtual_source and source.healthy and plan.trigger != MigrationTrigger.BOARD_DOWN
-                and source.slot_sessions.get(plan.source_slot) == plan.session_id):
-            # The live source may have advanced since the last park/restore.
-            has_own = False
+        stale = bool(getattr(self, "_ckpt_snapshot_stale", lambda _r: False)(rec))
+        live_source = (source is not None and source.healthy and plan.source_slot is not None
+                       and source.slot_sessions.get(plan.source_slot) == plan.session_id)
+        if live_source and ((virtual_source and plan.trigger != MigrationTrigger.BOARD_DOWN)
+                            or stale):
+            has_own = False       # o KV vivo vence copia velha
         nbytes = rec.v4_bytes if has_own else 0
         state_handle = rec.v4_snapshot if has_own else None
         src_facts = rec.v4_facts if has_own else None
@@ -715,6 +717,7 @@ Contrato v4 por produto, veredito de compatibilidade entre forks, escolha do mod
                 if src_b is None or src_slot is None or src_b.slot_sessions.get(src_slot) != plan.session_id:
                     raise RuntimeError("slot_owner_mismatch")
                 src_model = src_b.model
+                self._ckpt_cancel_session(plan.session_id, "invalid")
                 state_handle, nbytes, save_s = await self.transport.save_v4(
                     plan.source_board, src_slot, plan.session_id, src_model,
                 )
@@ -726,7 +729,7 @@ Contrato v4 por produto, veredito de compatibilidade entre forks, escolha do mod
                     if snap_owner and snap_owner != plan.session_id:
                         raise RuntimeError("vault_owner_mismatch")
                 src_facts = await self._facts_for(plan.source_board, src_model) or src_facts
-                if virtual_source:
+                if virtual_source or stale:
                     retire_previous(self, rec, state_handle)
                     self._vault_note_origin(rec, plan.source_board, plan.product, src_facts)
                 rec.v4_snapshot = state_handle
@@ -735,6 +738,7 @@ Contrato v4 por produto, veredito de compatibilidade entre forks, escolha do mod
                 # t2597: o layout do blob recem-salvo vem do engine de origem
                 rec.v4_layout = layout_of_facts(src_facts)
                 rec.v4_bytes = nbytes
+                if self._ckpt_defer_on(): rec.v4_stale, rec.v4_snapshot_tokens = False, int(plan.tokens or 0)
                 # Ordem: nao limpar a origem aqui; no warm_v4 ela so e liberada APOS o ACK do destino!
 
             if plan.mode == "park_v4":
@@ -789,6 +793,7 @@ Contrato v4 por produto, veredito de compatibilidade entre forks, escolha do mod
             rec.board = dst_b.backend
             rec.slot = dst_slot
             rec.cold_fallback_reason = ""
+            getattr(self, "_ckpt_after_restore", lambda *a: None)(rec, plan.tokens)
             res = MigrationResult(
                 plan=plan, outcome=MigrationOutcome.WARM_V4,
                 save_s=save_s, transfer_s=transfer_s, restore_s=restore_s,
@@ -825,6 +830,7 @@ Contrato v4 por produto, veredito de compatibilidade entre forks, escolha do mod
 
     def _record_migration(self, res: MigrationResult) -> None:
         self.migration_history.append(res)
+        econ_observe_migration(self, res)
         # t2605: marca de origem para a proxima adocao de posse explicar a divergencia.
         if self.virt.enabled:
             plan = res.plan
@@ -865,36 +871,22 @@ Contrato v4 por produto, veredito de compatibilidade entre forks, escolha do mod
         pending = self._pending_migrations.pop(lease.request_id, None)
         if pending is None:
             return lease.migration_result
-        if ok and cache_n is not None and int(cache_n) > 0:
-            saved = min(pending.plan.tokens, int(cache_n)) if pending.plan.tokens > 0 else int(cache_n)
-            confirmed = MigrationResult(
-                plan=pending.plan,
-                outcome=MigrationOutcome.WARM_V4,
-                save_s=pending.save_s,
-                transfer_s=pending.transfer_s,
-                restore_s=pending.restore_s,
-                total_s=pending.total_s,
-                bytes_transferred=pending.bytes_transferred,
-                tokens_migrated=pending.tokens_migrated,
-                tokens_saved=saved,
-            )
-            lease.cache_reuse_tokens = saved
-        else:
-            reason = "cache_n_zero" if cache_n == 0 else ("cache_n_missing" if ok else "forward_failed")
-            confirmed = MigrationResult(
-                plan=pending.plan,
-                outcome=MigrationOutcome.COLD_FALLBACK,
-                save_s=pending.save_s,
-                transfer_s=pending.transfer_s,
-                restore_s=pending.restore_s,
-                total_s=pending.total_s,
-                bytes_transferred=pending.bytes_transferred,
-                tokens_migrated=0,
-                tokens_saved=0,
-                cold_fallback_reason=reason,
-            )
-            lease.cache_reuse_tokens = 0
-            lease.cold_fallback_reason = reason
+        ok_reuse = ok and cache_n is not None and int(cache_n) > 0
+        saved = (min(pending.plan.tokens, int(cache_n)) if pending.plan.tokens > 0
+                 else int(cache_n)) if ok_reuse else 0
+        reason = "" if ok_reuse else (
+            "cache_n_zero" if cache_n == 0 else ("cache_n_missing" if ok else "forward_failed"))
+        confirmed = MigrationResult(
+            plan=pending.plan,
+            outcome=MigrationOutcome.WARM_V4 if ok_reuse else MigrationOutcome.COLD_FALLBACK,
+            save_s=pending.save_s, transfer_s=pending.transfer_s, restore_s=pending.restore_s,
+            total_s=pending.total_s, bytes_transferred=pending.bytes_transferred,
+            tokens_migrated=pending.tokens_migrated if ok_reuse else 0,
+            tokens_saved=saved,
+            cold_fallback_reason=reason,
+        )
+        lease.cache_reuse_tokens = saved
+        lease.cold_fallback_reason = reason
         lease.migration_result = confirmed
         self._record_migration(confirmed)
         return confirmed

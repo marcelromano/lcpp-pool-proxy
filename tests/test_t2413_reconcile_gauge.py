@@ -26,10 +26,10 @@ BACKEND = "amd"
 UNITS_SETTINGS = {
     "units": {
         "enabled": True, "default_mode": "S-MIX",
-        "units": {"u-hip-35b": {"arch": "hip", "vram_gib": 19.2}},
-        "products": {"35b": {"ctx_min": 262144, "prefer": ["u-hip-35b"]}},
+        "units": {"backend-ch": {"arch": "hip", "vram_gib": 19.2}},
+        "products": {"35b": {"ctx_min": 262144, "prefer": ["backend-ch"]}},
         "modes": {"S-MIX": {"placements": [{"product": "35b", "backend": BACKEND,
-                                            "units": ["u-hip-35b"], "model": "pool",
+                                            "units": ["backend-ch"], "model": "pool",
                                             "ctx": 262144}]}},
         "scheduler": {
             "enabled": True, "rx_thermal_gate": False,
@@ -126,9 +126,9 @@ async def test_flag_off_nao_publica_a_gauge(tmp_path):
 def test_metricas_renderiza_zero_para_placa_sem_pendencia():
     """0 e' valor legitimo: o scrape mostra a placa, senao o guard nao ve a metrica."""
     m = Metrics()
-    m.set_virtual_reconcile_pending({"amd-block-35b": 0, "rtx3090-27b": 1})
+    m.set_virtual_reconcile_pending({"backend-b": 0, "backend-au": 1})
     texto = m.render(())
-    assert 'pool_virtual_reconcile_pending{backend="amd-block-35b"} 0' in texto
-    assert 'pool_virtual_reconcile_pending{backend="rtx3090-27b"} 1' in texto
+    assert 'pool_virtual_reconcile_pending{backend="backend-b"} 0' in texto
+    assert 'pool_virtual_reconcile_pending{backend="backend-au"} 1' in texto
     m.set_virtual_reconcile_pending(None)
     assert "pool_virtual_reconcile_pending" not in m.render(())

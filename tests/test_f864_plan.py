@@ -24,11 +24,11 @@ def fixture():
     ), scheduler, clock=clock.now)
     proofs = {"u-3090": "nv:221:123", "u-rx": "amd:229:123"}
     queues = {
-        "u-3090": {"board": "rtx3090", "tickets": [{"id": "nv", "pid": 221, "state": "running"}],
+        "u-3090": {"board": "backend-at", "tickets": [{"id": "nv", "pid": 221, "state": "running"}],
                    "retention": {"id": "nv", "state": "retained"}},
         "u-rx": {"board": "rx", "tickets": [{"id": "amd", "pid": 229, "state": "running"}],
                  "retention": {"id": "amd", "state": "retained"}},
-        "u-mi50": {"board": "mi50", "tickets": []},
+        "u-backend-e": {"board": "backend-e", "tickets": []},
     }
     assert profile.note_demand("qwen4")
     return scheduler, park, clock, profile, queues, proofs
@@ -43,9 +43,9 @@ def test_cooperative_decision_requires_both_helpers_and_third_source():
     assert scheduler.setup == "S-MIX"
     assert not park.events
 
-    for inherited in (None, {"board": "mi50", "tickets": "invalid"},
-                      {"board": "mi50", "tickets": [{"state": "waiting"}]}):
-        assert decide(scheduler, profile, {**queues, "u-mi50": inherited}, proofs) is None
+    for inherited in (None, {"board": "backend-e", "tickets": "invalid"},
+                      {"board": "backend-e", "tickets": [{"state": "waiting"}]}):
+        assert decide(scheduler, profile, {**queues, "u-backend-e": inherited}, proofs) is None
     assert decide(scheduler, profile, queues, {**proofs, "u-rx": "amd:230:123"}) is None
 
     scheduler.setup = "S-Q4"
@@ -53,7 +53,7 @@ def test_cooperative_decision_requires_both_helpers_and_third_source():
     assert decide(scheduler, profile, queues, proofs) is None
     clock.t += 20
     assert decide(scheduler, profile, queues, proofs) == ("S-MIX", "on-demand-idle")
-    assert decide(scheduler, profile, {**queues, "u-mi50": None}, proofs) is None
+    assert decide(scheduler, profile, {**queues, "u-backend-e": None}, proofs) is None
     assert not park.events
 
 
@@ -66,7 +66,7 @@ async def test_switch_drains_before_lost_ack_and_requires_both_restores_and_obse
     mix = scheduler.units_cfg.modes["S-MIX"]
     scheduler.units_cfg.modes["S-Q4"] = replace(mix, placements=[
         replace(p, product="qwen4", backend=b) for p, b in zip(
-            mix.placements, ("rtx3090-q4", "amd-block-q4"))])
+            mix.placements, ("backend-cd", "backend-d"))])
     target = "S-MIX" if reverse else "S-Q4"
     events = []
     evidence = {}
@@ -108,13 +108,13 @@ async def test_switch_drains_before_lost_ack_and_requires_both_restores_and_obse
         clock.t += 20
         events.clear()
         scope.bridge = bridge
-    observer = queues["u-mi50"]
-    queues["u-mi50"] = None
+    observer = queues["u-backend-e"]
+    queues["u-backend-e"] = None
     assert not await scheduler.switch_f864(target, scope)
     assert scheduler.last_refusal.reason == "cooperative_scope_fenced"
     assert scheduler.last_refusal.status == 409
     assert not events
-    queues["u-mi50"] = observer
+    queues["u-backend-e"] = observer
     if cancel:
         with pytest.raises(asyncio.CancelledError):
             await scheduler.switch_f864(target, scope)
@@ -126,12 +126,12 @@ async def test_switch_drains_before_lost_ack_and_requires_both_restores_and_obse
     assert scheduler.switching is None
     assert all(not b.draining and not b.switching for b in scheduler.boards.values())
     assert not await scope.confirm_recovery()
-    for source, unit in (("u-3090", "nvidia-ik"), ("u-rx", "u-hip-35b")):
+    for source, unit in (("u-3090", "backend-ae"), ("u-rx", "backend-ch")):
         evidence[source] = {"identity": proofs[source], "unit": unit, "healthy": True}
         queues[source].update(tickets=[], retention=None)
-        queues["u-mi50"] = None
+        queues["u-backend-e"] = None
         assert not await scope.confirm_recovery()
-    queues["u-mi50"] = observer
+    queues["u-backend-e"] = observer
     assert await scope.confirm_recovery()
     assert not await scheduler.switch_f864(target, scope)
     assert [event[0] for event in events] == ["drain", "drain", "stop"]
@@ -164,12 +164,12 @@ async def test_restricted_ssh_only_uses_the_installed_forced_command(monkeypatch
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", launch)
     proof = await transport.snapshot("u-3090", "sample")
-    await transport.action("u-3090", "stop", proof, "nvidia-ik")
+    await transport.action("u-3090", "stop", proof, "backend-ae")
     await transport.recovery("u-3090", proof)
     with pytest.raises(ValueError):
-        await transport.action("u-mi50", "stop", proof, "nvidia-ik")
+        await transport.action("u-backend-e", "stop", proof, "backend-ae")
     assert [argv[3:] for argv in traces] == [
         (hosts["u-3090"], "f864", "sample", "snapshot"),
-        (hosts["u-3090"], "f864", "sample", "stop", "sample:42:7", "nvidia-ik"),
+        (hosts["u-3090"], "f864", "sample", "stop", "sample:42:7", "backend-ae"),
         (hosts["u-3090"], "f864-proof", "sample:42:7"),
     ]

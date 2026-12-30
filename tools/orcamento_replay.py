@@ -91,7 +91,7 @@ POLICIES = ("lru", "t2716", "valor")
 
 
 def product_of(backend: str, model: str = "") -> str:
-    """Produto a partir do backend/model do log (`amd-block-35b` -> `35b`)."""
+    """Produto a partir do backend/model do log (`backend-b` -> `35b`)."""
     texto = f"{backend} {model}".lower()
     for chave in ("inkling", "35b", "27b"):
         if chave in texto:

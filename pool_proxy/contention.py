@@ -12,6 +12,7 @@ import sqlite3
 import time
 from pathlib import Path
 
+from . import key_binding
 from .kv import snapshot as snaps
 from .obs import request_log
 from .routing import slotselect
@@ -41,11 +42,11 @@ class ContentionHandoff:
                     self.app.pool.release(backend, None)
                 self.app.cold_handoff._refresh_backend_busy(st)
         accepted = await self.postsaves.defer(request, response, st, info, slot, release,
-                                              owned_permits=held.count(st))
+                                              owned_permits=sum(
+                                                  1 for p in held if getattr(p, "st", p) is st))
         if accepted:
             # Retain exactly the saved slot's permit, not every destination slot.
-            held.remove(st)
-            owned.append(st)
+            owned.append(self.app.pool.pop_permit(held, st))
             box.extend(leases)
             leases.clear()
             st.slot_busy.add(slot)
@@ -89,7 +90,7 @@ class ContentionHandoff:
         """Slot que provavelmente guarda o prefixo desta conversa (ou None).
 
         Sem isso o LRU alterna os slots a cada turno (t1843: `selected slot by id 0,1,0,1,0`
-        no mi50-router, ~10,7k tokens de prefill repetido por turno). A ordem da prova mora
+        no backend-u, ~10,7k tokens de prefill repetido por turno). A ordem da prova mora
         no dono unico `routing/slotselect.py` (probe -> `slot_sid` -> indice de sessoes), o
         mesmo usado pelo caminho low (`LowBandMixin._low_session_slot`): as duas copias
         divergiram na t1843 e a evidencia tambem passou a ser coletada la' (S17).
@@ -104,7 +105,8 @@ class ContentionHandoff:
             return
         privacy = getattr(self.app, 'kv_privacy', None)
         if (getattr(info, 'no_kv_persist', False) or
-                (privacy and (privacy.session(self.app.sessions.sid(info)) or privacy.slot(st.cfg.name, slot)))):
+                key_binding.session_private(privacy, info, self.app.sessions.sid(info)) or
+                (privacy and privacy.slot(st.cfg.name, slot))):
             return
         t = time.monotonic()
         mark_dirty(st, slot, info)
@@ -191,7 +193,7 @@ class ContentionHandoff:
             for _ in range(target.cfg.np):
                 await target.sem.acquire()
                 target.inflight += 1
-                held.append(target)
+                held.append(pool.new_permit(target))
             if target.modes:
                 leases.append(await target.modes.acquire_for_handoff(model, self.s.handoff_timeout_s))
             slot = 0
@@ -237,7 +239,7 @@ class ContentionHandoff:
             finally:
                 for lease in leases:
                     lease.release()
-                for st in held:
-                    pool.release(st, None)
+                for item in held:
+                    pool.release(item, None)
                 app.cold_handoff._refresh_backend_busy(target)
                 app.sessions.unpin(e)

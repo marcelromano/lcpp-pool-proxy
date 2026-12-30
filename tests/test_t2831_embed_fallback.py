@@ -106,7 +106,7 @@ def cpu_profile(url, **over):
     """Perfil da perna de CPU (o que a config do deploy declara em `on_demand.fallback`)."""
     p = EmbedOnDemandCfg(
         enabled=True, name="bge-m3-cpu", url=url, host="root@127.0.0.1",
-        unit="cpu-221", service="bge-m3-embed-cpu", device="cpu",
+        unit="cpu-backend-at", service="bge-m3-embed-cpu", device="cpu",
         companion="", setups=[], ready_s=1.5, inference_s=5.0, wait_s=1.0,
         wait_window_s=0.0, wait_busy_s=0.0, idle_s=0.6, idle_policy="idle",
         probe_url="", min_free_mib=0, min_free_inflight_mib=0, max_junction_c=0.0,
@@ -343,7 +343,7 @@ def test_estimativa_de_tokens():
 
 
 def test_portao_deriva_vram_livre_do_par_gib_da_ponte_do_rtx3090():
-    """A ponte viva do rtx3090-host publica `vram_total_gib`/`vram_used_gib` (nao `vram_free_mib`)."""
+    """A ponte viva do backend-bz publica `vram_total_gib`/`vram_used_gib` (nao `vram_free_mib`)."""
     livre, junction, bad = gate_values(
         {"gpu": {"vram_total_gib": 24.0, "vram_used_gib": 17.9, "temp_max_c": 48.0}})
     assert round(livre) == round((24.0 - 17.9) * 1024)
@@ -360,8 +360,8 @@ def _cfg(**embed):
                       "settings": {"embed": embed}})
 
 
-CPU = {"enabled": False, "url": "http://192.0.2.1:8198", "host": "root@rtx3090-host",
-       "unit": "cpu-221", "service": "bge-m3-embed-cpu", "device": "cpu",
+CPU = {"enabled": False, "url": "http://192.0.2.1:8198", "host": "root@backend-bz",
+       "unit": "cpu-backend-at", "service": "bge-m3-embed-cpu", "device": "cpu",
        "companion": "", "setups": []}
 
 
@@ -376,7 +376,7 @@ def test_config_aceita_a_perna_de_cpu_dormente():
 
 
 @pytest.mark.parametrize("on_demand,motivo", [
-    ({"fallback": {**CPU, "companion": "rtx3090-27b"}}, "companheiro"),
+    ({"fallback": {**CPU, "companion": "backend-au"}}, "companheiro"),
     ({"fallback": {**CPU, "setups": ["S-MIX"]}}, "QUALQUER setup"),
     ({"fallback": {**CPU, "probe_url": "http://127.0.0.1:8011/health"}}, "portao"),
     ({"fallback": {**CPU, "device": "tpu"}}, "device"),

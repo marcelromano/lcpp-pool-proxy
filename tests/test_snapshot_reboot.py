@@ -102,7 +102,7 @@ def test_deploy_alias_contract_covers_every_public_handoff_model():
     sessions = LowSessions(app)
     for alias in cfg.settings.handoff_models:
         a, b = sessions._identity(direct,alias), sessions._identity(router,alias)
-        assert a['canonical'] == b['canonical'] == 'mi50-27b'
+        assert a['canonical'] == b['canonical'] == 'backend-h'
         assert a['engine_id'] and b['engine_id']
 
 

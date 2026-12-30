@@ -1,16 +1,16 @@
 {
   "backends": {
-    "amd-block-27b": "u-hip-35b",
-    "amd-block-35b": "u-hip-35b",
+    "backend-a": "backend-ch",
+    "backend-b": "backend-ch",
     "rx-27b": "u-rx-27b",
     "rx-flashnext": "u-rx-flashnext"
   },
   "engines": {
-    "u-hip-35b": {
+    "backend-ch": {
       "active": false,
       "backends": [
-        "amd-block-27b",
-        "amd-block-35b"
+        "backend-a",
+        "backend-b"
       ],
       "cpu_fallback": null,
       "health_error": "ConnectionRefusedError",
@@ -40,7 +40,7 @@
       "port": 8005,
       "started_at": null,
       "sub_state": "dead",
-      "unit": "u-hip-35b",
+      "unit": "backend-ch",
       "unit_error": null,
       "unit_state": "inactive",
       "uptime_s": null,
