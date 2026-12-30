@@ -23,15 +23,15 @@ from bench import make_rig
 from pool_proxy import vault_guard
 from pool_proxy.obs.metrics import Metrics
 
-BACKEND = "rtx3090-27b"
+BACKEND = "backend-au"
 
 UNITS_SETTINGS = {
     "units": {
         "enabled": True, "default_mode": "S-MIX",
-        "units": {"u-hip-35b": {"arch": "hip", "vram_gib": 34.6}},
-        "products": {"35b": {"ctx_min": 262144, "prefer": ["u-hip-35b"]}},
+        "units": {"backend-ch": {"arch": "hip", "vram_gib": 34.6}},
+        "products": {"35b": {"ctx_min": 262144, "prefer": ["backend-ch"]}},
         "modes": {"S-MIX": {"placements": [{"product": "35b", "backend": BACKEND,
-                                            "units": ["u-hip-35b"], "model": "pool",
+                                            "units": ["backend-ch"], "model": "pool",
                                             "ctx": 262144}]}},
         "scheduler": {"enabled": True, "rx_thermal_gate": False,
                       "vault": {"max_bytes": 1024 ** 3}},
@@ -51,11 +51,11 @@ def test_contador_de_falha_de_despacho_por_backend_e_tipo():
     assert "pool_scheduler_dispatch_failures_total" not in m.render([])
     m.scheduler_dispatch_failure(BACKEND, "RuntimeError")
     m.scheduler_dispatch_failure(BACKEND, "RuntimeError")
-    m.scheduler_dispatch_failure("amd-block-35b", "OSError")
+    m.scheduler_dispatch_failure("backend-b", "OSError")
     texto = m.render([])
     assert ("pool_scheduler_dispatch_failures_total"
             f'{{backend="{BACKEND}",type="RuntimeError"}} 2') in texto
-    assert ('pool_scheduler_dispatch_failures_total{backend="amd-block-35b",type="OSError"} 1'
+    assert ('pool_scheduler_dispatch_failures_total{backend="backend-b",type="OSError"} 1'
             in texto)
     # HELP + TYPE: e' serie de contador de verdade (o `rate`/`increase` do alerta depende)
     assert "# TYPE pool_scheduler_dispatch_failures_total counter" in texto

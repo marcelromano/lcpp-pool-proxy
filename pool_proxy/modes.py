@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Callable
 
 from .config import BackendCfg, ModePolicy
+from .config.strata_cfg import engine_kind as _engine_kind
 from .routerctl import RUNNING, RouterCtl, RouterError, slot_filename
 from .slotops import SlotOperationError
 
@@ -79,6 +80,7 @@ class ModeManager:
         self.swap_s = self.pol.swap_estimate_s  # EMA das duracoes medidas de troca
         self.saved: dict[tuple[str, int], str] = {}
         self.saved_contracts = {}
+        self.saved_meta: dict[tuple[str, int], dict] = {}
         # entradas [t, modelo, esperando]: `esperando` vira False quando o pedido passa pelo portao
         # (ou desiste); so pedidos esperando contam como demanda estrangeira.
         self._demand: deque[list] = deque()
@@ -227,7 +229,7 @@ class ModeManager:
     def allow_handoff_switch(self, model: str) -> bool:
         """Politica para o handoff pedir a troca para o modo de `model`: mesma histerese da demanda
         (backoff de falha, tempo minimo no modo, nada em voo, modo atual abaixo do limiar de uso),
-        mas um unico pedido basta: o prefill longo evitado nas MI50 vale mais que a troca."""
+        mas um unico pedido basta: o prefill longo evitado nas backend-e vale mais que a troca."""
         if self.mode is None or self.broken or self.switching is not None or self.mode_for(model) is None:
             return False
         now, p = self.clock(), self.pol
@@ -648,6 +650,7 @@ class ModeManager:
                     log.info("%s: slot %s privado (x-no-kv-persist); descartando snapshot para descarte/reprocessamento resident-only", self.name, sid)
                     private_snapshot = self.saved.pop((m, sid), slot_filename(m, sid))
                     self.saved_contracts.pop((m, sid), None)
+                    self.saved_meta.pop((m, sid), None)
                     tiers = getattr(self.ctl, 'tiers', None)
                     if tiers:
                         await asyncio.to_thread(tiers.retire, private_snapshot, wait=False)
@@ -660,9 +663,14 @@ class ModeManager:
                 # after the terminal operation envelope has been validated.
                 from .state_contract import discover, layout_of, namespace
                 try:
+                    extra = ({"require_published": True}
+                             if getattr(self.cfg, "state_contract_require_published", False) else {})
                     state = await discover(self.ctl.slotop_request(m), self.ctl.slot_operations_for(m),
-                                           observe=self._auth_observer())
+                                           observe=self._auth_observer(), **extra)
                 except Exception as exc:
+                    if isinstance(exc, SlotOperationError) and exc.outcome == "no_slot_save":
+                        self._no_state(m, "save")
+                        break
                     raise _LifecycleBlocked('state discovery failed; preserve resident KV') from exc
                 contract = state['state_contract']
                 ns = namespace(contract)
@@ -673,7 +681,8 @@ class ModeManager:
                         "state_contract": contract,
                         # t2597: identidade do layout gravada junto do blob (comparada antes do POST)
                         "state_layout": layout_of(contract),
-                        "state_epoch": state['engine_epoch']}
+                        "state_epoch": state['engine_epoch'],
+                        "engine_kind": _engine_kind(self.cfg)}
                 def publish(envelope, model=m, sid=sid, name=fn, contract=contract, epoch=state['engine_epoch']):
                     if envelope.get("status") == "completed":
                         if envelope.get('engine_epoch') != epoch:
@@ -684,6 +693,9 @@ class ModeManager:
                     await self.ctl.slot_save(m, sid, fn, publish=publish, metadata=meta)
                     self._slot_op("save", "ok")
                 except Exception as e:
+                    if isinstance(e, SlotOperationError) and e.outcome == "no_slot_save":
+                        self._no_state(m, "save")
+                        break
                     if getattr(self.ctl, 'tiers', None):
                         raise _LifecycleBlocked(f'tier save {m}/{sid} refused; preserve resident KV') from e
                     if not isinstance(e, (RouterError, SlotOperationError)):
@@ -742,12 +754,20 @@ class ModeManager:
             try:
                 from .state_contract import (blob_identity, compare_layout, discover,
                                              layout_identity, select)
+                extra = ({"require_published": True}
+                         if getattr(self.cfg, "state_contract_require_published", False) else {})
                 state = await discover(self.ctl.slotop_request(m), self.ctl.slot_operations_for(m),
-                                       observe=self._auth_observer())
+                                       observe=self._auth_observer(), **extra)
                 # t2405/F-055 + t2597: layout do BLOB x engine antes de tentar, com a identidade
                 # do metadado E do cabecalho do arquivo (o snapshot do modo vive no
                 # `snapshot_dir` local; copia no tier frio fica sem bytes para ler).
                 saved_contract = self.saved_contracts.get((m, sid))
+                saved_kind = (self.saved_meta.get((m, sid)) or {}).get("engine_kind")
+                own_kind = _engine_kind(self.cfg)
+                if ((own_kind == "strata" and saved_kind != "strata")
+                        or (own_kind == "fork" and saved_kind == "strata")):
+                    self._slot_op('restore', 'engine_kind_mismatch')
+                    continue
                 identity = blob_identity(saved_contract, self._blob_header(fn))
                 layout_ok, layout_why = compare_layout(identity,
                                                        layout_identity(state['state_contract']))
@@ -769,6 +789,9 @@ class ModeManager:
                 await self.ctl.slot_restore(m, sid, fn, metadata={'state_epoch': state['engine_epoch']})
                 self._slot_op("restore", "ok")
             except Exception as e:
+                if isinstance(e, SlotOperationError) and e.outcome == "no_slot_save":
+                    self._no_state(m, "restore")
+                    continue
                 if getattr(self.ctl, 'tiers', None):
                     raise _LifecycleBlocked(f'tier restore {m}/{sid} requires recovery') from e
                 if not isinstance(e, (RouterError, SlotOperationError)):
@@ -810,6 +833,7 @@ class ModeManager:
                 key = (metadata["model"], int(metadata["slot"]))
                 self.saved[key] = metadata["filename"]
                 self.saved_contracts[key] = metadata.get('state_contract')
+                self.saved_meta[key] = metadata
 
     def _no_state(self, model: str, op: str) -> None:
         """501 = modelo sem `--slot-save-path`: sem estado a preservar, nao e erro; nao insiste mais."""

@@ -16,7 +16,7 @@ import pytest
 from pool_proxy import authdiag, state_contract, units
 from pool_proxy.slotops import SlotOperationError
 
-SECRET = "chave-real-do-engine-t2420-nao-pode-vazar"
+SECRET = "${TEST_SECRET_003}"
 
 
 class Unauthorized(Exception):
@@ -77,7 +77,7 @@ async def test_discover_logs_401_on_props_with_path_and_epoch(caplog):
     async def request(method, path, body=None):
         raise Unauthorized(path)
 
-    observe = authdiag.observer(backend="rtx3090-27b", key=SECRET, engine_epoch="pid:1234")
+    observe = authdiag.observer(backend="backend-au", key=SECRET, engine_epoch="pid:1234")
     caplog.set_level(logging.WARNING, logger="pool_proxy.authdiag")
     with pytest.raises(Unauthorized):
         await state_contract.discover(request, CapClient(), observe=observe)
@@ -85,7 +85,7 @@ async def test_discover_logs_401_on_props_with_path_and_epoch(caplog):
     assert seen, "401 tem de sair no log"
     line = seen[-1]
     assert "401 atribuido" in line
-    assert "backend=rtx3090-27b" in line
+    assert "backend=backend-au" in line
     assert "path=GET /props" in line
     assert "key_sha256=" + sha12(SECRET) in line
     assert "key_len=%d" % len(SECRET) in line
@@ -100,7 +100,7 @@ async def test_discover_logs_401_on_capability_path(caplog):
             return {"state_contract": None}
         raise Unauthorized(path)
 
-    observe = authdiag.observer(backend="mi50-27b", key=lambda: "k2", engine_epoch=lambda: None)
+    observe = authdiag.observer(backend="backend-h", key=lambda: "k2", engine_epoch=lambda: None)
     caplog.set_level(logging.WARNING, logger="pool_proxy.authdiag")
     with pytest.raises(Unauthorized):
         await state_contract.discover(request, CapClient(), observe=observe)
@@ -150,7 +150,7 @@ class FakeHandoff:
 
 
 def make_app(*, router=False, epoch="pid:777", key_env="T2420_ENGINE_KEY", sent_key="router-key"):
-    cfg = SimpleNamespace(name="rtx3090-27b" if not router else "mi50-router",
+    cfg = SimpleNamespace(name="backend-au" if not router else "backend-u",
                           url="http://127.0.0.1:8001", router=router, key_env=key_env,
                           handoff_gguf_path="/models/x.gguf", handoff_model_path="/models/x.gguf",
                           ctx_max=0, kv_unified_ctx=8192, np=1, handoff_preset={})
@@ -193,7 +193,7 @@ async def test_endpoint_facts_logs_401_direct_backend_with_env_key(caplog, monke
 async def test_endpoint_facts_logs_401_router_with_the_key_the_router_sends(caplog):
     app, backend = make_app(router=True, sent_key="router-key")
     caplog.set_level(logging.WARNING, logger="pool_proxy.authdiag")
-    assert await units.endpoint_facts(app, backend, "mi50-35b") is None
+    assert await units.endpoint_facts(app, backend, "backend-l") is None
     line = caplog.records[-1].getMessage()
     assert "backend=" + backend in line
     assert "key_sha256=" + sha12("router-key") in line

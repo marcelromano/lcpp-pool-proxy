@@ -52,7 +52,7 @@ V4 = {
     "write_versions": [4],
 }
 
-BACKEND = "amd-block-35b"
+BACKEND = "backend-b"
 
 
 # ---------------------------------------------------------------------------
@@ -213,11 +213,11 @@ def _config(tmp_path, url: str, engine, *, np: int = 3, host_cap_bytes: int = 0)
             "handoff_target_dir": str(shared),
             "units": {
                 "enabled": True, "default_mode": "S-MIX",
-                "units": {"u-hip-35b": {"arch": "hip", "vram_gib": 19.2}},
-                "products": {"35b": {"ctx_min": 262144, "prefer": ["u-hip-35b"]}},
+                "units": {"backend-ch": {"arch": "hip", "vram_gib": 19.2}},
+                "products": {"35b": {"ctx_min": 262144, "prefer": ["backend-ch"]}},
                 "modes": {"S-MIX": {"placements": [{
                     "product": "35b", "backend": BACKEND,
-                    "units": ["u-hip-35b"], "model": "qwen3.6-35b-mhip", "ctx": 262144,
+                    "units": ["backend-ch"], "model": "qwen3.6-35b-mhip", "ctx": 262144,
                 }]}},
                 "scheduler": {
                     "enabled": True, "checkpoint_on_turn": False,

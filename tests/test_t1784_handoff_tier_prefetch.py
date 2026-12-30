@@ -436,7 +436,7 @@ class _StubClient:
 
 
 class _StubTarget:
-    def __init__(self, name='mi50-router'):
+    def __init__(self, name='backend-u'):
         class Cfg:
             pass
         self.cfg = Cfg()
@@ -473,9 +473,9 @@ def _handoff(app, *, flag=True):
 def test_tier_handoff_needs_the_flag_and_both_adapters(root):
     store = make_store(root)
     adapter = LedgerTierAdapter(store)
-    target, source = _StubTarget('mi50-router'), _StubTarget('rtx3090-27b')
-    both = _StubApp({'mi50-router': adapter, 'rtx3090-27b': adapter})
-    one = _StubApp({'mi50-router': adapter})
+    target, source = _StubTarget('backend-u'), _StubTarget('backend-au')
+    both = _StubApp({'backend-u': adapter, 'backend-au': adapter})
+    one = _StubApp({'backend-u': adapter})
     none = _StubApp({})
     assert _handoff(both).tier_handoff_ready(source, target) is True
     assert _handoff(both, flag=False).tier_handoff_ready(source, target) is False
@@ -487,7 +487,7 @@ def test_restore_goes_through_execute_tier_only_when_requested(root):
     store = make_store(root)
     adapter = LedgerTierAdapter(store)
     target = _StubTarget()
-    app = _StubApp({'mi50-router': adapter})
+    app = _StubApp({'backend-u': adapter})
     h = _handoff(app)
     client = _StubClient()
     h.slot_operations[target.cfg.name] = client
@@ -524,7 +524,7 @@ def test_prepare_tier_handoff_fails_closed_without_a_head(root):
     store = make_store(root, prefetch=True)
     adapter = LedgerTierAdapter(store)
     target = _StubTarget()
-    app = _StubApp({'mi50-router': adapter})
+    app = _StubApp({'backend-u': adapter})
     h = _handoff(app)
 
     async def run(filename, written):

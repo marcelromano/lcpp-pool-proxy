@@ -11,7 +11,7 @@ engine subindo); as etapas ja' concluidas NAO repetem, e um travamento determini
 termina no 2o estouro com `attempts: 2` no `/stats.startup`.
 
 F-219: alerta `pool_stt_leg_warm_vram_low` — sidecar quente + VRAM livre do COMPANHEIRO
-abaixo de `warm_min_free_mib` (3000 MiB = `WHISPER_MIN_FREE_MIB` da unit do rtx3090-host) por 3
+abaixo de `warm_min_free_mib` (3000 MiB = `WHISPER_MIN_FREE_MIB` da unit do backend-bz) por 3
 amostras seguidas. So' observa: nada e' derrubado (quem derruba o sidecar em voo e' o
 `min_free_inflight_mib`).
 

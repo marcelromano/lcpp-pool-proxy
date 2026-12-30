@@ -87,7 +87,7 @@ def _make(directory, *, vault: dict | None = None, transport=None, index_dir=Non
     return sched, park, clock, cfg
 
 
-def _put_snapshot(directory, sched, sid, *, size=1024, age_s=0.0, board="rtx3090-27b",
+def _put_snapshot(directory, sched, sid, *, size=1024, age_s=0.0, board="backend-au",
                   slot=0, filename=None, tokens=16384):
     fname = filename or f"unit-{board}-{slot}-{sid}.bin"
     (Path(directory) / fname).write_bytes(b"x" * int(size))
@@ -124,7 +124,7 @@ def _hotdir(path):
 def _raw_config(vault: dict, *, low_session_max_bytes: int | None = None) -> dict:
     return {
         "models": ["local/pool"],
-        "backends": [{"name": "rtx3090-27b", "url": "http://127.0.0.1:8001", "np": 1,
+        "backends": [{"name": "backend-au", "url": "http://127.0.0.1:8001", "np": 1,
                       "ctx_max": 131072}],
         "settings": {
             **({"low_session_max_bytes": low_session_max_bytes}
@@ -239,7 +239,7 @@ def test_poda_de_orfaos_so_roda_depois_do_recover(tmp_path):
     rec, path = _put_snapshot(hot, sched, "s-vivo", size=2048)
     sched._vault_index_put(rec)
     # arquivo sem registro nenhum (orfao de verdade), antigo
-    orfao = hot / "unit-rtx3090-27b-0-orfao.bin"
+    orfao = hot / "unit-backend-bi.bin"
     orfao.write_bytes(b"y" * 128)
     old = time.time() - 3600
     os.utime(orfao, (old, old))
@@ -291,9 +291,9 @@ def test_recover_descarta_linha_cujo_arquivo_sumiu(tmp_path):
 def test_indice_desligado_mantem_o_comportamento_antigo(tmp_path):
     sched, _park, _clock, _cfg = _make(tmp_path)
     rec, path = _put_snapshot(tmp_path, sched, "s-antigo", size=1024)
-    (tmp_path / "unit-rtx3090-27b-0-velho.bin").write_bytes(b"z")
+    (tmp_path / "unit-backend-br.bin").write_bytes(b"z")
     old = time.time() - 3600
-    os.utime(tmp_path / "unit-rtx3090-27b-0-velho.bin", (old, old))
+    os.utime(tmp_path / "unit-backend-br.bin", (old, old))
     assert sched.prune_orphan_snapshots() == 1
     assert path.exists()
 
@@ -539,3 +539,55 @@ def test_tmpfs_budget_report_sem_mount(tmp_path):
     report = sched.vault_budget()
     assert report["declared"] is False and report["fits"] is None
     assert report["vault_max_bytes"] == int(cfg.settings.units.scheduler.vault.max_bytes)
+
+
+_VAULT_FRIO = {"cold": {"enabled": True}, "index": {"enabled": True}}
+
+
+def _demovida(tmp_path, sid="s-fria"):
+    """Sessao ja' demovida ao frio, com indice duravel e `location` desligada."""
+    hot, idx_dir = _hotdir(tmp_path / "hot"), tmp_path / "idx"
+    sched, _p, _c, _cfg = _make(hot, vault=_VAULT_FRIO, index_dir=idx_dir)
+    sched.vault_cold = _cold_vault(tmp_path, hot_dir=hot)
+    rec, path = _put_snapshot(hot, sched, sid, size=2048, age_s=7 * 3600)
+    sched.sweep_vault()
+    assert sched.vault_cold.wait_idle(10.0)
+    sched.sweep_vault()
+    assert not path.exists() and isinstance(rec.v4_cold, dict)
+    return sched, rec, hot, idx_dir
+
+
+def _reinicia(tmp_path, hot, idx_dir):
+    novo, _p, _c, _cfg = _make(hot, vault=_VAULT_FRIO, index_dir=idx_dir)
+    novo.vault_cold = _cold_vault(tmp_path, hot_dir=hot)
+    return novo
+
+
+def _geracoes(tmp_path):
+    return list((tmp_path / "cold").glob("*/state.bin"))
+
+
+async def test_sessao_demovida_ao_frio_volta_depois_do_restart(tmp_path):
+    """A linha do indice da sessao demovida guarda o nome quente, com `location` desligada."""
+    _sched, rec, hot, idx_dir = _demovida(tmp_path)
+    novo = _reinicia(tmp_path, hot, idx_dir)
+    assert novo.recover_vault_index() == 1
+    assert novo.vault.get("s-fria").v4_cold["generation"] == rec.v4_cold["generation"]
+
+
+async def test_pedido_privado_apaga_o_frio_e_nao_volta_no_restart(tmp_path):
+    """`no_kv_persist` num turno posterior: copia fria e linha saem na hora."""
+    sched, rec, hot, idx_dir = _demovida(tmp_path)
+    await sched.submit("s-fria", "27b", 100, 100, no_kv_persist=True)
+    assert rec.v4_cold is None and not _geracoes(tmp_path)
+    novo = _reinicia(tmp_path, hot, idx_dir)
+    assert novo.recover_vault_index() == 0
+    assert novo.vault.get("s-fria") is None
+
+
+async def test_sessao_marcada_privada_nao_volta_do_disco_no_boot(tmp_path):
+    """Marca de privacidade persistida (`kv_privacy`) vence a linha do indice no boot."""
+    _sched, _rec, hot, idx_dir = _demovida(tmp_path)
+    novo = _reinicia(tmp_path, hot, idx_dir)
+    assert novo.recover_vault_index(is_private=lambda sid: sid == "s-fria") == 0
+    assert novo.vault.get("s-fria") is None and not _geracoes(tmp_path)

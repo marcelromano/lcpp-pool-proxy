@@ -2,7 +2,7 @@
 
 O pedido low nunca provoca troca de modo, handoff de primeiro plano nem spill: espera um
 vao ate `low_wait_s`, fixa o slot por prova (probe -> `slot_sid` -> indice de sessoes ->
-LRU), restaura o estado da sessao e, no parque 3090->MI50, faz o handoff low
+LRU), restaura o estado da sessao e, no parque 3090->backend-e, faz o handoff low
 (`_low_handoff`) com o decode no destino. `_fit_unified` e `_need_tokens` sao o KV
 unificado; `_low_session_save` e' o save pos-turno (o adiado vira `slot_dirty`, dono em
 `kv/dirty.py`).
@@ -24,6 +24,7 @@ from ..kv.dirty import DirtySnapshotUnavailable
 from ..modes import ModelUnavailable
 from ..obs import request_log
 from ..postsave import PRIORITY_KEY
+from .. import key_binding
 from ..routing import slotselect
 from ..routing.pool import BackendState, forget_dirty, mark_dirty
 from ..routing.request_info import RequestInfo
@@ -40,12 +41,15 @@ class LowBandMixin:
     async def _chat_low(self, request: web.Request, raw: bytes, body: dict, info: RequestInfo) -> web.StreamResponse:
         """Faixa de baixa prioridade (workers em lote): so ocupa vaos. Sem handoff, sem demanda de troca de modo,
         sem spill; espera (ate low_wait_s) em vez de falhar, inclusive com o backend fora do ar (janela de GPU)."""
+        key_binding.bind_request(self, request, info)
         s = self.cfg.settings
         since = self.clock.now()
         deadline = since + s.low_wait_s
         low_ents: dict[str, list] = {}   # demanda low registrada por router (opt-in low_switch)
         await self._probe(info, body)    # prefixo reaproveitavel por backend (afinidade da faixa low)
-        trace = {"since": since, "retries": 0}
+        trace = {"since": since, "retries": 0,
+                 "pd_classe": getattr(getattr(s, "pd", None), "lote_models", {}).get(info.model)
+                 or "lote"}
         try:
             while True:
                 try:
@@ -121,7 +125,8 @@ class LowBandMixin:
         st.queued += 1
         st.low_inflight += 1             # reserva a vaga low antes de esperar o slot (evita dois low no mesmo vao)
         try:
-            await self.pool.acquire(st, priority=request.get(PRIORITY_KEY))
+            permit = await self.pool.acquire(st, priority=request.get(PRIORITY_KEY),
+                                             classe=trace.get("pd_classe") or "lote")
         except BaseException:
             st.low_inflight -= 1
             raise
@@ -142,6 +147,7 @@ class LowBandMixin:
                                      ensure_ascii=False).encode()
             if lease is not None:
                 payload = self._with_model(payload, body, st.modes.resolve(info.model))
+            self._apply_private_pending(info)       # P-012: pedido low aceito; vai ao motor
             resp, status, cache_n = await self._forward(request, st, "low", payload, retry_unavailable=True)
             trace["cache_n"] = cache_n
             ok = True
@@ -157,8 +163,8 @@ class LowBandMixin:
                 if self.contention.enabled():
                     accepted = await self.contention.postsaves.defer(
                         request, resp, st, info, slot,
-                        lambda st=st, slot=slot, lease=lease, t=t0, status=status, ok=ok, trace=trace:
-                        self._low_release(st, slot, lease, t, status, ok, trace, post_save=True))
+                        lambda st=st, slot=slot, lease=lease, t=t0, status=status, ok=ok, trace=trace, permit=permit:
+                        self._low_release(st, slot, lease, t, status, ok, trace, post_save=True, permit=permit))
                     detached = True if accepted else None
                 else:
                     # Preserve the existing low policy while the feature is OFF.
@@ -208,12 +214,13 @@ class LowBandMixin:
                 pass  # background job owns the slot, permit and lease
             elif detached is not None:
                 detached.add_done_callback(
-                    lambda _f: self._low_release(st, slot, lease, t0, status, ok, trace))
+                    lambda _f, permit=permit: self._low_release(st, slot, lease, t0, status, ok, trace, permit=permit))
             else:
-                self._low_release(st, slot, lease, t0, status, ok, trace)
+                self._low_release(st, slot, lease, t0, status, ok, trace, permit=permit)
 
-    def _low_release(self, st, slot, lease, t0, status, ok, trace, post_save=False) -> None:
-        held, leases = [st], [lease] if lease is not None else []
+    def _low_release(self, st, slot, lease, t0, status, ok, trace, post_save=False, permit=None) -> None:
+        held = [permit if permit is not None else self.pool.new_permit(st, trace.get("pd_classe") or "lote")]
+        leases = [lease] if lease is not None else []
         if post_save or self.tiers:
             self.contention.retain_pending(st, held, leases)
             if not held:
@@ -281,7 +288,7 @@ class LowBandMixin:
             return None
         # o probe le /slots do servidor: e a verdade sobre onde o prefixo esta. O rastreamento interno (slot_sid) se
         # perde com pedidos de primeiro plano e saves desligados; 2026-10-11 04:03 ele mandou a sessao para o slot 0
-        # com o prefixo (37k) no slot 1 => prefill completo de 298 s nas MI50
+        # com o prefixo (37k) no slot 1 => prefill completo de 298 s nas backend-e
         # t1890/S17: a ordem da prova (probe -> slot_sid -> indice de sessoes -> LRU) e a coleta da evidencia moram em
         # `routing/slotselect.py`, o mesmo dono do caminho de primeiro plano (contention.slot_hint). Antes, esta copia
         # exigia `reuse >= low_session_min_tokens` e, com o prefixo abaixo disso, descartava o probe E o slot_sid: o LRU
@@ -335,11 +342,12 @@ class LowBandMixin:
 
     async def _low_handoff(self, st: BackendState, info: RequestInfo, body: dict, slot: int, e: dict | None,
                            trace: dict) -> bool:
-        """Faixa low no destino do handoff (MI50) sem o prefixo residente: se faltam >= low_handoff_min_tokens de
+        """Faixa low no destino do handoff (backend-e) sem o prefixo residente: se faltam >= low_handoff_min_tokens de
         prefill e a origem (3090) esta ociosa, a origem restaura a sessao (se houver), prefilla so o que falta, salva,
         e o estado e restaurado no slot fixado do destino; o decode fica no destino. A 3090 so fica presa no prefill.
         False => caminho normal (restore da sessao no destino ou prefill no destino)."""
-        if getattr(info, 'no_kv_persist', False) or self.kv_privacy.session(self.sessions.sid(info)):
+        if getattr(info, 'no_kv_persist', False) or key_binding.session_private(
+                self.kv_privacy, info, self.sessions.sid(info)):
             return False
         s, ch, pool = self.cfg.settings, self.cold_handoff, self.pool
         src = pool.states.get(s.handoff_source)
@@ -358,7 +366,7 @@ class LowBandMixin:
         def free_slots():
             return [k for k in range(src.cfg.np) if k not in src.slot_busy]
         # basta UM slot livre na origem e nenhum pedido de primeiro plano nela (com np 2 a 3090 quase nunca fica toda
-        # ociosa; exigir isso fazia o pedido esperar low_handoff_wait_s e prefillar frio nas MI50 do mesmo jeito)
+        # ociosa; exigir isso fazia o pedido esperar low_handoff_wait_s e prefillar frio nas backend-e do mesmo jeito)
         until = self.clock.now() + s.low_handoff_wait_s
         while (src not in pool._eligible(info, set()) or src.queued or src.handoff_busy
                or src.snapshot_done is not None or src.inflight - src.low_inflight > 0
@@ -374,7 +382,7 @@ class LowBandMixin:
         await src.sem.acquire()            # inflight < np: ha permissao livre, nao suspende
         src.inflight += 1
         src.low_inflight += 1
-        held = 1
+        permit = pool.new_permit(src)
         filename = snaps.handoff_filename()
         stages: dict = {}
         progress: dict = {}
@@ -387,7 +395,8 @@ class LowBandMixin:
             await self._fit_unified(src, src_slot, info)
             # sem timeout externo: prepare() limita o prefill pelo orcamento derivado dos tokens exatos
             _slot, count = await ch.prepare(src, st, body, filename, stages=stages, dst_slot=slot,
-                                            src_slot=src_slot, progress=progress)
+                                            src_slot=src_slot, progress=progress,
+                                            request_sid=sid, protected=False)
             src.slot_sid[src_slot] = sid
             src.slot_tokens[src_slot] = self._need_tokens(info)
             src.slot_seq += 1
@@ -408,11 +417,11 @@ class LowBandMixin:
             trace.update(handoff=0, handoff_s=round(self.clock.now() - t, 2))
             return False
         finally:
-            permits = [src] * held
+            permits = [permit]
             if self.tiers:
                 self.contention.retain_pending(src, permits, [])
                 if not permits:
-                    src.low_inflight -= held  # quarantine releases foreground-counted permits
+                    src.low_inflight -= 1  # quarantine releases foreground-counted permits
             for backend in permits:
                 pool.release(backend, None, low=True)
             if permits:
@@ -424,7 +433,7 @@ class LowBandMixin:
         return int(info.est_prompt_tokens * f) + 4096          # folga para a saida e o raciocinio
 
     async def _fit_unified(self, st: BackendState, slot: int, info: RequestInfo) -> None:
-        """KV unificado (3090 -np 2, MI50 kv-unified): duas sessoes longas nao cabem juntas. Antes do turno, se a sessao
+        """KV unificado (3090 -np 2, backend-e kv-unified): duas sessoes longas nao cabem juntas. Antes do turno, se a sessao
         somada as residentes nos outros slots passa de kv_unified_ctx, salva (se suja) e apaga as outras, das mais
         antigas para as mais novas, ate caber. Slots em uso por outro pedido ficam."""
         cap = st.cfg.kv_unified_ctx
@@ -456,7 +465,8 @@ class LowBandMixin:
             return                # sem slot fixado nao se sabe qual slot atendeu
         privacy = getattr(self, 'kv_privacy', None)
         if (getattr(info, 'no_kv_persist', False) or
-                (privacy and (privacy.session(self.sessions.sid(info)) or privacy.slot(st.cfg.name, slot)))):
+                key_binding.session_private(privacy, info, self.sessions.sid(info)) or
+                (privacy and privacy.slot(st.cfg.name, slot))):
             return
         every = self.cfg.settings.low_session_save_every_tokens
         if self.contention.enabled() and info.est_prompt_tokens >= 8192:

@@ -459,7 +459,7 @@ class OnDemandSetup:
         # t2840 (F-522): quando o setup PRINCIPAL esta' cercado, o perfil usa o
         # `fallback_setup` se ele nao estiver — era o caso medido em 07/12 (3090 em janela
         # gpu-run: o `switch_setup` recusa o start do `S-INK-35` e o pedido do Inkling levava
-        # 503 com a MI50 livre). Sem `fallback_setup` o comportamento e' o anterior.
+        # 503 com a backend-e livre). Sem `fallback_setup` o comportamento e' o anterior.
         target, motivo = self.cfg.setup, "on-demand"
         blocked = self._entry_blocked if entry_blocked is None else entry_blocked
         if blocked(self.cfg.setup):
@@ -519,7 +519,7 @@ class OnDemandSetup:
         Espelha o gate REAL do `switch_setup` (`blocked_starts`): so' um placement **NOVO**
         (que a troca teria de subir) cercado bloqueia; placa MANTIDA nao — ela fica de fora e
         o setup entra sem ela. `_window_blocks` (qualquer placement) era mais restritivo que
-        o `switch_setup` e por isso o `S-INK-MI50-AUX` seria recusado aqui mesmo podendo
+        o `switch_setup` e por isso o `S-INK-backend-o` seria recusado aqui mesmo podendo
         subir (o 27B da 3090 e' mantido dos dois lados; t2840/F-522).
         """
         gw = getattr(self.scheduler, "gpu_windows", None)

@@ -43,6 +43,8 @@ class SessionRecord:
     v4_owner: str = ""
     v4_facts: EndpointFacts | None = None
     v4_bytes: int = 0
+    v4_stale: bool = False
+    v4_snapshot_tokens: int = 0
     #: t2597: identidade do layout do blob gravado (`state_layout` do engine que salvou,
     #: "" quando ele nao publica discriminante). Persistida no indice duravel e confrontada
     #: com o destino ANTES do POST de restore (comparacao simetrica).
@@ -89,7 +91,6 @@ class SessionVault:
         return [r for r in self.records.values() if r.v4_snapshot is not None]
 
 
-
 class VaultMixin:
     """Parte de `GlobalScheduler` dona do **cofre de snapshots v4** e das sessoes (S6).
 
@@ -115,6 +116,7 @@ politica de slots virtuais (G4b)."""
             )
 
     def mark_session_private(self, session_id: str) -> None:
+        self._ckpt_cancel_session(session_id, "private")
         rec = self.vault.get(session_id)
         if rec is not None:
             rec.no_kv_persist = True
@@ -123,6 +125,8 @@ politica de slots virtuais (G4b)."""
             rec.v4_facts = None
             rec.v4_layout = ""
             rec.v4_bytes = 0
+            rec.v4_stale = False
+            rec.v4_snapshot_tokens = 0
         # t2503/F-298: privacidade vale para o **disco**: uma copia fria que ja' existia e'
         # apagada na hora e o indice duravel esquece a sessao (sem isso o prune acharia
         # dono e o KV privado ficaria em `/kvslots-cold`).
@@ -134,6 +138,7 @@ politica de slots virtuais (G4b)."""
             if rec is not None:
                 rec.v4_cold = None
         self._vault_index_del(session_id)
+        self._mark_private_virtual(session_id)
 
     def _snapshot_belongs_to(self, rec: SessionRecord, session_id: str) -> bool:
         if rec.v4_snapshot is None:
@@ -443,19 +448,17 @@ politica de slots virtuais (G4b)."""
                             need_bytes: int = 0) -> bool:
         """Despeja a sessao inteira para o cofre v4 (host) e libera o slot.
 
-        Nunca e chamado com a flag desligada. Falha de save: com
-        `refuse_on_save_failure` a admissao e recusada (o KV nao se perde em silencio);
-        sem ela a sessao vira cold, que e o comportamento anterior a esta politica.
-
-        t2503 passo 0 (b): **guarda de espaco livre** antes de chamar a engine. Sem
-        `vault.min_free_bytes` de folga no tmpfs do cofre, despeja LRU (`_vault_space_ok`) e,
-        se ainda faltar, recusa (`no_space`) sem POST para a engine — em 30/11 18:21 o
-        `/kvslots` chegou a 32/32 GiB e o save caiu em ENOSPC com 503 para o cliente.
+        Privada ociosa nao salva: descarta e mantem as marcas; posse velha so' libera o slot.
         """
         rec = self.vault.get(session_id)
-        if rec is not None and rec.no_kv_persist:
-            self.virt.note_refused("no_kv_persist")
+        if self._slot_owner_is_stale(self.boards.get(backend), slot, session_id):
+            self._release_stale_slot(self.boards.get(backend), slot, session_id)
             return False
+        slot_marked = self._slot_is_kv_marked(backend, slot)
+        if self._is_private_session(session_id, rec=rec) or slot_marked:
+            self._discard_private_victim(self.boards.get(backend), slot, session_id, erase=True)
+            return False
+        self._ckpt_cancel_session(session_id, "invalid")
         need = int(need_bytes or 0) or self._vault_need_bytes(rec)
         if not self._vault_space_ok(need):
             log.warning("scheduler: sem folga no tmpfs do cofre (save de %s nao chamado; "
@@ -476,10 +479,10 @@ politica de slots virtuais (G4b)."""
             self.virt.forget(session_id)
             return False
         if self.transport is not None:
+            before = len(getattr(self, "epoch_invalidations", None) or [])
             try:
-                state, nbytes, _save_s = await self.transport.save_v4(
-                    backend, slot, session_id, model,
-                )
+                state, nbytes, _save_s = await self._vault_location_save(
+                    self.transport, backend, slot, session_id, model)
             except Exception as exc:                     # noqa: BLE001 - save recusado
                 log.warning("scheduler: despejo de %s/%s falhou (%s)",
                             backend, session_id, type(exc).__name__)
@@ -489,6 +492,16 @@ politica de slots virtuais (G4b)."""
                     self.metrics._safe(self.metrics.scheduler_vault_save, "refused",
                                        "transport")
                 state, nbytes = None, 0
+            from ..strata import stale_epoch_park_invalidated
+            if stale_epoch_park_invalidated(self, backend, before):
+                # 409 OLD_EPOCH: invalidacao ja' descartou a posse; segue cold fallback.
+                if rec is not None:
+                    rec.board = None
+                    rec.slot = None
+                if self.metrics is not None:
+                    self.metrics._safe(self.metrics.note_kv_lost, "park_failed")
+                self.virt.forget(session_id)
+                return False
             if state:
                 if rec is None:
                     rec = self.vault.ensure(session_id, "", now=self.clock())
@@ -501,6 +514,9 @@ politica de slots virtuais (G4b)."""
                 self._vault_note_origin(rec, backend, rec.product, rec.v4_facts)
                 real = self._snapshot_size_of(rec)
                 rec.v4_bytes = real or int(nbytes or 0)
+                if self._ckpt_defer_on():
+                    rec.v4_stale = False
+                    rec.v4_snapshot_tokens = int(getattr(rec, "tokens", 0) or 0)
                 rec.board = None
                 rec.slot = None
                 rec.last_active_at = self.clock()
@@ -513,14 +529,21 @@ politica de slots virtuais (G4b)."""
                 log.info("scheduler: sessoes virtuais: %s despejada de %s/%s para o cofre "
                          "(%s, %d bytes)", session_id, backend, slot, reason, rec.v4_bytes)
                 return True
+        if (rec is not None and rec.no_kv_persist) or self._slot_is_kv_marked(backend, slot):
+            # virou privada com o save em voo (P-010) ou slot marcado: descarta sem save
+            self._discard_private_victim(self.boards.get(backend), slot, session_id)
+            return False
         refusal_fn = getattr(self.transport, "last_save_refusal", None)
-        if callable(refusal_fn) and refusal_fn(backend, slot) == "slot_com_tarefa_em_voo":
+        refusal = str(refusal_fn(backend, slot) or "") if callable(refusal_fn) else ""
+        if refusal == "slot_com_tarefa_em_voo":
             self.virt.note_refused("victim_busy")
             raise VirtualSlotRefused("victim_busy")
         self.virt.note_park_failure()
         if self.metrics is not None:
             self.metrics._safe(self.metrics.scheduler_virtual_eviction, backend, reason, "failed")
-        if reason == "gpu_window" or bool(getattr(self.cfg.virtual_slots, "refuse_on_save_failure", True)):
+        # 26/12: Strata recusa salvar slot com imagem: a vitima volta fria, o entrante nao leva 503.
+        lost_ok = "terminal_failed" in refusal and getattr(self.backends_cfg.get(backend), "engine_kind", "") == "strata"
+        if not lost_ok and (reason == "gpu_window" or bool(getattr(self.cfg.virtual_slots, "refuse_on_save_failure", True))):
             self.virt.note_refused("park_failed")
             raise VirtualSlotRefused("park_failed")
         # comportamento anterior: a sessao perde o KV residente e volta fria
@@ -614,6 +637,8 @@ politica de slots virtuais (G4b)."""
         rec.v4_layout = ""
         rec.v4_bytes = 0
         rec.v4_cold = None
+        rec.v4_stale = False
+        rec.v4_snapshot_tokens = 0
         if not ok:
             reason = "unlink_failed"
             freed = -1
@@ -641,6 +666,7 @@ politica de slots virtuais (G4b)."""
         correspondente. Idempotente e sem excecao: `/pool` e o ciclo do scheduler confiam nisso.
         """
         now = self.clock() if now is None else float(now)
+        self._vault_location_reap()
         # t2724 #1: com o pool ligado o teto e' a allowance da classe `vault`.
         cap = int(self.vault_cap_bytes())
         ttl = float(self.cfg.vault.ttl_s)
@@ -850,7 +876,11 @@ politica de slots virtuais (G4b)."""
         rec = self.vault.ensure(lease.session_id, lease.product, now=self.clock())
         rec.board = lease.board
         rec.slot = lease.slot
+        prev_tokens = int(rec.tokens or 0)
         rec.tokens = max(0, int(total_tokens))
+        if (self._ckpt_defer_on() and isinstance(rec.v4_snapshot, dict)
+                and not int(getattr(rec, "v4_snapshot_tokens", 0) or 0)):
+            rec.v4_snapshot_tokens = prev_tokens
         rec.last_active_at = self.clock()
         self.vault_turn_tick(rec)          # t2724: turno + ritmo da politica por valor
         if b is not None:
@@ -858,42 +888,13 @@ politica de slots virtuais (G4b)."""
         if rec.no_kv_persist:
             return
         do_ckpt = self.cfg.checkpoint_on_turn if save_checkpoint is None else save_checkpoint
-        if do_ckpt and not self._checkpoint_allowed(lease, rec):
+        if not do_ckpt:
+            # O KV residente recem-usado e' mais novo que qualquer copia gravada: um turno
+            # sem save (pulado/adiado/falho) nunca pode deixar a copia antiga restauravel.
+            self._ckpt_mark_snapshot_stale(rec, "no_checkpoint")
             return
-        if (do_ckpt and self.transport is not None and b is not None and b.healthy
-                and b.slot_sessions.get(lease.slot) == lease.session_id):
-            # t2503 passo 0 (b): sem folga no tmpfs do cofre o checkpoint nao chama a
-            # engine (o KV segue em VRAM; o proximo turno/sweep tenta de novo).
-            if not self._vault_space_ok(self._vault_need_bytes(rec)):
-                log.info("scheduler: checkpoint de %s nao salvo: sem folga no tmpfs do "
-                         "cofre (t2503)", lease.session_id)
-                return
-            facts = await self._facts_for(b.backend, b.model)
-            contract = self.contract_for(lease.product)
-            if facts is not None and contract.accepts((facts.state_contract or {}).get("state_version")):
-                old = rec.v4_snapshot if isinstance(rec.v4_snapshot, dict) else None
-                try:
-                    handle, nbytes, _dt = await self.transport.save_v4(
-                        b.backend, lease.slot, lease.session_id, b.model,
-                    )
-                    if handle is not None:
-                        rec.v4_snapshot = handle
-                        rec.v4_owner = lease.session_id
-                        rec.v4_facts = facts
-                        # t2597: identidade do layout gravada AO LADO do blob
-                        rec.v4_layout = layout_of_facts(facts)
-                        self._vault_note_origin(rec, b.backend, lease.product, facts)
-                        rec.v4_bytes = nbytes
-                        rec.v4_cold = None
-                        # t2503/F-298: indice duravel (o boot recupera as sessoes e o
-                        # `prune_orphan_snapshots` respeita o que ele cita).
-                        self._vault_index_put(rec)
-                        # t2154: um snapshot por sessao. O anterior sai do tmpfs compartilhado
-                        # (sem isso, 1 GB por turno enchia /kvslots e o save caia em ENOSPC).
-                        if old and old.get("filename") != handle.get("filename"):
-                            self.drop_snapshot_file(old.get("filename"))
-                        # t2155: checkpoint e o momento em que o cofre cresce — aplica TTL/teto
-                        # aqui tambem (nao so no tick) para o tmpfs nunca passar do limite.
-                        self.sweep_vault()
-                except Exception as exc:
-                    log.debug("scheduler: checkpoint pos-turno falhou (%s)", type(exc).__name__)
+        if not self._checkpoint_allowed(lease, rec):
+            self._ckpt_mark_snapshot_stale(rec, "skipped")
+            return
+        await self._checkpoint_turn(lease, rec, b,
+                                    explicit=save_checkpoint is not None)

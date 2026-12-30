@@ -57,11 +57,11 @@ settings:
   dirty_poll_s: 0.5
   fence_epoch_exit: true
   low_session_save_from:
-  - rtx3090-27b
-  - mi50-router
+  - backend-au
+  - backend-u
   handoff_enabled: true
-  handoff_source: rtx3090-27b
-  handoff_target: mi50-router
+  handoff_source: backend-au
+  handoff_target: backend-u
   handoff_models:
   - local/pool
   - qwen3.8-27b
@@ -76,11 +76,11 @@ settings:
     models:
     - qwen3.6-35b
     - batch/35b
-    router_model: mi50-35b
+    router_model: backend-l
     min_tokens: 64000
     max_cached_tokens: 8192
-    source: rtx3090-27b
-    target: mi50-router
+    source: backend-au
+    target: backend-u
     ctl_url: http://192.0.2.1:8017
     ctl_key_env: POOL_KEY_PREFILL35
     ctl_timeout_s: 120
@@ -109,7 +109,7 @@ settings:
   nontext_max_queue: 32
   nontext_routes:
     bge-m3:
-      backend: mi50-router
+      backend: backend-u
       model: bge-m3
       route: /v1/embeddings
       upstream: /v1/embeddings
@@ -134,8 +134,8 @@ settings:
       require_engine_stopped: true
       cpu_requires_healthy: false
     boards:
-      mi50:
-        backends: [mi50-router]
+      backend-e:
+        backends: [backend-u]
         holds: file
         holds_dir: /var/lib/pool-proxy/testjobs/holds
         max_daily_s: 3600
@@ -145,8 +145,8 @@ settings:
         executor_job_root: /var/lib/gpu-executor/jobs
         executor_timeout_s: 10
         executor_probe_s: 3
-      rtx3090:
-        backends: [rtx3090-27b]
+      backend-at:
+        backends: [backend-au]
         holds: file
         holds_dir: /var/lib/pool-proxy/testjobs/holds
         max_daily_s: 1800
@@ -157,13 +157,13 @@ settings:
         executor_timeout_s: 10
         executor_probe_s: 3
 backends:
-- name: rtx3090-27b
+- name: backend-au
   models:
   - local/pool
   - qwen3.8-27b
   model_aliases:
-    local/pool: mi50-27b
-    qwen3.8-27b: mi50-27b
+    local/pool: backend-h
+    qwen3.8-27b: backend-h
   url: http://192.0.2.1:8001
   key_env: POOL_KEY_RTX3090
   vision: true
@@ -176,9 +176,9 @@ backends:
   handoff_gguf_path: /models/swift15-27b-gsqrco-iq3s-mtp/Swift-1.5-Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf
   handoff_state_format: mainline-de699957-ckp-cuda3090+gfx906r6-kvq8_0-q4_0-mtp2
   slotops_ledger_dir: /var/lib/pool-proxy/slot-operations
-  engine_id: rtx3090-27b
+  engine_id: backend-au
   engine_owner: proxy
-- name: mi50-router
+- name: backend-u
   url: http://192.0.2.1:8004
   key_env: POOL_KEY_MI50
   router: true
@@ -189,18 +189,18 @@ backends:
   prefill_tps: 220
   decode_tps: 30
   default_mode: m35
-  default_model: mi50-27b
+  default_model: backend-h
   model_aliases:
-    local/pool: mi50-27b
-    qwen3.8-27b: mi50-27b
-    qwen3.6-35b: mi50-35b
+    local/pool: backend-h
+    qwen3.8-27b: backend-h
+    qwen3.6-35b: backend-l
     mineru: mineru-a
     bge-m3: bge-m3
   modes:
     m35:
-    - mi50-35b
+    - backend-l
     m27:
-    - mi50-27b
+    - backend-h
     mineru1:
     - mineru-a
     embed:
@@ -226,7 +226,7 @@ backends:
     low_switch: true
     low_switch_dwell_s: 60
     swap_estimate_s: 12
-  handoff_model: mi50-27b
+  handoff_model: backend-h
   handoff_model_path: /models/swift15-27b-gsqrco-iq3s-mtp/Swift-1.5-Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf
   handoff_gguf_path: /models/swift15-27b-gsqrco-iq3s-mtp/Swift-1.5-Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf
   handoff_state_format: mainline-de699957-ckp-cuda3090+gfx906r6-kvq8_0-q4_0-mtp2
@@ -236,13 +236,13 @@ backends:
     kv-unified: 'true'
   slotops_ledger_dir: /var/lib/pool-proxy/slot-operations
   model_engine_ids:
-    mi50-35b: mi50-35b
-    mi50-27b: mi50-27b
+    backend-l: backend-l
+    backend-h: backend-h
     mineru-a: mineru-a
     bge-m3: bge-m3
   model_engine_owners:
-    mi50-35b: proxy
-    mi50-27b: proxy
+    backend-l: proxy
+    backend-h: proxy
     mineru-a: proxy
     bge-m3: proxy
   models:

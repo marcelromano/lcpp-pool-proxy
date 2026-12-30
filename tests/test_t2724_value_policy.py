@@ -155,7 +155,7 @@ def test_p_volta_decai_e_a_banda_do_slot_vivo_tem_prior():
     assert vv.p_return(3600.0, 0.5, 20.0) < vv.p_return(60.0, 0.5, 20.0)
     assert vv.p_return(0.0, 0.9, 10.0) > vv.p_return(120.0, 0.9, 10.0)
     pol = _policy()
-    vivo = Rec(sid="vivo", board="amd-block-35b", slot=0, idle_s=120.0, tokens=32768)
+    vivo = Rec(sid="vivo", board="backend-b", slot=0, idle_s=120.0, tokens=32768)
     lote = Rec(sid="lote", idle_s=120.0, tokens=32768)
     recente = Rec(sid="recente", board=None, slot=None, dispatch=2, idle_s=120.0)
     assert vv.band_of(vivo, 1000.0) == 1
@@ -332,7 +332,7 @@ def test_faixa_low_despeja_pela_mesma_politica_de_valor():
 def _raw_config_value(value: dict) -> dict:
     return {
         "models": ["local/pool"],
-        "backends": [{"name": "rtx3090-27b", "url": "http://127.0.0.1:8001", "np": 1,
+        "backends": [{"name": "backend-au", "url": "http://127.0.0.1:8001", "np": 1,
                       "ctx_max": 131072}],
         "settings": {"units": {"scheduler": {"vault": {"value": value}}}},
     }

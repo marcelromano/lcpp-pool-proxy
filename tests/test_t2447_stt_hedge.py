@@ -80,7 +80,7 @@ async def test_cpu_starts_while_the_gpu_is_blocked_and_the_gpu_still_wins(servic
 
 
 async def test_gpu_wins_even_when_the_cpu_finished_first(service, monkeypatch):
-    """Regra do dono: CPU pronta NÃO ganha da GPU que libera dentro do prazo."""
+    """Regra do dono: ${PUBLIC_VALUE_007}"""
     p, cpu, gpu = service
     with monkeypatch.context() as m:
         stt, a, _ = mock_gpu(p, gpu, m)

@@ -33,10 +33,10 @@ setup "padrão" nenhum no meio do caminho.
 | só `qwen4` | `S-Q4` (curto na 3090 + longo no par) | é o **máximo** que o parque tem para o Qwen4: 131 072/slot na ponta de prefill e 262 144/slot no par, com o mesmo GGUF/contrato de estado |
 | só `35b` | `S-MIX` **e** o 35B na 3090 quando o tráfego justifica duas réplicas | o par sozinho já é o `S-MIX`; a segunda réplica (`S-35N`) é o degrau de capacidade — **hoje não existe setup com as duas**, ver §2.3 |
 | só `27b` | `S-AG` (27B na 3090 + 27B na RX solo) | duas réplicas do mesmo 27B, migração v4 provada nas duas direções (t2152) |
-| só `inkling` | `S-INK-AMD` (RX 4×65 536 + MI50 3×32 768), `S-INK-3` se o custo da 3090 se pagar | é o único arranjo com **muitos slots** e migração entre placas no mesmo produto |
+| só `inkling` | `S-INK-AMD` (RX 4×65 536 + backend-e 3×32 768), `S-INK-3` se o custo da 3090 se pagar | é o único arranjo com **muitos slots** e migração entre placas no mesmo produto |
 | `27b` + `35b` | `S-MIX` | o preset compartilhado que mantém os dois produtos vivos |
 | `inkling` + `35b` | `S-INK-35` | menos caro que `S-MIX`→`S-INK`→volta: o par AMD fica **intacto** (`kept_backends`: não drena, não para, não restaura) |
-| `qwen4` + `35b` | **não existe perfil** — é a colisão de placa do §2.3 | a `u-hip-q4` e a `u-hip-35b` declaram `Conflicts=` na mesma GPU |
+| `qwen4` + `35b` | **não existe perfil** — é a colisão de placa do §2.3 | a `backend-ci` e a `backend-ch` declaram `Conflicts=` na mesma GPU |
 | tráfego zero | o perfil de repouso declarado (`rest_setup`) | é o **único** papel que sobra para o que hoje se chama `default_mode` |
 
 ---
@@ -99,11 +99,11 @@ por backend (`settings.backends[].np`, `ctx_max`).
 
 | produto | perfil solo-máximo | placements (placa, np × ctx/slot = total) | capacidade | estado |
 |---|---|---|---|---|
-| `qwen4` | **`S-Q4`** | `rtx3090-q4` 1×131 072 · `amd-block-q4` 2×262 144 | 131 072 + 524 288 | **já é** solo-máximo: as duas pontas servem o mesmo GGUF e o mesmo contrato v4, com migração quente |
-| `27b` | **`S-AG`** | `rtx3090-27b` 2×131 072 · `rx-27b` 2×131 072 | 262 144 + 262 144 | pronto (migração v4 provada, t2152) |
-| `35b` | **`S-MIX`** (par) → degrau `S-35N` (3090) | `amd-block-35b` 3×262 144 · `rtx3090-35b` 2×262 144 | 786 432 **ou** 524 288 | **não existe** setup com as duas réplicas — §2.3 |
-| `inkling` | **`S-INK-AMD`** | `rx-inkling` 4×65 536 · `mi50-inkling` 3×32 768 | 262 144 + 98 304 | pronto e ativo por `on_demand`; `S-INK-3` acrescenta a 3090 (2×131 072) e é preset de **medição** |
-| `inkling-long` | **`S-INK-LONG`** | `rtx3090-inkling-long` 2×262 144 (`--kvq`) | 524 288 | pronto; é o caso de ctx longo com menos VRAM que o §6.3 usa |
+| `qwen4` | **`S-Q4`** | `backend-cd` 1×131 072 · `backend-d` 2×262 144 | 131 072 + 524 288 | **já é** solo-máximo: as duas pontas servem o mesmo GGUF e o mesmo contrato v4, com migração quente |
+| `27b` | **`S-AG`** | `backend-au` 2×131 072 · `rx-27b` 2×131 072 | 262 144 + 262 144 | pronto (migração v4 provada, t2152) |
+| `35b` | **`S-MIX`** (par) → degrau `S-35N` (3090) | `backend-b` 3×262 144 · `backend-bx` 2×262 144 | 786 432 **ou** 524 288 | **não existe** setup com as duas réplicas — §2.3 |
+| `inkling` | **`S-INK-AMD`** | `rx-inkling` 4×65 536 · `backend-t` 3×32 768 | 262 144 + 98 304 | pronto e ativo por `on_demand`; `S-INK-3` acrescenta a 3090 (2×131 072) e é preset de **medição** |
+| `inkling-long` | **`S-INK-LONG`** | `backend-cb` 2×262 144 (`--kvq`) | 524 288 | pronto; é o caso de ctx longo com menos VRAM que o §6.3 usa |
 | `flashnext` | **`S-FN`** | `rx-flashnext` 2×49 152 | 98 304 | produto sob demanda, uma placa só — não há segundo perfil |
 
 ### 2.2 Compartilhados (mais de um produto no mesmo setup)
@@ -112,13 +112,13 @@ por backend (`settings.backends[].np`, `ctx_max`).
 |---|---|---|
 | `S-MIX` | `27b` + `35b` | é o repouso de hoje (`default_mode`); não perde nenhum dos dois |
 | `S-AG` | `27b` + `27b` | um produto, duas réplicas — na prática solo-máximo do 27B |
-| `S-INK` | `inkling` + `27b` | o 35B sai; `rx-27b` conflita com `u-hip-35b` |
+| `S-INK` | `inkling` + `27b` | o 35B sai; `rx-27b` conflita com `backend-ch` |
 | `S-INK-35` | `inkling` + `35b` | o 27B sai; o par AMD fica **intacto** (troca barata: nenhum engine do par para) |
 | `S-INK-LONG` | `inkling-long` + `35b` | idem, com o perfil longo do Inkling (2×262 144, `--kvq`) |
-| `S-INK-AMD` | `inkling` (2 réplicas) + `27b` | o 35B sai (a MI50 é o par dele) |
-| `S-INK-MI50-AUX` | `inkling` + `27b` | auxiliar barato: RX livre para voz/imagem |
+| `S-INK-AMD` | `inkling` (2 réplicas) + `27b` | o 35B sai (a backend-e é o par dele) |
+| `S-INK-backend-o` | `inkling` + `27b` | auxiliar barato: RX livre para voz/imagem |
 | `S-INK-3` | `inkling` (3 réplicas) | preset de medição, com o 35B fora |
-| `S-FN` | `27b` + `flashnext` | MI50 ociosa (`Conflicts=` na RX) |
+| `S-FN` | `27b` + `flashnext` | backend-e ociosa (`Conflicts=` na RX) |
 | `S-35N` | `35b` + `27b` | 35B na 3090 (sem offload) + 27B na RX solo |
 | `S-Q4` | `qwen4` (curto + longo) | 27B e 35B saem: as duas pontas são do Qwen4 |
 
@@ -130,12 +130,12 @@ por backend (`settings.backends[].np`, `ctx_max`).
    (VRAM, aceitação de MTP e prefill com duas réplicas vivas). A política só pode escolher um
    setup que exista: **enquanto ele não for declarado e medido, "só 35B" escolhe `S-MIX` e o
    degrau para `S-35N` fica fora do escopo.**
-2. **`qwen4` + `35b` não cabem juntos.** `u-hip-q4` e `u-hip-35b` declaram `Conflicts=` sobre a
+2. **`qwen4` + `35b` não cabem juntos.** `backend-ci` e `backend-ch` declaram `Conflicts=` sobre a
    mesma GPU. Não é escolha de política: é topologia. A política trata como **conflito
    declarado** — o produto que perde recebe `503 + Retry-After`, e o §5 diz como não perder a
    sessão dele.
 3. **`inkling` + `qwen4`, `flashnext` + qualquer coisa** também não coexistem (3090 única para
-   Inkling a 21,4 GB; MI50 é par do 35B). O conjunto de perfis possíveis é **finito e pequeno**:
+   Inkling a 21,4 GB; backend-e é par do 35B). O conjunto de perfis possíveis é **finito e pequeno**:
    a matriz demanda → perfil do §3 é uma tabela de 12 linhas, não um espaço de busca.
 
 ---

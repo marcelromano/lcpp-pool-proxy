@@ -1,9 +1,9 @@
 # Fixtures do contrato ponte -> pool (t2413 / F-086 item 4)
 
-`rx-amd.json` e `rtx3090-nvidia.json` sao o **corpo do `GET /health`** de cada ponte, gerado
+`rx-amd.json` e `backend-cc.json` sao o **corpo do `GET /health`** de cada ponte, gerado
 pelo codigo de producao (`health_bridge.build_snapshot`) servido pelo **mesmo handler HTTP**
 da ponte (`make_handler`). O hardware entra falso (sysfs da RX, `/proc`, `systemd`,
-`nvidia-smi`, journal), como nos testes das pontes: nada aqui toca GPU, CT, ssh ou rede.
+`backend-ao`, journal), como nos testes das pontes: nada aqui toca GPU, CT, ssh ou rede.
 
 Regenerar (de `containers/pool-proxy`, com o `.venv` do repo):
 

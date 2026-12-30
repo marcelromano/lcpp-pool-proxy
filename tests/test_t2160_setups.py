@@ -39,23 +39,23 @@ class Park(FakePark):
     """FakePark compartilhado + transporte v4 determinístico deste cenário t2160."""
 
     def __init__(self, clock: FakeClock, *, controls_engines: bool = True) -> None:
-        super().__init__(running=("rtx3090-27b", "rx-27b"),
-                         backends=("rtx3090-27b", "rx-27b", "rtx3090-35b",
-                                   "amd-block-27b", "amd-block-35b"))
+        super().__init__(running=("backend-au", "rx-27b"),
+                         backends=("backend-au", "rx-27b", "backend-bx",
+                                   "backend-a", "backend-b"))
         self.clock = clock
         self.controls_engines = controls_engines
         # O fake antigo não publicava a dica opcional de produto ativo; preserve o contrato.
         self.active_product = None
         self.free.update({b: 2 for b in self.ready})
         facts = {
-            "rtx3090-27b": EndpointFacts(model_path=GGUF_27B, gguf_sha256="a" * 64,
+            "backend-au": EndpointFacts(model_path=GGUF_27B, gguf_sha256="a" * 64,
                                          state_contract=dict(V4), ctx_slot=131072, np=2),
             "rx-27b": EndpointFacts(model_path=GGUF_27B, gguf_sha256="a" * 64,
                                     state_contract=dict(V4), ctx_slot=131072, np=2),
-            "rtx3090-35b": EndpointFacts(model_path=GGUF_35B_IQ3, gguf_sha256="c" * 64,
+            "backend-bx": EndpointFacts(model_path=GGUF_35B_IQ3, gguf_sha256="c" * 64,
                                          state_contract=dict(V4), ctx_slot=262144, np=2,
                                          cache_type_k="q8_0", cache_type_v="q8_0"),
-            "amd-block-35b": EndpointFacts(model_path=GGUF_35B_IQ4, gguf_sha256="d" * 64,
+            "backend-b": EndpointFacts(model_path=GGUF_35B_IQ4, gguf_sha256="d" * 64,
                                            state_contract=dict(V4), ctx_slot=262144, np=2,
                                            cache_type_k="q8_0", cache_type_v="q8_0"),
         }
@@ -100,15 +100,15 @@ def make_cfg(*, actuator: dict | None = None, modes_over: dict | None = None):
     """S-AG (27B nas duas placas) / S-MIX (35B M-HIP) / S-35N (35B IQ3_S na 3090)."""
     modes = {
         "S-AG": {"block": True, "placements": [
-            {"product": "27b", "backend": "rtx3090-27b", "units": ["u-3090"], "model": "mi50-27b", "ctx": 131072},
+            {"product": "27b", "backend": "backend-au", "units": ["u-3090"], "model": "backend-h", "ctx": 131072},
             {"product": "27b", "backend": "rx-27b", "units": ["u-rx"], "model": "qwen3.8-27b-rx", "ctx": 131072},
         ]},
         "S-MIX": {"block": True, "placements": [
-            {"product": "27b", "backend": "rtx3090-27b", "units": ["u-3090"], "model": "mi50-27b", "ctx": 131072},
-            {"product": "35b", "backend": "amd-block-35b", "units": ["u-rx", "u-mi50"], "model": "qwen3.6-35b-mhip", "ctx": 262144},
+            {"product": "27b", "backend": "backend-au", "units": ["u-3090"], "model": "backend-h", "ctx": 131072},
+            {"product": "35b", "backend": "backend-b", "units": ["u-rx", "u-backend-e"], "model": "qwen3.6-35b-mhip", "ctx": 262144},
         ]},
         "S-35N": {"block": True, "placements": [
-            {"product": "35b", "backend": "rtx3090-35b", "units": ["u-3090"], "model": "qwen3.6-35b-iq3s", "ctx": 262144},
+            {"product": "35b", "backend": "backend-bx", "units": ["u-3090"], "model": "qwen3.6-35b-iq3s", "ctx": 262144},
             {"product": "27b", "backend": "rx-27b", "units": ["u-rx"], "model": "qwen3.8-27b-rx", "ctx": 131072},
         ]},
     }
@@ -117,11 +117,11 @@ def make_cfg(*, actuator: dict | None = None, modes_over: dict | None = None):
     raw = {
         "models": ["local/pool", "qwen3.8-27b", "qwen3.6-35b"],
         "backends": [
-            {"name": "rtx3090-27b", "url": "http://127.0.0.1:8001", "np": 2, "ctx_max": 131072,
+            {"name": "backend-au", "url": "http://127.0.0.1:8001", "np": 2, "ctx_max": 131072,
              "kv_unified_ctx": 131072, "prefill_tps": 630, "decode_tps": 65,
              "engine_id": "e-3090-27", "engine_owner": "pool-proxy",
              "handoff_model_path": GGUF_27B, "handoff_gguf_path": GGUF_27B},
-            {"name": "rtx3090-35b", "url": "http://127.0.0.1:8001", "np": 2, "ctx_max": 262144,
+            {"name": "backend-bx", "url": "http://127.0.0.1:8001", "np": 2, "ctx_max": 262144,
              "prefill_tps": 3340, "decode_tps": 235,
              "engine_id": "e-3090-35", "engine_owner": "pool-proxy",
              "handoff_model_path": GGUF_35B_IQ3, "handoff_gguf_path": GGUF_35B_IQ3},
@@ -129,10 +129,10 @@ def make_cfg(*, actuator: dict | None = None, modes_over: dict | None = None):
              "kv_unified_ctx": 131072, "prefill_tps": 700, "decode_tps": 56,
              "engine_id": "e-rx-27", "engine_owner": "pool-proxy",
              "handoff_model_path": GGUF_27B, "handoff_gguf_path": GGUF_27B},
-            {"name": "amd-block-27b", "url": "http://127.0.0.1:8005", "np": 2, "ctx_max": 131072,
+            {"name": "backend-a", "url": "http://127.0.0.1:8005", "np": 2, "ctx_max": 131072,
              "kv_unified_ctx": 131072, "prefill_tps": 700, "decode_tps": 56,
              "engine_id": "e-amd-27", "engine_owner": "pool-proxy"},
-            {"name": "amd-block-35b", "url": "http://127.0.0.1:8005", "np": 2, "ctx_max": 262144,
+            {"name": "backend-b", "url": "http://127.0.0.1:8005", "np": 2, "ctx_max": 262144,
              "prefill_tps": 1270, "decode_tps": 108,
              "engine_id": "e-amd-35", "engine_owner": "pool-proxy",
              "handoff_model_path": GGUF_35B_IQ4, "handoff_gguf_path": GGUF_35B_IQ4},
@@ -142,24 +142,24 @@ def make_cfg(*, actuator: dict | None = None, modes_over: dict | None = None):
                 "enabled": True,
                 "default_mode": "S-AG",
                 "units": {
-                    "u-3090": {"arch": "cuda", "vram_gib": 23.5, "host": "rtx3090"},
+                    "u-3090": {"arch": "cuda", "vram_gib": 23.5, "host": "backend-at"},
                     "u-rx": {"arch": "hip", "vram_gib": 19.2, "host": "rx", "thermal_gate": True},
-                    "u-mi50": {"arch": "hip", "vram_gib": 15.4, "host": "mi50"},
+                    "u-backend-e": {"arch": "hip", "vram_gib": 15.4, "host": "backend-e"},
                 },
                 "products": {
-                    "27b": {"ctx_min": 131072, "prefer": ["u-3090", "u-rx", "u-mi50"],
+                    "27b": {"ctx_min": 131072, "prefer": ["u-3090", "u-rx", "u-backend-e"],
                             "models": ["local/pool", "qwen3.8-27b"]},
-                    "35b": {"ctx_min": 262144, "prefer": ["u-rx", "u-3090", "u-mi50"],
+                    "35b": {"ctx_min": 262144, "prefer": ["u-rx", "u-3090", "u-backend-e"],
                             "models": ["qwen3.6-35b"]},
                 },
                 "modes": modes,
                 "actuator": actuator if actuator is not None else {
                     "enabled": True,
                     "engines": {
-                        "rtx3090-27b": {"host": "engine-rtx3090", "unit": "nvidia-ik"},
-                        "rtx3090-35b": {"host": "engine-rtx3090", "unit": "nvidia-ik-35b"},
+                        "backend-au": {"host": "engine-backend-at", "unit": "backend-ae"},
+                        "backend-bx": {"host": "engine-backend-at", "unit": "backend-af"},
                         "rx-27b": {"host": "engine-rx", "unit": "u-rx-27b"},
-                        "amd-block-35b": {"host": "engine-rx", "unit": "u-hip-35b"},
+                        "backend-b": {"host": "engine-rx", "unit": "backend-ch"},
                     },
                 },
                 "handoff": {"enabled": True, "min_tokens": 8192, "state_version": 4,
@@ -206,10 +206,10 @@ def test_config_has_three_setups_and_actuator():
     assert units.default_mode == "S-AG"
     assert units.actuator.enabled is True
     assert {k: (v.host, v.unit) for k, v in units.actuator.engines.items()} == {
-        "rtx3090-27b": ("engine-rtx3090", "nvidia-ik"),
-        "rtx3090-35b": ("engine-rtx3090", "nvidia-ik-35b"),
+        "backend-au": ("engine-backend-at", "backend-ae"),
+        "backend-bx": ("engine-backend-at", "backend-af"),
         "rx-27b": ("engine-rx", "u-rx-27b"),
-        "amd-block-35b": ("engine-rx", "u-hip-35b"),
+        "backend-b": ("engine-rx", "backend-ch"),
     }
     assert "35b" in [p.product for p in units.modes["S-35N"].placements]
 
@@ -238,12 +238,12 @@ def test_actuator_argv_substitui_sem_shell():
     cfg = make_cfg()
     act = EngineActuator(cfg.settings.units.actuator)
     assert act.enabled is True
-    assert act.argv("start", "rtx3090-35b") == [
+    assert act.argv("start", "backend-bx") == [
         "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
-        "engine-rtx3090", "unit", "start", "nvidia-ik-35b",
+        "engine-backend-at", "unit", "start", "backend-af",
     ]
-    assert act.argv("stop", "amd-block-35b")[-3:] == ["unit", "stop", "u-hip-35b"]
-    assert act.argv("start", "amd-block-27b") is None       # backend sem engine mapeada
+    assert act.argv("stop", "backend-b")[-3:] == ["unit", "stop", "backend-ch"]
+    assert act.argv("start", "backend-a") is None       # backend sem engine mapeada
     with pytest.raises(ValueError, match="acao invalida"):
         act.argv("restart", "rx-27b")
 
@@ -277,29 +277,29 @@ async def test_actuator_run_rc_nao_zero_falha_fechado(monkeypatch):
 async def test_sag_para_smix_migra_27b_da_rx_e_troca_a_engine():
     sched, park, _cfg = make_sched()
     # Sessao de 27B residente na RX (a placa que sai): forca afinidade drenando a 3090
-    sched.set_board_draining("rtx3090-27b", True)
+    sched.set_board_draining("backend-au", True)
     lease = await sched.submit("s-rx", "27b", 16000, 32)
     assert lease.board == "rx-27b"
     await sched.complete_turn(lease, 16032)
     lease.release()
-    sched.set_board_draining("rtx3090-27b", False)
+    sched.set_board_draining("backend-au", False)
 
     assert await sched.switch_setup("S-MIX", "manual") is True
     assert sched.setup == "S-MIX"
     # 0 sessao perdida no 27B: o KV foi salvo na RX e restaurado na 3090 (mesmo GGUF/contrato)
-    assert sched.vault.get("s-rx").board == "rtx3090-27b"
+    assert sched.vault.get("s-rx").board == "backend-au"
     assert ("save_v4", "rx-27b", 0, "s-rx") in park.events
-    assert ("restore_v4", "rtx3090-27b", 0, "s-rx") in park.events
+    assert ("restore_v4", "backend-au", 0, "s-rx") in park.events
     # ordem: drena a RX, migra (save/restore), SO DEPOIS para a engine antiga e sobe a nova;
     # o save da sessao ja acontece no checkpoint do turno (complete_turn), entao a ordem
     # exigida e dreno -> restore no destino -> parada -> subida.
     idx_drain = park.events.index(("drain", "rx-27b"))
-    idx_restore = park.events.index(("restore_v4", "rtx3090-27b", 0, "s-rx"))
+    idx_restore = park.events.index(("restore_v4", "backend-au", 0, "s-rx"))
     idx_off = park.events.index(("deactivate", "rx-27b"))
-    idx_on = park.events.index(("activate", "amd-block-35b"))
+    idx_on = park.events.index(("activate", "backend-b"))
     assert idx_drain < idx_restore < idx_off < idx_on
     # a 3090 nao e tocada (placement mantido)
-    assert ("deactivate", "rtx3090-27b") not in park.events
+    assert ("deactivate", "backend-au") not in park.events
     assert sched.serves_product("35b") is True
 
 
@@ -307,7 +307,7 @@ async def test_smix_para_sag_estaciona_35b_e_recusa_com_produto_ausente():
     sched, park, _cfg = make_sched()
     assert await sched.switch_setup("S-MIX", "manual") is True
     lease = await sched.submit("s-35", "35b", 24000, 32)
-    assert lease.board == "amd-block-35b"
+    assert lease.board == "backend-b"
     await sched.complete_turn(lease, 24032)
     lease.release()
 
@@ -322,26 +322,26 @@ async def test_smix_para_sag_estaciona_35b_e_recusa_com_produto_ausente():
 async def test_sag_para_s35n_migra_o_27b_da_3090_para_a_rx():
     sched, park, _cfg = make_sched()
     lease = await sched.submit("s-3090", "27b", 16000, 32)
-    assert lease.board == "rtx3090-27b"
+    assert lease.board == "backend-au"
     await sched.complete_turn(lease, 16032)
     lease.release()
 
     assert await sched.switch_setup("S-35N", "manual") is True
     assert sched.setup == "S-35N"
     assert sched.vault.get("s-3090").board == "rx-27b"
-    assert ("save_v4", "rtx3090-27b", 0, "s-3090") in park.events
+    assert ("save_v4", "backend-au", 0, "s-3090") in park.events
     assert ("restore_v4", "rx-27b", 0, "s-3090") in park.events
-    assert ("deactivate", "rtx3090-27b") in park.events
-    assert ("activate", "rtx3090-35b") in park.events
+    assert ("deactivate", "backend-au") in park.events
+    assert ("activate", "backend-bx") in park.events
     # a RX continua de pe (placement mantido): nao drena nem reinicia
     assert ("drain", "rx-27b") not in park.events
     assert ("deactivate", "rx-27b") not in park.events
 
-    # volta ao S-AG: o 27B da RX continua la; a 35B desce e a nvidia-ik volta
+    # volta ao S-AG: o 27B da RX continua la; a 35B desce e a backend-ae volta
     assert await sched.switch_setup("S-AG", "manual") is True
     assert sched.setup == "S-AG"
-    assert ("deactivate", "rtx3090-35b") in park.events
-    assert ("activate", "rtx3090-27b") in park.events
+    assert ("deactivate", "backend-bx") in park.events
+    assert ("activate", "backend-au") in park.events
     # a placa da RX foi preservada na troca (kept) e a sessao continua nela
     assert sched.vault.get("s-3090").board == "rx-27b"
 
@@ -354,11 +354,11 @@ async def test_sem_atuador_placement_novo_so_ativa_com_unidade_de_pe():
     park.present["u-rx"] = False           # unidade sem backend saudavel
     assert await sched.switch_setup("S-MIX", "manual") is True
     assert sched.setup == "S-MIX"
-    assert ("activate", "amd-block-35b") not in park.events
+    assert ("activate", "backend-b") not in park.events
     # com a unidade de pe, o gate antigo deixa ativar (comportamento pre-t2160)
     sched2, park2, _cfg2 = make_sched(controls_engines=False)
     assert await sched2.switch_setup("S-MIX", "manual") is True
-    assert ("activate", "amd-block-35b") in park2.events
+    assert ("activate", "backend-b") in park2.events
 
 
 # ---------------------------------------------------------------------------
@@ -542,7 +542,7 @@ async def test_config_do_r1_tem_os_backends_no_atuador():
     assert a.enabled and a.command[1:3] == ["-i", "/etc/pool-proxy/actuator_key"]
     # t2191/FN7: o S-FN acrescentou a quinta engine ao atuador (Flash-Next na RX solo).
     assert {k: v.unit for k, v in a.engines.items()} == {
-        "rtx3090-27b": "nvidia-ik", "rtx3090-35b": "nvidia-ik-35b",
-        "rx-27b": "u-rx-27b", "amd-block-35b": "u-hip-35b",
+        "backend-au": "backend-ae", "backend-bx": "backend-af",
+        "rx-27b": "u-rx-27b", "backend-b": "backend-ch",
         "rx-flashnext": "u-rx-flashnext",
     }

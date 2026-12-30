@@ -15,7 +15,7 @@ from typing import Any
 from ..config.media import CPU, MediaCfg
 
 #: unidade fisica do pool -> placa logica (slot) do F-870 (defaults do desenho §2).
-CARD_SLOT = {"u-3090": "3090", "u-rx": "rx", "u-mi50": "mi50"}
+CARD_SLOT = {"u-3090": "3090", "u-rx": "rx", "u-backend-e": "backend-e"}
 
 
 def _product_of(cfg: MediaCfg) -> dict[str, tuple[str, list[str]]]:

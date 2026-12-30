@@ -64,14 +64,14 @@ async def test_lost_ack_blocks_rollback_and_later_start(monkeypatch, failed_acti
     assert sched.setup == "S-AG"
     calls = list(park.events)
     starts = [b for event, b, *_ in calls if event == "activate"]
-    assert starts == ([] if failed_action == "stop" else ["rtx3090-35b"])
+    assert starts == ([] if failed_action == "stop" else ["backend-bx"])
     assert not await sched.switch_setup("S-35N")
     assert park.events == calls
 
 
 async def test_boot_adopts_exact_anonymous_occupancy_and_refuses_unknown():
     cfg = make_cfg().settings.units
-    states = {"rtx3090-35b": UnitState.ACTIVE, "amd-block-35b": UnitState.ACTIVE}
+    states = {"backend-bx": UnitState.ACTIVE, "backend-b": UnitState.ACTIVE}
     ops = SimpleNamespace(controls_engines=True,
                           actuator=SimpleNamespace(cfg=cfg.actuator,
                               state=AsyncMock(side_effect=lambda b:
@@ -98,7 +98,7 @@ def test_production_config_slots_on_and_s_q4_boot_adoption():
     cfg = load(str(combined)).settings.units
     assert cfg.scheduler.modular_slots is True  # ativado 12/12
     router = UnitRouter(cfg, object())
-    assert router.sync({"rtx3090-q4", "amd-block-q4"}, exact=True) == "S-Q4"
-    assert router.sync({"rtx3090-q4", "amd-block-35b"}, exact=True) == (
-        "modular:amd-block-35b,rtx3090-q4")
-    assert router.sync({"rtx3090-q4", "amd-block-35b", "mi50-inkling"}, exact=True) is None
+    assert router.sync({"backend-cd", "backend-d"}, exact=True) == "S-Q4"
+    assert router.sync({"backend-cd", "backend-b"}, exact=True) == (
+        "modular:backend-b,backend-cd")
+    assert router.sync({"backend-cd", "backend-b", "backend-t"}, exact=True) is None

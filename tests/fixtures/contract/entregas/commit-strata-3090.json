@@ -1,0 +1,19 @@
+{
+  "schema": "pool-entrega/2",
+  "entrega": "commit-strata-3090",
+  "base": "deploy/config-t2275-gpu-window.yaml (referencia da t2275); deploy/config-t2318-combined.yaml",
+  "motivo": "Troca do backend-cd para a hibrida Strata real (int-slots 90ea30e85, np=1): o backend passa a declarar engine_kind: strata, strata_dialect: true, slotops_strata_compat: true e health_loaded_field: loaded; o estado viaja no contrato STRSESS v1 (handoff_state_format: strata-strsess-v1) com handoff_preset vazio e sem exigir state_layout_descriptor do fork (handoff_require_descriptor: false). O preset do fork (quatro folhas handoff_preset.*) deixa de existir neste backend e as declaracoes historicas dele saem de t2896/t2916. Rollback: devolver handoff_preset ao preset K/V dos dois lados, handoff_require_descriptor: true, handoff_state_format: mainline-v4-denso-rot-q8_0-q4_0-ckp32 e apagar engine_kind, strata_dialect, slotops_strata_compat e health_loaded_field.",
+  "rollback": "Reverter as quatro folhas acrescentadas (engine_kind, strata_dialect, slotops_strata_compat, health_loaded_field) e restaurar handoff_preset: {cache-type-k: q8_0, cache-type-v: q4_0, kv-unified: 'false', spec-type: draft-mtp}, handoff_require_descriptor: true e handoff_state_format: mainline-v4-denso-rot-q8_0-q4_0-ckp32 no backend-cd; redeclarar as quatro folhas handoff_preset.* que voltaram em t2896/t2916.",
+  "added": [
+    "backends.backend-cd.engine_kind",
+    "backends.backend-cd.health_loaded_field",
+    "backends.backend-cd.slotops_strata_compat",
+    "backends.backend-cd.strata_dialect"
+  ],
+  "dropped": [
+    "backends.backend-cd.handoff_preset.cache-type-k",
+    "backends.backend-cd.handoff_preset.cache-type-v",
+    "backends.backend-cd.handoff_preset.kv-unified",
+    "backends.backend-cd.handoff_preset.spec-type"
+  ]
+}

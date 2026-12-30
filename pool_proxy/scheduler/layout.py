@@ -35,6 +35,23 @@ log = logging.getLogger("pool_proxy.scheduler")
 LAYOUT_REASONS = ("state_layout_mismatch", "state_layout_unknown")
 
 
+def note_layout_verdict(sched: Any, backend: str, verdict: Any, session_id: str = "") -> None:
+    """t2597: motivo de layout recusado sai no journal E no contador proprio.
+
+    O veredito ja' recusava a restore antes do POST (t2405), mas o cold prefill ficava
+    silencioso: `state_layout_mismatch` num destino sem tag e o blob sem proveniencia
+    contra um destino marcado eram indistinguiveis de "faltou facts".
+    """
+    if verdict.compatible or verdict.reason not in LAYOUT_REASONS:
+        return
+    log.warning("scheduler: restore de %s recusado por layout de estado backend=%s "
+                "motivo=%s (%s); prefill frio sem POST",
+                session_id or "?", backend, verdict.reason, verdict.pending_detail)
+    metrics = getattr(sched, "metrics", None)
+    if metrics is not None:
+        metrics._safe(metrics.state_layout_refusal, backend, verdict.reason)
+
+
 def layout_of_facts(facts: Any) -> str:
     """`state_layout` do contrato lido do engine que salvou (\"\" quando nao publica)."""
     return layout_of(getattr(facts, "state_contract", None) or {})

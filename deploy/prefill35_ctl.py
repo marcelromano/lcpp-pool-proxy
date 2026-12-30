@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""prefill35-ctl — dono UNICO da troca 27B <-> 35B na RTX 3090 (LXC rtx3090-host).
+"""prefill35-ctl — dono UNICO da troca 27B <-> 35B na RTX 3090 (LXC backend-bz).
 
 Motivo: o 35B nao coexiste com o 27B residente (22,3 GB + 18,5 GB > 24,5 GB). O handoff
-prefill-3090 -> decode-MI50 do 35B exige parar `nvidia-ik`, subir um engine 35B de prefill,
+prefill-3090 -> decode-backend-e do 35B exige parar `backend-ae`, subir um engine 35B de prefill,
 e SEMPRE devolver o 27B. Este processo e o unico que toca nos dois engines da 3090:
 
   * pega a vez no `gpu-run` (flock /root/gpu.lock + ticket em /run/gpu-queue) para nao correr
@@ -67,10 +67,10 @@ CFG = {
     "kv_tiers_enabled": _env("KV_TIERS_ENABLED", "0") == "1",
     "port": _envi("CTL_PORT", 8017),
     "key": _env("CTL_KEY", ""),
-    "prod_unit": _env("PROD_UNIT", "nvidia-ik"),
+    "prod_unit": _env("PROD_UNIT", "backend-ae"),
     "prod_url": _env("PROD_URL", "http://127.0.0.1:8001").rstrip("/"),
     "prod_key_file": _env("PROD_KEY_FILE", "/etc/example/env-05.conf"),
-    "prod_key_var": _env("PROD_KEY_VAR", "NVIDIA_ENGINE_API_KEY"),
+    "prod_key_var": _env("PROD_KEY_VAR", "backend-ap"),
     "prod_model_path": _env("PROD_MODEL_PATH", ""),
     "prod_np": _envi("PROD_NP", 2),
     "prefill_unit": _env("PREFILL_UNIT", "prefill-35b"),
@@ -78,7 +78,7 @@ CFG = {
     "prefill_key": _env("PREFILL_API_KEY", ""),
     "prefill_model_path": _env("PREFILL_MODEL_PATH", ""),
     "prefill_save_dir": _env("PREFILL_SAVE_DIR", "/kvslots/handoff"),
-    "target_link_dir": _env("TARGET_LINK_DIR", "/kvslots/router/mi50-35b"),
+    "target_link_dir": _env("TARGET_LINK_DIR", "/kvslots/router/backend-l"),
     "drain_timeout_s": _envf("DRAIN_TIMEOUT_S", 120.0),
     "prod_stop_timeout_s": _envf("PROD_STOP_TIMEOUT_S", 180.0),
     "prod_start_timeout_s": _envf("PROD_START_TIMEOUT_S", 300.0),
@@ -409,7 +409,7 @@ class Control:
             raise SwapError("gpu_busy", "gpu-run: " + tickets[0]["id"])
         try:
             import fcntl
-        except ImportError:              # POSIX-only (producao no LXC rtx3090-host); fora dele so o ticket serializa
+        except ImportError:              # POSIX-only (producao no LXC backend-bz); fora dele so o ticket serializa
             fcntl = None
         try:
             fd = os.open(self.cfg["gpu_lock"], os.O_RDWR | os.O_CREAT, 0o600)
@@ -583,7 +583,7 @@ class Control:
         return round((self.io.monotonic() - t0) * 1000, 1)
 
     def link_snapshot(self, filename):
-        """Mesmo tmpfs entre rtx3090-host/mi50-host: hardlink do snapshot salvo pela origem para o diretorio
+        """Mesmo tmpfs entre backend-bz/backend-r: hardlink do snapshot salvo pela origem para o diretorio
         do preset do destino (o engine resolve `slot_save_path + filename`)."""
         src_dir = self.cfg["prefill_save_dir"]
         dst_dir = self.cfg["target_link_dir"]

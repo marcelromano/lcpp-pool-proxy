@@ -14,8 +14,8 @@
       "bytes": 52264
     },
     "config/schema.py": {
-      "lines": 2132,
-      "bytes": 129149
+      "lines": 2135,
+      "bytes": 129276
     },
     "config/validate.py": {
       "lines": 1978,
@@ -42,8 +42,8 @@
       "bytes": 54376
     },
     "slotops.py": {
-      "lines": 1109,
-      "bytes": 64919
+      "lines": 1128,
+      "bytes": 66297
     },
     "stt.py": {
       "lines": 1569,

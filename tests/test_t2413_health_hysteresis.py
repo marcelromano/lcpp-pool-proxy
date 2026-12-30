@@ -34,8 +34,8 @@ from pool_proxy.obs.metrics import Metrics
 from pool_proxy.scheduler import BoardState, HttpHealthCollector, ThermalState
 
 UUID_RX = "GPU-2d4056c3af2f7817"
-BRIDGE_ENGINES = {"rx-27b": "u-rx-27b", "amd-block-27b": "u-hip-35b",
-                  "amd-block-35b": "u-hip-35b"}
+BRIDGE_ENGINES = {"rx-27b": "u-rx-27b", "backend-a": "backend-ch",
+                  "backend-b": "backend-ch"}
 
 
 def board_for(name: str = "rx-27b") -> BoardState:
@@ -276,21 +276,21 @@ async def test_multi_bridge_isola_o_streak_por_ponte():
     clock = Clock()
     rx = payload(ts=clock())
     nv = {
-        "schema": 1, "source": "rtx3090-health-bridge", "readonly": True, "ts": clock(),
+        "schema": 1, "source": "backend-by", "readonly": True, "ts": clock(),
         "gpu": {"uuid": "GPU-63063a5a-39b7-6276-8837-53730aefc19d", "uuid_ok": True,
                 "read_ok": True, "temps_c": {"gpu": 52.0}, "temp_max_c": 52.0,
                 "vram_total_gib": 24.0, "sclk_mhz": 210, "errors": []},
-        "engines": {"nvidia-ik": {
-            "unit": "nvidia-ik", "port": 8001, "backends": ["rtx3090-27b"], "active": True,
+        "engines": {"backend-ae": {
+            "unit": "backend-ae", "port": 8001, "backends": ["backend-au"], "active": True,
             "pid": 64094, "started_at": clock() - 60.0, "health_ok": True,
             "vram_gib": 19.4, "on_gpu": True, "journal_checked": True,
         }},
         "ok": True,
     }
     rx_col = collector([rx, None], clock, engines={"rx-27b": "u-rx-27b"})
-    nv_col = collector([nv, nv], clock, engines={"rtx3090-27b": "nvidia-ik"})
+    nv_col = collector([nv, nv], clock, engines={"backend-au": "backend-ae"})
     multi = MultiBridgeHealthCollector([rx_col, nv_col])
-    amd, nvidia = board_for("rx-27b"), board_for("rtx3090-27b")
+    amd, nvidia = board_for("rx-27b"), board_for("backend-au")
     nvidia.thermal = ThermalState(required=False)
 
     await multi.collect(amd)
@@ -298,7 +298,7 @@ async def test_multi_bridge_isola_o_streak_por_ponte():
     assert (await multi.collect(amd)).engine_on_gpu is True    # held so' na RX
     assert (await multi.collect(nvidia)).engine_on_gpu is True  # a 3090 segue provada
     assert rx_col.absent_streak["rx-27b"] == 1
-    assert nv_col.absent_streak["rtx3090-27b"] == 0
+    assert nv_col.absent_streak["backend-au"] == 0
 
 
 # ---------------------------------------------------------------------------

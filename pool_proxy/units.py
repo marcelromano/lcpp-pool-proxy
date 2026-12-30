@@ -3,9 +3,9 @@
 Modelo (ai_docs/design/heterogeneo-20261120.md §1/§3.4, fila S2):
 
 * **unidade** = uma placa com pilha propria: `u-3090` (CUDA), `u-rx` (HIP gfx1100),
-  `u-mi50` (HIP gfx906);
+  `u-backend-e` (HIP gfx906);
 * **modo do parque** = conjunto fechado de *placements* que rodam juntos: `M-sep`
-  (3 processos), `M-HIP` (RX+MI50 num processo HIP multi-arch), `M-RPC` (bloco AMD +
+  (3 processos), `M-HIP` (RX+backend-e num processo HIP multi-arch), `M-RPC` (bloco AMD +
   3090 como estagio `ggml-rpc`);
 * **placement** = `(produto, backend do pool, unidades que o processo ocupa, ctx, offload)`;
 * **bloco** (`ParkModeCfg.block`) = as unidades dos placements ficam **exclusivas**: nada
@@ -17,7 +17,7 @@ O que este modulo faz:
     drena (pedidos em voo + estado de sessao) os produtos que ocupam aquelas unidades e so
     entao ativa o processo unico; voltar reativa os placements e restaura o estado drenado;
 (b) **roteamento por produto**: `enter(product, ctx)` e o portao; a troca de modo do parque
-    e a troca de produto na unidade compartilhada (S2, hoje o `mi50-router`) usam a mesma
+    e a troca de produto na unidade compartilhada (S2, hoje o `backend-u`) usam a mesma
     histerese por demanda (`min_mode_s`/`switch_min_dwell_s`/`busy_threshold_requests`) e
     drenam antes de trocar;
 (c) **admissao por RAM/CPU** dos placements de offload (`Admission`: `MemAvailable` +
@@ -50,6 +50,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Callable, Mapping
 
+from . import strata as strata_rules
 from . import state_contract
 from .authdiag import env_key, observer as auth_observer, sent_key_of
 from .engine import SLOTS, slot_op_path
@@ -271,6 +272,11 @@ class EndpointFacts:
     cache_type_k: str = "q8_0"
     cache_type_v: str = "q4_0"
     engine_epoch: str = ""
+    engine_kind: str = ""
+    backend: str = ""
+    engine_id: str = ""
+    model: str = ""
+    child: str = ""
 
 
 @dataclass(frozen=True)
@@ -1346,7 +1352,7 @@ class UnitRouter:
         Regras (design §1.2/§3.4): mesmo GGUF (SHA256), contrato v4 identico nas duas
         pontas, **unidades distintas**, destino com slot livre no produto ativo. Unidade
         compartilhada em outro produto recusa com `unidade_em_outro_produto` (S2 suspende
-        o handoff enquanto a MI50 estiver no 35B).
+        o handoff enquanto a backend-e estiver no 35B).
         """
         h: HandoffV4Cfg = self.cfg.handoff
         if not self.enabled:
@@ -1393,6 +1399,8 @@ class UnitRouter:
         dst_facts = await self.ops.endpoint_facts(target.backend, target.model)
         if src_facts is None or dst_facts is None:
             raise HandoffRejected("identidade do engine indisponivel")
+        if src_facts.engine_kind != dst_facts.engine_kind:
+            raise HandoffRejected("engine_kind_mismatch")
         if not src_facts.gguf_sha256 or src_facts.gguf_sha256 != dst_facts.gguf_sha256:
             raise HandoffRejected("GGUF SHA256 diferente")
         if src_facts.model_path != dst_facts.model_path:
@@ -1608,8 +1616,8 @@ class SlotStateStore:
             return 0
 
     async def save(
-        self, backend: str, model: str = "", *, slot: int | None = None, session_id: str | None = None
-    ) -> dict | None:
+        self, backend: str, model: str = "", *, slot: int | None = None, session_id: str | None = None,
+        filename: str = "") -> dict | None:
         self._last_save_refusal.pop((backend, slot), None)
         st = self.app.pool.states.get(backend)
         if self._pending(st):
@@ -1639,13 +1647,8 @@ class SlotStateStore:
                 tokens = self._vault_tokens(session_id)
                 source = "vault" if tokens > 0 else source
             if tokens <= 0:
-                # t2520: `kv_vazio` NAO e' recusa, e' dado. O engine afirma que o KV do
-                # slot esta vazio (slot restaurado que a engine largou, `--cache-ram` sob
-                # pressao, restart sem troca de epoch). Tentar salvar isso virava a linha
-                # de WARNING `sem_tokens (kv_vazio: ...)` a cada troca de slot do 27B em
-                # 01/12 e, no despejo, o 503 de `park_failed`. Aqui o save e' **ignorado**
-                # com motivo proprio (`empty`), sem `refused` e sem alerta: nao ha bytes a
-                # gravar e a sessao segue fria (o pedido nao morre por isso).
+                # t2520: `kv_vazio` e' dado, nao recusa: save ignorado com motivo `empty`,
+                # sem refused/alerta; a sessao segue fria e o pedido nao morre por isso.
                 if source == "kv_vazio":
                     self._skip_empty_save(backend, slot, session_id)
                     return None
@@ -1687,7 +1690,7 @@ class SlotStateStore:
         if metrics is not None:
             metrics._safe(metrics.unit_save_result,
                           "task" if source == "task" else f"derived_{source}")
-        filename = snaps.unit_filename(backend, slot)
+        filename = filename or snaps.unit_filename(backend, slot)
         published: dict = {}
 
         def publish(envelope) -> None:
@@ -1703,7 +1706,8 @@ class SlotStateStore:
                 st, "POST", slot_op_path("save", slot), {"filename": filename},
                 publish=publish, slot_model=model or None, metadata=meta)
         except Exception as exc:      # noqa: BLE001 - save recusado nao vira erro do pedido
-            self._refuse_save(backend, slot, f"save_recusado ({type(exc).__name__})", session_id)
+            done = " terminal_failed" if getattr(exc.__cause__, "outcome", "") == "terminal_failed" else ""
+            self._refuse_save(backend, slot, f"save_recusado ({type(exc).__name__}{done})", session_id)
             return None
         if not published.get("ok"):
             self._refuse_save(backend, slot, "envelope_sem_terminal_completed", session_id)
@@ -1763,11 +1767,11 @@ class SlotStateStore:
         if st is None:
             return False
         try:
-            await self.app.cold_handoff.req(
+            res = await self.app.cold_handoff.req(
                 st, "POST", slot_op_path("erase", int(slot)), {},
                 slot_model=model or None,
             )
-            return True
+            return not (isinstance(res, dict) and res.get("erase_unsupported"))
         except Exception as exc:      # noqa: BLE001
             log.debug("units: erase slot %s em %s falhou (%s)", slot, backend, type(exc).__name__)
             return False
@@ -1776,7 +1780,7 @@ class SlotStateStore:
 class EngineActuator:
     """Sobe/desce a engine de um backend por argv (t2160), via `engine-ctl` remoto.
 
-    O pool roda no control-host e as engines sao units systemd nos LXCs de GPU. O caminho e o
+    O pool roda no container-test e as engines sao units systemd nos LXCs de GPU. O caminho e o
     mesmo do `scripts/lib/coord-exec.sh`: `ssh engine-<ct> unit <start|stop|is-active>
     <unit>`, onde o forced-command do SSH e o `engine-ctl` (allowlist de unit por LXC).
     Nada aqui passa por shell: `asyncio.create_subprocess_exec` com a lista final de
@@ -1878,7 +1882,7 @@ class PoolParkOps(ParkOps):
       backend dela no health check: e o que isola a unidade ausente;
     * `activate`/`deactivate`: **fence de admissao** (`st.drain_until`) — o processo e do
       park/`amd-engine`; em backend router a ativacao garante o modelo do placement pelo
-      `ModeManager` que ja existe (mesmo hot swap do `mi50-router`);
+      `ModeManager` que ja existe (mesmo hot swap do `backend-u`);
     * `save_state`/`restore_state`: `SlotStateStore` (slot-operations do pool);
     * `transfer_state`: o handoff v4 precisa de runner (`handoff_runner`), que nesta entrega
       e o `ColdHandoff` ligado pelo chamador; sem ele o handoff e recusado (nunca inventa
@@ -2254,10 +2258,8 @@ class PoolParkOps(ParkOps):
                 await self._legacy_wait_unit_inactive(backend, cfg.stop_timeout_s)
 
     # -- estado de sessao ----------------------------------------------
-    async def save_state(
-        self, backend: str, model: str = "", *, slot: int | None = None, session_id: str | None = None
-    ) -> Any:
-        return await self.store.save(backend, model, slot=slot, session_id=session_id)
+    async def save_state(self, backend: str, model: str = "", **kw) -> Any:
+        return await self.store.save(backend, model, **kw)
 
     def last_save_refusal(self, backend: str, slot: int | None = None) -> str:
         """Return the last save refusal reason for ``(backend, slot)``."""
@@ -2382,10 +2384,7 @@ def _engine_identity(cfg, props: dict) -> dict | None:
 
 async def endpoint_facts(app, backend: str, model: str = "") -> EndpointFacts | None:
     """Identidade de uma ponta para o handoff: nunca vem da config, sempre do engine.
-
-    `state_contract.discover` exige a epoch autenticada do filho (o mesmo gate do
-    `modes.py`); sem ela a identidade e `None` e o handoff e recusado.
-    """
+    Sem a epoch autenticada do filho (`state_contract.discover`) e `None`: handoff recusado."""
     st = app.pool.states.get(backend)
     if st is None:
         return None
@@ -2410,11 +2409,11 @@ async def endpoint_facts(app, backend: str, model: str = "") -> EndpointFacts | 
             key_env = getattr(cfg, "key_env", "") or ""
             sent_key = env_key(key_env)
 
-        # t2420 (F-078): 401 na descoberta sai do journal com backend, path, sha256[:12] da
-        # chave enviada e a ultima epoch autenticada conhecida desta ponta.
-        observe = auth_observer(backend=cfg.name, key=sent_key,
-                                engine_epoch=lambda: getattr(st, "engine_epoch", None))
-        state = await state_contract.discover(request, client, observe=observe)
+        # t2420: 401 da descoberta vai ao journal.
+        obs = auth_observer(backend=cfg.name, key=sent_key,
+                            engine_epoch=lambda: getattr(st, "engine_epoch", None))
+        extra = {"require_published": True} if getattr(cfg, "state_contract_require_published", False) else {}
+        state = await state_contract.discover(request, client, observe=obs, **extra)
         # t2616/C10: a identidade sai do ENGINE quando ele a publica, nao so' da config.
         modo = str(getattr(cfg, "handoff_engine_identity", "off") or "off")
         prova = _engine_identity(cfg, state.get("props") or {})
@@ -2450,7 +2449,8 @@ async def endpoint_facts(app, backend: str, model: str = "") -> EndpointFacts | 
         ctx_slot=ctx_slot, np=np_slots,
         cache_type_k=cfg.handoff_preset.get("cache-type-k") or "q8_0",
         cache_type_v=cfg.handoff_preset.get("cache-type-v") or "q4_0",
-        engine_epoch=str(state.get("engine_epoch") or ""))
+        engine_epoch=str(state.get("engine_epoch") or ""),
+        engine_kind=("strata" if getattr(cfg, "engine_kind", "") == "strata" else "fork"), **strata_rules.endpoint_identity(app, backend, model, cfg, client, state))
 
 
 def _identity_refusal(modo: str, cfg, prova: dict | None) -> str:

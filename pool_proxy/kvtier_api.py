@@ -239,8 +239,9 @@ def d2_enabled(settings: Any) -> bool:
 
 
 def index_enabled(index_cfg: Any) -> bool:
-    """O indice duravel faz trabalho com `enabled` **ou** `history` (historia por motivo)."""
-    return bool(getattr(index_cfg, "enabled", False) or getattr(index_cfg, "history", True))
+    """O indice duravel faz trabalho com `enabled`, `history` ou `location` (G19)."""
+    return bool(getattr(index_cfg, "enabled", False) or getattr(index_cfg, "history", True)
+                or getattr(index_cfg, "location", False))
 
 
 def cold_enabled(cold_cfg: Any) -> bool:
@@ -286,7 +287,7 @@ def contract_bound(capability: Any, hot: str, cold: str) -> None:
 
 
 def build_cold(vault_cfg: Any, *, snapshot_dir: str = "", index_dir: str = "",
-               clock=time.time, score_fn=None) -> tuple[Any, Any]:
+               clock=time.time, score_fn=None, em_uso=None) -> tuple[Any, Any]:
     """`(vault_index, vault_cold)` da config — nulos quando a flag correspondente esta' off.
 
     Com as duas flags desligadas **nada do plugin e' importado** e os nulos respondem com a
@@ -296,7 +297,8 @@ def build_cold(vault_cfg: Any, *, snapshot_dir: str = "", index_dir: str = "",
     `score_fn` (t2728) e' o valor da sessao para a **descida entre niveis** da cascata
     (`score_fn(rec, now) -> float`, a politica da t2724). Opcional: sem ele a descida ordena
     pela prioridade da t2716. E' um callable e nao um import para o plugin continuar sem
-    conhecer o nucleo (`scheduler.vaultvalue`).
+    conhecer o nucleo (`scheduler.vaultvalue`). `em_uso` (G19) devolve os nomes que o
+    scheduler ainda aponta: a purga do indice nunca apaga esses arquivos.
     """
     index_cfg = getattr(vault_cfg, "index", None)
     cold_cfg = getattr(vault_cfg, "cold", None)
@@ -306,7 +308,7 @@ def build_cold(vault_cfg: Any, *, snapshot_dir: str = "", index_dir: str = "",
         return NullVaultIndex(index_cfg), NullColdVault(cold_cfg)
     return _vault_plugin().build_cold(vault_cfg, snapshot_dir=snapshot_dir,
                                       index_dir=index_dir, clock=clock,
-                                      score_fn=score_fn)
+                                      score_fn=score_fn, em_uso=em_uso)
 
 
 def loaded() -> list[str]:
@@ -329,6 +331,7 @@ class NullVaultIndex:
     def __init__(self, cfg: Any = None) -> None:
         self.enabled = bool(getattr(cfg, "enabled", False))
         self.history = bool(getattr(cfg, "history", False))
+        self.location = False
         self.max_rows = int(getattr(cfg, "max_rows", 0) or 0)
         self.recovered = False
         self.last_error = ""

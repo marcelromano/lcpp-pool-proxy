@@ -12,7 +12,7 @@ from test_f936_modular_slots import MIXED, Q4, make
 
 @pytest.mark.parametrize("mode", ["drain_timeout", "drain_failed", "window_during_fence"])
 async def test_b1_modular_off_gpu_window_never_leaves_draining(live_cfg, monkeypatch, mode):
-    sch, park, clock = make(live_cfg, enabled=False, running={"rtx3090-27b", "rx-27b"})
+    sch, park, clock = make(live_cfg, enabled=False, running={"backend-au", "rx-27b"})
     assert sch.setup == "S-AG"
     blocked = {"u-rx"} if mode != "window_during_fence" else set()
     monkeypatch.setattr(sch.gpu_windows, "blocked", lambda units: bool(blocked.intersection(units)))
@@ -25,7 +25,7 @@ async def test_b1_modular_off_gpu_window_never_leaves_draining(live_cfg, monkeyp
         sch.before_setup_switch = fence
 
     if mode in ("drain_timeout", "window_during_fence"):
-        sch.boards["rtx3090-27b"].inflight = 1
+        sch.boards["backend-au"].inflight = 1
         expected_reason = "drain_timeout"
     else:
         park.drain = AsyncMock(return_value=False)
@@ -35,7 +35,7 @@ async def test_b1_modular_off_gpu_window_never_leaves_draining(live_cfg, monkeyp
     assert ok is False
     assert sch.last_refusal is not None and sch.last_refusal.reason == expected_reason
     assert sch.switching is None
-    for bname in ("rx-27b", "rtx3090-27b"):
+    for bname in ("rx-27b", "backend-au"):
         assert sch.boards[bname].draining is False
         assert sch.boards[bname].switching is False
 
@@ -46,9 +46,9 @@ async def test_b1_modular_off_gpu_window_never_leaves_draining(live_cfg, monkeyp
     lambda: asyncio.CancelledError(),
 ])
 async def test_b2_migration_exception_or_cancel_clears_board_flags(live_cfg, monkeypatch, hook, exc_factory):
-    sch, _, _ = make(live_cfg, enabled=False, running={"rtx3090-27b", "rx-27b"})
+    sch, _, _ = make(live_cfg, enabled=False, running={"backend-au", "rx-27b"})
     sch.vault.sessions_on = lambda b: (
-        [SimpleNamespace(session_id="s1", product="27b", tokens=100)] if b == "rtx3090-27b" else []
+        [SimpleNamespace(session_id="s1", product="27b", tokens=100)] if b == "backend-au" else []
     )
 
     async def boom(*_args, **_kwargs):
@@ -63,7 +63,7 @@ async def test_b2_migration_exception_or_cancel_clears_board_flags(live_cfg, mon
         await sch.switch_setup("S-Q4", reason="manual")
 
     assert sch.switching is None
-    for bname in ("rx-27b", "rtx3090-27b"):
+    for bname in ("rx-27b", "backend-au"):
         assert sch.boards[bname].draining is False
         assert sch.boards[bname].switching is False
 
@@ -71,13 +71,13 @@ async def test_b2_migration_exception_or_cancel_clears_board_flags(live_cfg, mon
 async def test_ca_exact_occupancy_requires_health_proof(live_cfg):
     cfg = live_cfg.settings.units
     sch, park, _ = make(live_cfg, running=MIXED)
-    park.ready["amd-block-35b"] = False
+    park.ready["backend-b"] = False
     assert sch.unit_router.sync(MIXED, exact=True) is None
     assert sch.unit_router.broken is True
 
     # Boot adoption via PoolParkOps.backend_healthy actively probes /health
-    states = {"rtx3090-q4": UnitState.ACTIVE, "amd-block-35b": UnitState.ACTIVE}
-    health_ok = {"rtx3090-q4": True, "amd-block-35b": False}
+    states = {"backend-cd": UnitState.ACTIVE, "backend-b": UnitState.ACTIVE}
+    health_ok = {"backend-cd": True, "backend-b": False}
     pool_states = {
         b: SimpleNamespace(healthy=True, paused=False, operation_blocked=False, name=b)
         for b in states
@@ -99,8 +99,8 @@ async def test_ca_exact_occupancy_requires_health_proof(live_cfg):
     assert await router.sync_physical() is None
     assert router.broken is True
 
-    health_ok["amd-block-35b"] = True
-    assert await router.sync_physical() == "modular:amd-block-35b,rtx3090-q4"
+    health_ok["backend-b"] = True
+    assert await router.sync_physical() == "modular:backend-b,backend-cd"
     assert router.broken is False
 
 
@@ -187,9 +187,9 @@ async def test_cf_f984_uncertain_rapid_ticks_probe_once(live_cfg):
 async def test_cd_sync_physical_fail_closed_on_shared_rx_mi50_failed(live_cfg, bad_state):
     cfg = live_cfg.settings.units
     states = {
-        "rtx3090-q4": UnitState.ACTIVE,
-        "amd-block-q4": UnitState.ACTIVE,
-        "mi50-inkling": bad_state,
+        "backend-cd": UnitState.ACTIVE,
+        "backend-d": UnitState.ACTIVE,
+        "backend-t": bad_state,
     }
     ops = SimpleNamespace(
         controls_engines=True,

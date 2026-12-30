@@ -13,7 +13,7 @@ Desenho (P1 do brief; detalhe em `ai_docs/reports/data-diag/t2299-g4b-p0-p2.md`)
   em `host` (snapshot v4 no cofre, `unit-*.bin` em `/kvslots/handoff`) ou `absent`.
   Nunca ha sessao parcialmente residente: o `llama_state_seq` v4 e indivisivel.
 * `np` e `ctx` **nao mudam**. O ganho e capacidade de sessao (N > np), nao ctx por slot.
-  A trava do parque (`env-10.conf`: `U_HIP_CTX=786432`, `U_HIP_NP=3`)
+  A trava do parque (`containers/amd/hip-35b/35b.env`: `U_HIP_CTX=786432`, `U_HIP_NP=3`)
   e um invariante testado, nao um ajuste desta politica.
 * despejo **CLOCK** (relogio de segunda chance) por placa, com bit de referencia ligado
   a cada requisicao atendida. A mao varre so residentes **sem tarefa** (`is_evictable`):
@@ -25,8 +25,10 @@ Desenho (P1 do brief; detalhe em `ai_docs/reports/data-diag/t2299-g4b-p0-p2.md`)
   cofre para despejar, a admissao **recusa com motivo explicito** (`reason="host_cap"`)
   em vez de descartar a sessao em silencio — a regra "nunca descartar sessao com
   `id_slot` fixo" da t2247 §2.A.
-* privacidade: `no_kv_persist` nunca e despejada para host (o KV dela nao pode sair da
-  VRAM); a politica a marca `unmovable` e a admissao de quem colidir com ela recusa.
+* privacidade: `no_kv_persist` nunca e salva para host/disco (o KV dela nao pode sair da
+  VRAM); a politica a marca `movable=False`, mas uma sessao privada OCIOSA e vitima de
+  ultimo recurso: o despejo DESCarta (sem save, erase best-effort) e mantem as marcas.
+  Sessao privada em voo continua intocavel.
 
 Numeros usados nas estimativas (medidos, nao inventados):
 
@@ -77,7 +79,7 @@ def _as_int(value: Any) -> int:
 
 
 def eviction_rank(tokens: int, *, empty: bool = False, min_park: int = 0,
-                  nbytes: int = 0, blocked: bool = False) -> tuple[int, int]:
+                  nbytes: int = 0, blocked: bool = False, private: bool = False) -> tuple[int, int]:
     """Quao **barato** e' despejar uma vitima (t2520 #2a) — chave de ordenacao pura.
 
     O defeito que isto corrige: com `np` slots e mais sessoes que slots, a escolha da
@@ -97,12 +99,13 @@ def eviction_rank(tokens: int, *, empty: bool = False, min_park: int = 0,
     comportamento antigo continuar valendo entre vitimas de mesmo custo.
 
     `blocked=True` (t2589) e' a ultima posicao da fila: a sessao **nao pode** sair agora
-    (em voo/imovel/sem posse conhecida, ver `victim_block`). O ranking existe para escolher
-    entre candidatas; sem isto uma vitima bloqueada podia vencer no desempate por custo e a
-    admissao desistia (`victim_busy`) tendo slots ociosos ao lado — o defeito de 03/12.
+    (em voo/sem posse conhecida, ver `victim_block`). `private=True` (`no_kv_persist`) vai
+    depois de TODAS as outras vitimas (bucket 8): nao pode ser salva, apenas descartada.
     """
     if blocked:
         return (9, 0)
+    if private:
+        return (8, 0)
     n = max(0, int(tokens or 0))
     if empty or n <= 0:
         return (0, 0)
@@ -238,17 +241,15 @@ def victim_block(rec: Resident | None, busy: set, inflight: set) -> str:
     * `absent` — o cofre **nao conhece** a residencia (registro nunca criado, reconciliacao
       marcou a sessao `absent` ou ela foi despejada). Nao e' "em uso": e' desconhecimento, e
       o `BoardState` (dono do slot, escrito no despacho) e' a autoridade que faltava;
-    * `immovable` — `no_kv_persist`: o KV dela nao pode sair da VRAM (protecao real);
     * `busy` — o slot esta reservado por um pedido em curso (`slot_busy`);
     * `inflight` — a sessao tem lease em voo (pode estar em outro slot/placa).
 
-    So' `busy`/`inflight`/`immovable` sao impedimento de verdade. Quem chama usa o motivo
-    para escolher OUTRA vitima ociosa e para dizer no journal/metrica por que nao deu.
+    `no_kv_persist` (`movable=False`) NAO bloqueia o descarte: proibe salvar. Sessao privada
+    ociosa e tratada como vitima de ultimo recurso pelo ranking; em voo, `inflight`/`busy`
+    continuam impedindo. So' `busy`/`inflight` sao impedimento de verdade aqui.
     """
     if rec is None or rec.state != VRAM or rec.slot is None:
         return "absent"
-    if not rec.movable:
-        return "immovable"
     if rec.session_id in busy:
         return "busy"
     if rec.session_id in inflight:
@@ -278,7 +279,7 @@ class Resident:
     ref: bool = False          # bit de referencia do CLOCK
     used_seq: int = 0          # ordem de uso (desempate deterministico)
     last_active_at: float = 0.0
-    movable: bool = True       # False = no_kv_persist (nunca sai da VRAM)
+    movable: bool = True       # False = no_kv_persist (nunca SALVA; descarte permitido)
 
 
 @dataclass(frozen=True)
@@ -637,7 +638,7 @@ class VirtualSlotPolicy:
 
     # -- politica -------------------------------------------------------
     def is_evictable(self, rec: Resident, busy: set, inflight: set) -> bool:
-        """Sessao pode sair da VRAM: residente, sem tarefa, movel e nao protegida."""
+        """Sessao pode sair da VRAM: residente, sem tarefa; privada so em ultimo recurso."""
         return not victim_block(rec, busy, inflight)
 
     def choose_victim(self, backend: str, *, busy=frozenset(), inflight=frozenset(),
@@ -647,11 +648,13 @@ class VirtualSlotPolicy:
         Varre a partir da mao; se o bit de referencia esta ligado, zera e avanca (ganha
         uma volta); o primeiro com bit 0 e a vitima. Empate/desempate por `used_seq`.
         Nunca devolve sessao em `busy`/`inflight`, nem a `protect` (a que esta entrando).
+        Sessao privada (`movable=False`) so e' escolhida quando nao ha outra ociosa.
         """
         cands = [r for r in self.sessions_on(backend)
                  if r.session_id != protect and self.is_evictable(r, busy, inflight)]
         if not cands:
             return None
+        cands = [r for r in cands if r.movable] or cands
         cands.sort(key=lambda r: (r.slot if r.slot is not None else 0))
         start = self._hand.get(backend, 0) % max(1, len(cands))
         n = len(cands)
@@ -710,6 +713,12 @@ class VirtualSlotPolicy:
         # F-258/t2514: `reclaim` medido quando existe, senao modelo com folga. Sem isso a
         # admissao liberava espaco para um snapshot que nao cabia (o `.dft`/`.ckpt` e o
         # `tokens` atrasado do registro nao entravam na conta).
+        if not victim.movable:
+            # Privada ociosa: descarte sem save nao depende de espaco no cofre.
+            return AdmissionDecision("park_then_admit", session_id, backend, None,
+                                     victim=victim,
+                                     restore_bytes=nbytes if need_restore else 0,
+                                     restore_s=lat)
         reclaim = self.reclaim_bytes(victim.nbytes, victim.tokens,
                                      victim.product or product)
         park_teto = self.park_ceiling(victim.product or product)

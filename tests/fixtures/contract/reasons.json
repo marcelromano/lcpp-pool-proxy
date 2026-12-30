@@ -10,6 +10,7 @@
     "dirty_snapshot",
     "gpu_window",
     "gpu_window:setup_warmup",
+    "key_binding",
     "low_no_slot",
     "low_upstream_error",
     "model_unavailable",

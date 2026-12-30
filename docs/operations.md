@@ -154,9 +154,9 @@ POST /pool/resume  {"backend":"big-board"}
 ### Discarding vault snapshots by backend / engine identity (F-523/t2653)
 
 ```
-POST /pool/vault/purge {"backend":"amd-block-35b"}                       # dry-run: lists
-POST /pool/vault/purge {"backend":"amd-block-35b","dry_run":false}      # executes
-POST /pool/vault/purge {"backend":"amd-block-35b","state_layout":"ss-…"}  # only stale ones
+POST /pool/vault/purge {"backend":"backend-b"}                       # dry-run: lists
+POST /pool/vault/purge {"backend":"backend-b","dry_run":false}      # executes
+POST /pool/vault/purge {"backend":"backend-b","state_layout":"ss-…"}  # only stale ones
 POST /pool/vault/purge {"older_than":"6h","dry_run":false}              # only the idle ones
 POST /pool/vault/purge {"state_layout":"ss-…","older_than":"30m","dry_run":false}  # both
 ```
@@ -196,7 +196,7 @@ orphan sweep; there was no way to say "discard only this backend's blobs".
   `pool_scheduler_vault_evictions_total{reason="purge"}`. Freed bytes:
   `pool_scheduler_vault_purge_bytes_total`. Last request:
   `/stats.scheduler.vault.purge`.
-- Engine promotion (u-hip-35b §5f.4) uses it between the drain and the restart; wrapper:
+- Engine promotion (backend-ch §5f.4) uses it between the drain and the restart; wrapper:
   `scripts/deploy/vault-purge.sh` (`--apply` to execute, dry-run by default; `--older-than 6h`
   for the age axis).
 
@@ -258,7 +258,7 @@ that moves the park.
 
 ```
 GET /pool/plan?product=35b                       # o que aconteceria se eu pedisse 35b agora
-GET /pool/plan?product=35b&backend=amd-block-35b  # so' essa placa
+GET /pool/plan?product=35b&backend=backend-b  # so' essa placa
 GET /pool/plan?product=35b&setup=S-35N            # o que aconteceria se eu pedisse a troca
 GET /pool/plan?product=35b&tokens=32000&max_tokens=512
 Authorization: Bearer $POOL_CLIENT_KEY           # a MESMA chave do /stats (client_key_env)

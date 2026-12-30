@@ -24,8 +24,8 @@ async def test_1_actuation_uncertain_recovers_via_physical_inventory(live_cfg):
     p = await sch.modular.tick()
     assert "physical_state_unknown" in p.held
     assert sch.actuation_uncertain is True
-    assert sch.boards["amd-block-q4"].draining is True
-    assert actions(park) == [("deactivate", "amd-block-q4")]
+    assert sch.boards["backend-d"].draining is True
+    assert actions(park) == [("deactivate", "backend-d")]
 
     # Physical inventory still unknown -> remains locked
     park.physical_inventory = AsyncMock(return_value=None)
@@ -43,10 +43,10 @@ async def test_1_actuation_uncertain_recovers_via_physical_inventory(live_cfg):
     p3 = await sch.modular.tick()
     assert "physical_reconciled" in p3.held
     assert sch.actuation_uncertain is False
-    assert sch.setup == "modular:rtx3090-q4"
-    assert set(sch.boards) == {"rtx3090-q4"}
-    assert sch.boards["rtx3090-q4"].draining is False
-    assert actions(park) == [("deactivate", "amd-block-q4")]
+    assert sch.setup == "modular:backend-cd"
+    assert set(sch.boards) == {"backend-cd"}
+    assert sch.boards["backend-cd"].draining is False
+    assert actions(park) == [("deactivate", "backend-d")]
 
     # Next tick actuates normally
     await clock.sleep(10)
@@ -72,8 +72,8 @@ async def test_2_failed_and_not_found_outside_plan_do_not_break_inventory(
     assert await actuator.state("rx-27b") is expected
 
     states = {
-        "rtx3090-35b": UnitState.ACTIVE,
-        "amd-block-35b": UnitState.ACTIVE,
+        "backend-bx": UnitState.ACTIVE,
+        "backend-b": UnitState.ACTIVE,
         "rx-flashnext": expected,
     }
     ops = SimpleNamespace(
@@ -85,18 +85,18 @@ async def test_2_failed_and_not_found_outside_plan_do_not_break_inventory(
     )
     with caplog.at_level(logging.WARNING, logger="pool_proxy.units"):
         inv = await PoolParkOps.physical_inventory(
-            ops, involved={"rtx3090-35b", "amd-block-35b", "rx-27b"}
+            ops, involved={"backend-bx", "backend-b", "rx-27b"}
         )
-    assert inv == {"rtx3090-35b", "amd-block-35b"}
+    assert inv == {"backend-bx", "backend-b"}
     assert "rx-flashnext" in caplog.text
 
     # In-plan failed/not-found still returns None
     states["rx-27b"] = expected
     assert await PoolParkOps.physical_inventory(
-        ops, involved={"rtx3090-35b", "amd-block-35b", "rx-27b"}
+        ops, involved={"backend-bx", "backend-b", "rx-27b"}
     ) is None
 
-    # Boot adoption without involved is fail-closed when a shared RX/MI50 unit is failed/not-found
+    # Boot adoption without involved is fail-closed when a shared RX/backend-e unit is failed/not-found
     states["rx-27b"] = UnitState.STOPPED
     ops.physical_inventory = lambda: PoolParkOps.physical_inventory(ops)
     router = UnitRouter(cfg, ops)
@@ -122,12 +122,12 @@ def test_4_anonymous_modular_mode_works_for_offload_and_media(live_cfg):
     from pool_proxy.gpu_windows import GpuWindows
 
     sch, _, _ = make(live_cfg, running=MIXED)
-    assert sch.setup == "modular:amd-block-35b,rtx3090-q4"
+    assert sch.setup == "modular:backend-b,backend-cd"
     assert sch.setup not in sch.units_cfg.modes
 
     # Offload placement check resolves mode_cfg from runtime_modes
     gw = sch.gpu_windows
-    p_offload = next(p for p in sch.placements_for_setup(sch.setup) if p.backend == "amd-block-35b")
+    p_offload = next(p for p in sch.placements_for_setup(sch.setup) if p.backend == "backend-b")
     p_offload = SimpleNamespace(
         product=p_offload.product, backend=p_offload.backend, units=list(p_offload.units),
         model=p_offload.model, offload=True, working_set_mib=100.0, ctx=p_offload.ctx,
@@ -165,9 +165,9 @@ async def test_5a_idle_base_does_not_overwrite_demand_under_hysteresis(live_cfg)
     cfg = sch.modular.cfg
     now = 2000.0
     st = ParkState(
-        assign={"par": "amd-block-35b", "3090": "rtx3090-q4"},
+        assign={"par": "backend-b", "3090": "backend-cd"},
         entered_at=0.0,
-        last_switch_end={"u-mi50": now - 5.0},  # par/S-Q4 is under hysteresis
+        last_switch_end={"u-backend-e": now - 5.0},  # par/S-Q4 is under hysteresis
         demand={
             "35b": ProductDemand(idle_s=1000.0),
             "inkling": ProductDemand(queued=10, waiting_s=600.0),
@@ -175,7 +175,7 @@ async def test_5a_idle_base_does_not_overwrite_demand_under_hysteresis(live_cfg)
     )
     p = plan(cfg, st, now)
     assert p.reason == "demand"
-    assert p.target.get("3090") == "rtx3090-inkling"
+    assert p.target.get("3090") == "backend-ca"
     assert "idle_base_fenced" not in p.held
 
 
@@ -184,16 +184,16 @@ async def test_5b_draining_is_marked_before_before_setup_switch_await(live_cfg):
     observed = {}
 
     async def hook():
-        observed["draining"] = sch.boards["amd-block-q4"].draining
-        observed["switching"] = sch.boards["amd-block-q4"].switching
+        observed["draining"] = sch.boards["backend-d"].draining
+        observed["switching"] = sch.boards["backend-d"].switching
         return False
 
     sch.before_setup_switch = hook
     ok = await sch.switch_setup("S-35N")
     assert ok is False
     assert observed == {"draining": True, "switching": True}
-    assert sch.boards["amd-block-q4"].draining is False
-    assert sch.boards["amd-block-q4"].switching is False
+    assert sch.boards["backend-d"].draining is False
+    assert sch.boards["backend-d"].switching is False
 
 
 async def test_6_gpu_window_after_proved_stop_does_not_set_actuation_uncertain(live_cfg, monkeypatch):
@@ -207,12 +207,12 @@ async def test_6_gpu_window_after_proved_stop_does_not_set_actuation_uncertain(l
 
     async def deactivate_then_window(backend):
         await orig_deactivate(backend)
-        fenced.add("u-mi50")  # gpu-run opens after deactivate proved STOPPED
+        fenced.add("u-backend-e")  # gpu-run opens after deactivate proved STOPPED
 
     monkeypatch.setattr(park, "deactivate", deactivate_then_window)
     p = await sch.modular.tick()
     assert "gpu_window" in p.held
     assert getattr(sch, "actuation_uncertain", False) is False
     assert sch.last_refusal.reason == "gpu_window"
-    assert sch.setup == "modular:rtx3090-q4"
-    assert actions(park) == [("deactivate", "amd-block-q4")]
+    assert sch.setup == "modular:backend-cd"
+    assert actions(park) == [("deactivate", "backend-d")]

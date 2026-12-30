@@ -120,10 +120,10 @@ def test_metrica_de_recusa_de_layout():
     m = Metrics()
     m.state_layout_refusal("3090", "state_layout_mismatch")
     m.state_layout_refusal("3090", "state_layout_mismatch")
-    m.state_layout_refusal("mi50", "state_layout_unknown")
+    m.state_layout_refusal("backend-e", "state_layout_unknown")
     text = m.render({})
     assert 'pool_state_layout_refusals_total{backend="3090",reason="state_layout_mismatch"} 2' in text
-    assert 'pool_state_layout_refusals_total{backend="mi50",reason="state_layout_unknown"} 1' in text
+    assert 'pool_state_layout_refusals_total{backend="backend-e",reason="state_layout_unknown"} 1' in text
     payload = m.counters_payload()
     assert ["3090", "state_layout_mismatch", 2] in payload["state_layout_refusals"]
     n = Metrics()
@@ -151,11 +151,11 @@ async def test_restore_recusa_antes_de_tentar_e_declara_o_motivo(setup_pair, tmp
         entry["state_contract"] = contract(L_A)      # blob gravado pelo build A
         refusal = {}
         # blob gravado pelo build A, engine do destino no build B
-        assert await p.app.sessions.restore_into(p.app.pool.states["mi50"], entry, 0,
+        assert await p.app.sessions.restore_into(p.app.pool.states["backend-e"], entry, 0,
                                                 refusal=refusal) is False
         assert refusal["restore_refused"] == "state_layout_mismatch"
         assert not [e for e in b.events if e[0] == "restore"]   # recusou ANTES do POST
-        assert p.app.metrics.state_layout_refusals[("mi50", "state_layout_mismatch")] == 1
+        assert p.app.metrics.state_layout_refusals[("backend-e", "state_layout_mismatch")] == 1
 
         # engine com o MESMO layout: o POST de restore sai (o limiar de tokens do fake e' outro)
         a.wire_contract = contract(L_A)

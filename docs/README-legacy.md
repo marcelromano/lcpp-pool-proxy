@@ -1,4 +1,4 @@
-<!-- dono: pool-proxy · quando ler: só para entender o protótipo v1 (histórico) · revisado: 2026-11-30 -->
+<!-- componente: pool-proxy · quando ler: só para entender o protótipo v1 (histórico) · revisado: 2026-11-30 -->
 <!-- lint-pool-paths: legacy -->
 > **Histórico (v1, protótipo).** Os caminhos de módulo citados aqui são os de antes do refactor
 > F-233: `scheduler.py` virou `scheduler/`, `router.py`/`probe.py` viraram `routing/`,

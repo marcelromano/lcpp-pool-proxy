@@ -21,7 +21,7 @@ async def test_launcher_exports_matrix_and_closes_both_windows(cycles, error, ht
     mix = scheduler.units_cfg.modes["S-MIX"]
     scheduler.units_cfg.modes["S-Q4"] = replace(mix, placements=[
         replace(p, product="qwen4", backend=b) for p, b in zip(
-            mix.placements, ("rtx3090-q4", "amd-block-q4"))])
+            mix.placements, ("backend-cd", "backend-d"))])
     scheduler.on_demand = SimpleNamespace(for_product=lambda product: profile, note_switch=profile.note_switch)
     actions, launches, closes, waits = [], [], [], []
     for source in HOME:
@@ -124,7 +124,7 @@ async def test_launcher_exports_matrix_and_closes_both_windows(cycles, error, ht
             controller.session = session
             controller.engine = EngineClient(lambda: controller.session)
             controller.pool = SimpleNamespace(states={})
-            for mode, backend in (("S-MIX", "amd-block-35b"), ("S-Q4", "amd-block-q4")):
+            for mode, backend in (("S-MIX", "backend-b"), ("S-Q4", "backend-d")):
                 scheduler.units_cfg.modes[mode] = replace(scheduler.units_cfg.modes[mode], placements=[
                     replace(p, model=mode) if p.backend == backend else p
                     for p in scheduler.units_cfg.modes[mode].placements
@@ -159,7 +159,7 @@ async def test_launcher_exports_matrix_and_closes_both_windows(cycles, error, ht
     assert sorted(closes) == sorted(HOME)
     assert result["closed_verified"] is True
     if error == "ack":
-        assert actions == [("u-rx", "stop", "u-hip-35b")]
+        assert actions == [("u-rx", "stop", "backend-ch")]
         assert result["error"] == "SetupSwitchRefused"
         assert result["matrix"][0]["refusal_reason"] == "cooperative_recovery_required"
         assert result["matrix"][0]["http_status"] == 503

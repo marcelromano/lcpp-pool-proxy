@@ -24,7 +24,7 @@
   ],
   "changed": [
     {
-      "caminho": "backends.rtx3090-inkling.decode_tps",
+      "caminho": "backends.backend-ca.decode_tps",
       "antes": 100,
       "depois": 90,
       "bases": [
@@ -32,7 +32,7 @@
       ]
     },
     {
-      "caminho": "backends.rtx3090-inkling.prefill_tps",
+      "caminho": "backends.backend-ca.prefill_tps",
       "antes": 1140,
       "depois": 1282,
       "bases": [

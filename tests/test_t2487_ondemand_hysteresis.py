@@ -46,12 +46,12 @@ GGUF_INK = "/models/inkling-2-mini-q4km/model.gguf"
 
 
 class ParkInk(Park):
-    """O parque duplo com a engine do Inkling na 3090 (`:8001`, unit `nvidia-ik-inkling`)."""
+    """O parque duplo com a engine do Inkling na 3090 (`:8001`, unit `backend-ag`)."""
 
     def __init__(self, clock: FakeClock, **kw) -> None:
         super().__init__(clock, **kw)
-        self.ready["rtx3090-inkling"] = False
-        self.facts["rtx3090-inkling"] = EndpointFacts(
+        self.ready["backend-ca"] = False
+        self.facts["backend-ca"] = EndpointFacts(
             model_path=GGUF_INK, gguf_sha256="e" * 64, state_contract=dict(V4),
             ctx_slot=131072, np=2,
         )
@@ -63,27 +63,27 @@ class ParkInk(Park):
 def _modes() -> dict:
     return {
         "S-AG": {"block": True, "placements": [
-            {"product": "27b", "backend": "rtx3090-27b", "units": ["u-3090"],
-             "model": "mi50-27b", "ctx": 131072},
+            {"product": "27b", "backend": "backend-au", "units": ["u-3090"],
+             "model": "backend-h", "ctx": 131072},
             {"product": "27b", "backend": "rx-27b", "units": ["u-rx"],
              "model": "qwen3.8-27b-rx", "ctx": 131072},
         ]},
         "S-MIX": {"block": True, "placements": [
-            {"product": "27b", "backend": "rtx3090-27b", "units": ["u-3090"],
-             "model": "mi50-27b", "ctx": 131072},
-            {"product": "35b", "backend": "amd-block-35b", "units": ["u-rx", "u-mi50"],
+            {"product": "27b", "backend": "backend-au", "units": ["u-3090"],
+             "model": "backend-h", "ctx": 131072},
+            {"product": "35b", "backend": "backend-b", "units": ["u-rx", "u-backend-e"],
              "model": "qwen3.6-35b-mhip", "ctx": 262144},
         ]},
         "S-INK": {"block": True, "placements": [
-            {"product": "inkling", "backend": "rtx3090-inkling", "units": ["u-3090"],
+            {"product": "inkling", "backend": "backend-ca", "units": ["u-3090"],
              "model": "inkling-2-mini", "ctx": 131072},
             {"product": "27b", "backend": "rx-27b", "units": ["u-rx"],
              "model": "qwen3.8-27b-rx", "ctx": 131072},
         ]},
         "S-INK-35": {"block": True, "placements": [
-            {"product": "inkling", "backend": "rtx3090-inkling", "units": ["u-3090"],
+            {"product": "inkling", "backend": "backend-ca", "units": ["u-3090"],
              "model": "inkling-2-mini", "ctx": 131072},
-            {"product": "35b", "backend": "amd-block-35b", "units": ["u-rx", "u-mi50"],
+            {"product": "35b", "backend": "backend-b", "units": ["u-rx", "u-backend-e"],
              "model": "qwen3.6-35b-mhip", "ctx": 262144},
         ]},
     }
@@ -107,7 +107,7 @@ def make_cfg(profiles: list[dict]) -> cfgmod.Config:
     raw = {
         "models": ["local/pool", "qwen3.8-27b", "qwen3.6-35b", "inkling-2-mini"],
         "backends": [
-            {"name": "rtx3090-27b", "url": "http://127.0.0.1:8001", "np": 2,
+            {"name": "backend-au", "url": "http://127.0.0.1:8001", "np": 2,
              "ctx_max": 131072, "kv_unified_ctx": 131072, "prefill_tps": 630,
              "decode_tps": 65, "engine_id": "e-3090-27", "engine_owner": "pool-proxy",
              "handoff_model_path": GGUF_27B, "handoff_gguf_path": GGUF_27B},
@@ -115,11 +115,11 @@ def make_cfg(profiles: list[dict]) -> cfgmod.Config:
              "kv_unified_ctx": 131072, "prefill_tps": 700, "decode_tps": 56,
              "engine_id": "e-rx-27", "engine_owner": "pool-proxy",
              "handoff_model_path": GGUF_27B, "handoff_gguf_path": GGUF_27B},
-            {"name": "amd-block-35b", "url": "http://127.0.0.1:8005", "np": 2,
+            {"name": "backend-b", "url": "http://127.0.0.1:8005", "np": 2,
              "ctx_max": 262144, "prefill_tps": 1270, "decode_tps": 108,
              "engine_id": "e-amd-35", "engine_owner": "pool-proxy",
              "handoff_model_path": GGUF_35B_IQ4, "handoff_gguf_path": GGUF_35B_IQ4},
-            {"name": "rtx3090-inkling", "url": "http://127.0.0.1:8001", "np": 2,
+            {"name": "backend-ca", "url": "http://127.0.0.1:8001", "np": 2,
              "ctx_max": 131072, "prefill_tps": 900, "decode_tps": 44,
              "engine_id": "e-3090-ink", "engine_owner": "pool-proxy",
              "handoff_model_path": GGUF_INK, "handoff_gguf_path": GGUF_INK},
@@ -129,24 +129,24 @@ def make_cfg(profiles: list[dict]) -> cfgmod.Config:
                 "enabled": True,
                 "default_mode": "S-MIX",
                 "units": {
-                    "u-3090": {"arch": "cuda", "vram_gib": 23.5, "host": "rtx3090"},
+                    "u-3090": {"arch": "cuda", "vram_gib": 23.5, "host": "backend-at"},
                     "u-rx": {"arch": "hip", "vram_gib": 19.2, "host": "rx"},
-                    "u-mi50": {"arch": "hip", "vram_gib": 15.4, "host": "mi50"},
+                    "u-backend-e": {"arch": "hip", "vram_gib": 15.4, "host": "backend-e"},
                 },
                 "products": {
-                    "27b": {"ctx_min": 131072, "prefer": ["u-3090", "u-rx", "u-mi50"],
+                    "27b": {"ctx_min": 131072, "prefer": ["u-3090", "u-rx", "u-backend-e"],
                             "models": ["local/pool", "qwen3.8-27b"]},
-                    "35b": {"ctx_min": 262144, "prefer": ["u-rx", "u-mi50"],
+                    "35b": {"ctx_min": 262144, "prefer": ["u-rx", "u-backend-e"],
                             "models": ["qwen3.6-35b"]},
                     "inkling": {"ctx_min": 131072, "prefer": ["u-3090"],
                                 "models": ["inkling-2-mini"]},
                 },
                 "modes": _modes(),
                 "actuator": {"enabled": True, "engines": {
-                    "rtx3090-27b": {"host": "engine-rtx3090", "unit": "nvidia-ik"},
+                    "backend-au": {"host": "engine-backend-at", "unit": "backend-ae"},
                     "rx-27b": {"host": "engine-rx", "unit": "u-rx-27b"},
-                    "amd-block-35b": {"host": "engine-rx", "unit": "u-hip-35b"},
-                    "rtx3090-inkling": {"host": "engine-rtx3090", "unit": "nvidia-ik-inkling"},
+                    "backend-b": {"host": "engine-rx", "unit": "backend-ch"},
+                    "backend-ca": {"host": "engine-backend-at", "unit": "backend-ag"},
                 }},
                 "handoff": {"enabled": True, "min_tokens": 8192, "state_version": 4,
                             "cache_type_k": "q8_0", "cache_type_v": "q4_0"},
@@ -196,7 +196,7 @@ async def queue_request(sched, product: str, sid: str = "s1"):
 async def test_replay_do_incidente_com_a_politica_antiga():
     """Com a config da t2317 a volta sai em `min_dwell_s` (60 s) e `idle_s` nao conta."""
     sched, park, clock, _cfg = make_sched([INK_OLD])
-    park.ready["amd-block-35b"] = True
+    park.ready["backend-b"] = True
 
     # 22:55:53 — a demanda de Inkling (503 registrado) troca o setup; 22:57:42 conclui.
     assert await sched.switch_setup("S-INK", "on-demand") is True
@@ -220,7 +220,7 @@ async def test_replay_do_incidente_com_a_politica_antiga():
 async def test_sem_histerese_o_ciclo_se_repete():
     """Ida -> 60 s -> volta -> ida: o padrao do journal (4 trocas em 9 min)."""
     sched, park, clock, _cfg = make_sched([INK_OLD])
-    park.ready["amd-block-35b"] = True
+    park.ready["backend-b"] = True
     trocas, t = [], clock.t
     for _ in range(2):
         assert await sched.switch_setup("S-INK", "on-demand") is True
@@ -244,7 +244,7 @@ async def test_sem_histerese_o_ciclo_se_repete():
 async def test_histerese_segura_o_setup_ate_o_piso_entre_trocas():
     """Persistencia (120 s) + uso recente (120 s) + piso (300 s): volta so' no piso."""
     sched, park, clock, _cfg = make_sched()
-    park.ready["amd-block-35b"] = True
+    park.ready["backend-b"] = True
     assert await sched.switch_setup("S-INK-35", "on-demand") is True
     t0 = clock.t
 
@@ -268,7 +268,7 @@ async def test_histerese_segura_o_setup_ate_o_piso_entre_trocas():
 async def test_histerese_nao_derruba_sessao_viva_por_um_turno_isolado():
     """Demanda que aparece e some (turno isolado) nao paga a volta."""
     sched, park, clock, _cfg = make_sched()
-    park.ready["amd-block-35b"] = True
+    park.ready["backend-b"] = True
     assert await sched.switch_setup("S-INK-35", "on-demand") is True
     t0 = clock.t
     clock.t = t0 + 5
@@ -286,7 +286,7 @@ async def test_histerese_nao_derruba_sessao_viva_por_um_turno_isolado():
 async def test_o_piso_vale_nas_duas_direcoes():
     """Depois da IDA, a VOLTA espera 300 s; depois da VOLTA, a ida espera 300 s."""
     sched, park, clock, _cfg = make_sched()
-    park.ready["amd-block-35b"] = True
+    park.ready["backend-b"] = True
     assert await sched.switch_setup("S-INK-35", "manual") is True
     t0 = clock.t
     # demanda do 27B (produto que so' o S-MIX serve) numa sessao do dono
@@ -316,7 +316,7 @@ async def test_o_piso_vale_nas_duas_direcoes():
 async def test_flapping_arma_cooldown_de_entrada():
     metrics = Metrics()
     sched, park, clock, _cfg = make_sched(metrics=metrics)
-    park.ready["amd-block-35b"] = True
+    park.ready["backend-b"] = True
     od = sched.on_demand
 
     # 3 trocas dentro da janela de 15 min = flapping (limite 2).
@@ -380,36 +380,36 @@ async def test_metricas_de_flapping():
 
 async def test_sink35_nao_toca_o_par_amd_do_35b():
     sched, park, _clock, _cfg = make_sched()
-    park.ready["amd-block-35b"] = True
+    park.ready["backend-b"] = True
     # no S-MIX: um turno de 35B residente
     lease = await sched.submit("s35", "35b", 24000, 64)
-    assert lease.board == "amd-block-35b"
+    assert lease.board == "backend-b"
     await sched.complete_turn(lease, 24064)
     lease.release()
     park.events.clear()
 
     assert await sched.switch_setup("S-INK-35", "on-demand") is True
     # o par AMD fica: nenhum dreno, nenhum stop, nenhum restore do cofre.
-    assert ("drain", "amd-block-35b") not in park.events
-    assert ("deactivate", "amd-block-35b") not in park.events
-    assert ("activate", "amd-block-35b") not in park.events
+    assert ("drain", "backend-b") not in park.events
+    assert ("deactivate", "backend-b") not in park.events
+    assert ("activate", "backend-b") not in park.events
     assert not any(ev[0].startswith("restore") for ev in park.events)
     # a 3090 e' que troca (27B -> Inkling), e o 27B vai para o cofre (nao migra p/ RX).
-    assert ("deactivate", "rtx3090-27b") in park.events
-    assert ("activate", "rtx3090-inkling") in park.events
+    assert ("deactivate", "backend-au") in park.events
+    assert ("activate", "backend-ca") in park.events
     assert ("activate", "rx-27b") not in park.events          # nao paga a RX solo
     assert sched.serves_product("35b") and sched.serves_product("inkling")
     assert not sched.serves_product("27b")
     # a volta e' simetrica: 35B intocado de novo.
     park.events.clear()
     assert await sched.switch_setup("S-MIX", "on-demand-back") is True
-    assert ("drain", "amd-block-35b") not in park.events
-    assert ("deactivate", "amd-block-35b") not in park.events
+    assert ("drain", "backend-b") not in park.events
+    assert ("deactivate", "backend-b") not in park.events
 
 
 async def test_27b_espera_a_troca_no_sink35_em_vez_de_503():
     sched, park, _clock, _cfg = make_sched()
-    park.ready["amd-block-35b"] = True
+    park.ready["backend-b"] = True
     assert await sched.switch_setup("S-INK-35", "manual") is True
     assert sched.queue_budget_s("27b") == 900.0     # entra no par que troca: espera
     assert sched.on_demand.holds("27b") is True

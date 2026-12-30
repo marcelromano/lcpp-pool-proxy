@@ -5,12 +5,12 @@ from .f864_plan import SOURCES, authorized, decide
 
 
 BACKENDS = {
-    "rtx3090-27b": ("u-3090", "nvidia-ik"),
-    "rtx3090-q4": ("u-3090", "nvidia-ik-q4"),
-    "amd-block-35b": ("u-rx", "u-hip-35b"),
-    "amd-block-q4": ("u-rx", "u-hip-q4"),
+    "backend-au": ("u-3090", "backend-ae"),
+    "backend-cd": ("u-3090", "backend-al"),
+    "backend-b": ("u-rx", "backend-ch"),
+    "backend-d": ("u-rx", "backend-ci"),
 }
-HOME = {"u-3090": "nvidia-ik", "u-rx": "u-hip-35b"}
+HOME = {"u-3090": "backend-ae", "u-rx": "backend-ch"}
 
 
 class CooperativeSwitch:

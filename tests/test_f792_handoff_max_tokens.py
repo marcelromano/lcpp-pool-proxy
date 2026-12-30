@@ -20,8 +20,8 @@ def test_s_q4_geometry_and_handoff_contract():
     assert units.products['qwen4'].ctx_min == 262144
     assert list(units.products['qwen4'].ctx_presets) == [262144]
     placements = [p for p in units.modes['S-Q4'].placements if p.product == 'qwen4']
-    assert {p.backend: p.ctx for p in placements} == {'rtx3090-q4': 262144, 'amd-block-q4': 262144}
-    assert next(b.ctx_max for b in cfg.backends if b.name == 'rtx3090-q4') == 262144
+    assert {p.backend: p.ctx for p in placements} == {'backend-cd': 262144, 'backend-d': 262144}
+    assert next(b.ctx_max for b in cfg.backends if b.name == 'backend-cd') == 262144
     assert units.handoff.per_product['qwen4'].handoff_max_tokens == 250000
     assert units.handoff.per_product['35b'].handoff_max_tokens == 0
 

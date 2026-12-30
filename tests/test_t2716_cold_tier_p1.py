@@ -70,7 +70,7 @@ def _fecha_cofres():
         VIVOS.pop().close(2.0)
 
 
-def _rec_with_cold(tmp_path, sched, sid, *, size=1024, tokens=16384, board="rtx3090-27b",
+def _rec_with_cold(tmp_path, sched, sid, *, size=1024, tokens=16384, board="backend-au",
                    slot=0, dispatch=0, idle_s=3600.0):
     """Sessao ja' demovida: `v4_cold` pronto e nenhum snapshot quente."""
     rec, path = _put_snapshot(sched.snapshot_dir, sched, sid, size=size, tokens=tokens,

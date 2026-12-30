@@ -22,7 +22,7 @@ from bench.harness import make_rig
 from pool_proxy.obs import request_log as rl
 from pool_proxy.virtual_slots import KV_BYTES_PER_TOKEN_35B, RESTORE_MBPS
 
-BACKEND = "amd-block-35b"
+BACKEND = "backend-b"
 
 PROFILE_35B_PAIR = CostModel(prefill_tps=1270, decode_tps=108,
                              save_mbps=1030, restore_mbps=RESTORE_MBPS["amd_pair"],
@@ -34,14 +34,14 @@ CONTRACT_V4 = {"contract": "mainline-v1.0.0+fork-t2409",
                "kv_layout": "upstream-v1.0.0-rotation",
                "state_version": 4, "read_versions": [4], "write_versions": [4]}
 
-#: Parque minimo com o G4b ligado no escopo `amd-block-35b`/`35b`.
+#: Parque minimo com o G4b ligado no escopo `backend-b`/`35b`.
 UNITS_SETTINGS = {
     "units": {
         "enabled": True, "default_mode": "S-MIX",
-        "units": {"u-hip-35b": {"arch": "hip", "vram_gib": 19.2}},
-        "products": {"35b": {"ctx_min": 262144, "prefer": ["u-hip-35b"]}},
+        "units": {"backend-ch": {"arch": "hip", "vram_gib": 19.2}},
+        "products": {"35b": {"ctx_min": 262144, "prefer": ["backend-ch"]}},
         "modes": {"S-MIX": {"placements": [{"product": "35b", "backend": BACKEND,
-                                            "units": ["u-hip-35b"], "model": "pool",
+                                            "units": ["backend-ch"], "model": "pool",
                                             "ctx": 262144}]}},
         "scheduler": {
             "enabled": True, "checkpoint_on_turn": False, "rx_thermal_gate": False,
@@ -167,11 +167,11 @@ async def test_503_de_decisao_nao_inventa_slot_state_after(tmp_path):
     # setup so com o produto `27b`: o pedido de `35b` leva 503 ANTES de qualquer admissao
     settings = {**UNITS_SETTINGS, "units": {**UNITS_SETTINGS["units"],
                                             "products": {"35b": {"ctx_min": 262144,
-                                                                   "prefer": ["u-hip-35b"]},
+                                                                   "prefer": ["backend-ch"]},
                                                            "27b": {"ctx_min": 32768}},
                                             "modes": {"S-MIX": {"placements": [
                                                 {"product": "27b", "backend": BACKEND,
-                                                 "units": ["u-hip-35b"], "model": "pool",
+                                                 "units": ["backend-ch"], "model": "pool",
                                                  "ctx": 32768}]}}}}
     rig = await make_rig(tmp_path, [{"name": BACKEND, "np": 1}], settings=settings)
     try:

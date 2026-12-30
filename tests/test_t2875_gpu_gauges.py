@@ -41,7 +41,7 @@ URL_RX = "http://192.0.2.1:8010/health"
 URL_3090 = "http://192.0.2.1:8011/health"
 URL_35B = "http://192.0.2.1:8012/health"
 
-RX_27B, RTX_27B, BLOCK_35B = "rx-27b", "rtx3090-27b", "amd-block-35b"
+RX_27B, RTX_27B, BLOCK_35B = "rx-27b", "backend-au", "backend-b"
 
 
 # --------------------------------------------------------------------------- fixtures
@@ -87,9 +87,9 @@ def pontes(*, hold_35b: float = 60.0, hold_outras: float = 120.0) -> list[Health
     return [
         HealthBridgeCfg(url=URL_RX, engines={RX_27B: "u-rx-27b"}, timeout_s=2.0,
                         max_age_s=10.0, absent_hold_s=hold_outras, min_vram_gib=0.5),
-        HealthBridgeCfg(url=URL_3090, engines={RTX_27B: "nvidia-ik"}, timeout_s=2.0,
+        HealthBridgeCfg(url=URL_3090, engines={RTX_27B: "backend-ae"}, timeout_s=2.0,
                         max_age_s=10.0, absent_hold_s=hold_outras, min_vram_gib=0.5),
-        HealthBridgeCfg(url=URL_35B, engines={BLOCK_35B: "u-hip-35b"}, timeout_s=2.0,
+        HealthBridgeCfg(url=URL_35B, engines={BLOCK_35B: "backend-ch"}, timeout_s=2.0,
                         max_age_s=10.0, absent_hold_s=hold_35b, min_vram_gib=0.5),
     ]
 
@@ -149,10 +149,10 @@ def payloads_do_portao(ts: float) -> dict[str, dict]:
                         power={"power_avg_w": 223.0, "power_cap_w": 238.0}),
         # ponte que NAO publica potencia: o gauge de watts nao pode sair para este backend
         URL_3090: payload(ts=ts, uuid="GPU-bbbbbbbb", total_gib=24.0, used_gib=19.4,
-                          unit="nvidia-ik", engine_gib=19.39, temps={"gpu": 40.0},
+                          unit="backend-ae", engine_gib=19.39, temps={"gpu": 40.0},
                           power={}),
         URL_35B: payload(ts=ts, uuid="GPU-cccccccc", total_gib=19.98, used_gib=5.0,
-                         unit="u-hip-35b", engine_gib=4.8, temps={"gpu": 61.0},
+                         unit="backend-ch", engine_gib=4.8, temps={"gpu": 61.0},
                          power={"power_avg_w": 180.0}),
     }
 
@@ -398,17 +398,17 @@ def test_pp_alert_uma_linha_por_placa_nao_por_backend():
     """Dois backends na MESMA placa (troca de setup) viram UM item, com o pior caso."""
     m = _carrega_pp_alert()
     texto = (
-        'pool_gpu_vram_free_bytes{backend="amd-block-27b",unit="u-hip-35b"} '
+        'pool_gpu_vram_free_bytes{backend="backend-a",unit="backend-ch"} '
         f'{0.3 * GIB:.0f}\n'
-        'pool_gpu_vram_free_bytes{backend="amd-block-35b",unit="u-hip-35b"} '
+        'pool_gpu_vram_free_bytes{backend="backend-b",unit="backend-ch"} '
         f'{0.1 * GIB:.0f}\n'
-        'pool_gpu_sample_age_seconds{backend="amd-block-27b",unit="u-hip-35b"} 2.0\n'
-        'pool_gpu_sample_age_seconds{backend="amd-block-35b",unit="u-hip-35b"} 3.0\n'
+        'pool_gpu_sample_age_seconds{backend="backend-a",unit="backend-ch"} 2.0\n'
+        'pool_gpu_sample_age_seconds{backend="backend-b",unit="backend-ch"} 3.0\n'
     )
     baixas = m.gpu_vram_baixa(texto)
     assert len(baixas) == 1
-    assert baixas[0]["unit"] == "u-hip-35b"
-    assert baixas[0]["backend"] == "amd-block-35b"      # o menor livre da placa
+    assert baixas[0]["unit"] == "backend-ch"
+    assert baixas[0]["backend"] == "backend-b"      # o menor livre da placa
     assert baixas[0]["free_bytes"] / GIB == pytest.approx(0.1)
 
 

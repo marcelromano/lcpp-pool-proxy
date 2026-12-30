@@ -1,10 +1,10 @@
 """t2520 — contencao em 2 slots (27B): slot vazio nao derruba o pedido, 500 nunca, vitima barata.
 
-Journal de 01/12 (~05:03-05:35Z, control-host): 2 slots no 27B (`rtx3090-27b/0,1`) com 3-5 sessoes
+Journal de 01/12 (~05:03-05:35Z, control-host): 2 slots no 27B (`backend-au/0,1`) com 3-5 sessoes
 do Hermes. `scheduler: idle LRU eviction` a cada 10-20 s, 14 `scheduler_migrated` + 80
 `scheduler_affinity` em 90 min, save de ~280 MB por troca e a linha
 
-    units: save de rtx3090-27b slot 1 recusado: sem_tokens (kv_vazio: slot restaurado sem
+    units: save de backend-au slot 1 recusado: sem_tokens (kv_vazio: slot restaurado sem
     tarefa e sem kv_capacity) (sessao=...)
 
 nos DOIS instantes de um `POST /v1/chat/completions` que terminou 500 (3,5 min). O que este
@@ -48,7 +48,7 @@ V4 = {
     "write_versions": [4],
 }
 
-BACKEND = "rtx3090-27b"
+BACKEND = "backend-au"
 
 
 # ---------------------------------------------------------------------------
@@ -204,9 +204,9 @@ async def test_falha_de_migracao_no_despacho_vira_503_com_retry_after(tmp_path):
     rig = await make_rig(
         tmp_path,
         [
-            {"name": "rtx3090-27b", "np": 2, "profile": PROFILE_3090_27B,
+            {"name": "backend-au", "np": 2, "profile": PROFILE_3090_27B,
              "models": ["local/pool", "qwen3.8-27b"]},
-            {"name": "amd-block-27b", "np": 2, "profile": PROFILE_3090_27B,
+            {"name": "backend-a", "np": 2, "profile": PROFILE_3090_27B,
              "models": ["local/pool", "qwen3.8-27b"]},
         ],
         settings={
@@ -218,9 +218,9 @@ async def test_falha_de_migracao_no_despacho_vira_503_com_retry_after(tmp_path):
                 "products": {"27b": {"ctx_min": 131072,
                                      "prefer": ["u-3090", "u-rx"]}},
                 "modes": {"S-AG": {"block": True, "placements": [
-                    {"product": "27b", "backend": "rtx3090-27b", "units": ["u-3090"],
+                    {"product": "27b", "backend": "backend-au", "units": ["u-3090"],
                      "ctx": 131072},
-                    {"product": "27b", "backend": "amd-block-27b", "units": ["u-rx"],
+                    {"product": "27b", "backend": "backend-a", "units": ["u-rx"],
                      "ctx": 131072},
                 ]}},
                 "handoff": {"enabled": True, "min_tokens": 8192},
@@ -245,13 +245,13 @@ async def test_falha_de_migracao_no_despacho_vira_503_com_retry_after(tmp_path):
             headers={"x-session-id": "sessao-migra"},
         )
         assert st == 200
-        assert headers["X-Pool-Backend"] == "rtx3090-27b"
+        assert headers["X-Pool-Backend"] == "backend-au"
 
         # a origem passa a recusar o save e a placa "sai da GPU" -> migracao BOARD_DOWN
-        rig.engines["rtx3090-27b"].fail = "save"
+        rig.engines["backend-au"].fail = "save"
         sched.update_board_health(
-            "rtx3090-27b", BoardHealthSample(http_ok=True, engine_on_gpu=False))
-        assert sched.boards["rtx3090-27b"].status == BoardStatus.ABSENT
+            "backend-au", BoardHealthSample(http_ok=True, engine_on_gpu=False))
+        assert sched.boards["backend-au"].status == BoardStatus.ABSENT
 
         msg2 = msg + [{"role": "assistant", "content": "ok"}, {"role": "user", "content": "2"}]
         status, headers, text = await rig.request(

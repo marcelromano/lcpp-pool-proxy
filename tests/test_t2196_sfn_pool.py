@@ -189,7 +189,7 @@ def test_live_config_declares_the_flags_only_for_rx_flashnext():
     fn = by["rx-flashnext"]
     # t2216/t2232: pin from the first turn; engine mode cannot prove its slot.
     assert fn.slot_pick == "proxy" and fn.permit_wait == "deadline"
-    for name in ("rx-27b", "amd-block-35b", "rtx3090-27b"):
+    for name in ("rx-27b", "backend-b", "backend-au"):
         assert by[name].slot_pick == "proxy", name
         assert by[name].permit_wait == "legacy", name
     sfn = _load(SETUP_SFN)

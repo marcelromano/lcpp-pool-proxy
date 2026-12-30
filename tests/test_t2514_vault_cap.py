@@ -71,7 +71,7 @@ class _BoardStub:
 
 
 def _familia(directory, sched, sid, *, bin_bytes=1024, dft_bytes=0, ckpt_bytes=0,
-             board="rtx3090-27b", slot=0, age_s=0.0):
+             board="backend-au", slot=0, age_s=0.0):
     """Indexa uma sessao cuja familia no tmpfs tem o tamanho pedido (bin + sidecars)."""
     from pathlib import Path
 
@@ -126,7 +126,7 @@ def test_teto_em_bytes_lru_conta_o_sidecar(cofre):
     assert sched.vault_bytes() == 1024
     # o snapshot saiu (a familia inteira); o indice da sessao fica como "cold"
     assert sched.vault.get("velha").v4_snapshot is None
-    assert not (cofre / "unit-rtx3090-27b-0-velha.bin.ckpt").exists()
+    assert not (cofre / "unit-backend-bq.bin.ckpt").exists()
 
 
 # ---------------------------------------------------------------------------
@@ -143,8 +143,8 @@ def test_despejo_por_ttl_apaga_a_familia(cofre):
     _familia(cofre, sched, "nova", bin_bytes=1024, dft_bytes=50, age_s=10, slot=1)
 
     assert sched.sweep_vault()["evicted_ttl"] == 1
-    assert _files(cofre) == {"unit-rtx3090-27b-1-nova.bin",
-                            "unit-rtx3090-27b-1-nova.bin.dft"}
+    assert _files(cofre) == {"unit-backend-bu.bin",
+                            "unit-backend-bu.bin.dft"}
 
 
 def test_poda_de_orfao_apaga_a_familia_e_preserva_a_das_referenciadas(cofre):
@@ -155,14 +155,14 @@ def test_poda_de_orfao_apaga_a_familia_e_preserva_a_das_referenciadas(cofre):
     sched, _park, _clock, _cfg = _make(cofre, vault={"ttl_s": 0, "max_bytes": 0})
     _familia(cofre, sched, "viva", bin_bytes=1024, dft_bytes=10, ckpt_bytes=20)
     # orfao completo (bin + sidecars) e um sidecar SEM bin (lixo de um unlink antigo)
-    (Path(cofre) / "unit-rtx3090-27b-0-orfa.bin").write_bytes(b"o" * 128)
-    (Path(cofre) / "unit-rtx3090-27b-0-orfa.bin.ckpt").write_bytes(b"o" * 4096)
-    (Path(cofre) / "unit-rtx3090-27b-0-sumiu.bin.dft").write_bytes(b"o" * 64)
+    (Path(cofre) / "unit-backend-bh.bin").write_bytes(b"o" * 128)
+    (Path(cofre) / "unit-backend-bh.bin.ckpt").write_bytes(b"o" * 4096)
+    (Path(cofre) / "unit-backend-bp.bin.dft").write_bytes(b"o" * 64)
 
     assert sched.prune_orphan_snapshots(grace_s=0) == 2
-    assert _files(cofre) == {"unit-rtx3090-27b-0-viva.bin",
-                            "unit-rtx3090-27b-0-viva.bin.dft",
-                            "unit-rtx3090-27b-0-viva.bin.ckpt"}
+    assert _files(cofre) == {"unit-backend-bs.bin",
+                            "unit-backend-bs.bin.dft",
+                            "unit-backend-bs.bin.ckpt"}
 
 
 def test_poda_com_carencia_zero_nao_le_o_relogio(cofre, monkeypatch):
@@ -193,12 +193,12 @@ def test_poda_com_carencia_zero_nao_le_o_relogio(cofre, monkeypatch):
     monkeypatch.setattr(vaultsize, "time", proibido)
     sched, _park, _clock, _cfg = _make(cofre, vault={"ttl_s": 0, "max_bytes": 0})
     _familia(cofre, sched, "viva", bin_bytes=1024, dft_bytes=10, ckpt_bytes=20)
-    (Path(cofre) / "unit-rtx3090-27b-0-orfa.bin").write_bytes(b"o" * 128)
-    (Path(cofre) / "unit-rtx3090-27b-0-orfa.bin.ckpt").write_bytes(b"o" * 4096)
+    (Path(cofre) / "unit-backend-bh.bin").write_bytes(b"o" * 128)
+    (Path(cofre) / "unit-backend-bh.bin.ckpt").write_bytes(b"o" * 4096)
 
     assert sched.prune_orphan_snapshots(grace_s=0) == 1
     assert _SemRelogio.chamadas == 0
-    assert not (Path(cofre) / "unit-rtx3090-27b-0-orfa.bin").exists()
+    assert not (Path(cofre) / "unit-backend-bh.bin").exists()
 
     # carencia positiva volta a olhar o relogio: e' o comportamento conservador (o
     # arquivo recem-escrito nao sai). O `time` proibido prova que houve leitura.
@@ -220,19 +220,19 @@ def test_residuo_fora_do_cofre_nao_muda_a_poda(cofre, tmp_path):
     from test_t2155_vault import _files, _make
 
     (tmp_path / ".pool-owner.lock").write_text('{"pid": 999999}', encoding="utf-8")
-    (tmp_path / "unit-rtx3090-27b-0-outrasessao.bin").write_bytes(b"z" * 64)
+    (tmp_path / "unit-backend-bk.bin").write_bytes(b"z" * 64)
     sched, _park, _clock, _cfg = _make(cofre, vault={"ttl_s": 0, "max_bytes": 0})
     _familia(cofre, sched, "viva", bin_bytes=1024, dft_bytes=10, ckpt_bytes=20)
-    (Path(cofre) / "unit-rtx3090-27b-0-orfa.bin").write_bytes(b"o" * 128)
-    (Path(cofre) / "unit-rtx3090-27b-0-orfa.bin.ckpt").write_bytes(b"o" * 4096)
-    (Path(cofre) / "unit-rtx3090-27b-0-sumiu.bin.dft").write_bytes(b"o" * 64)
+    (Path(cofre) / "unit-backend-bh.bin").write_bytes(b"o" * 128)
+    (Path(cofre) / "unit-backend-bh.bin.ckpt").write_bytes(b"o" * 4096)
+    (Path(cofre) / "unit-backend-bp.bin.dft").write_bytes(b"o" * 64)
 
     assert sched.prune_orphan_snapshots(grace_s=0) == 2
-    assert _files(cofre) == {"unit-rtx3090-27b-0-viva.bin",
-                            "unit-rtx3090-27b-0-viva.bin.dft",
-                            "unit-rtx3090-27b-0-viva.bin.ckpt"}
+    assert _files(cofre) == {"unit-backend-bs.bin",
+                            "unit-backend-bs.bin.dft",
+                            "unit-backend-bs.bin.ckpt"}
     # o residuo de fora nao foi tocado (a poda so' olha o cofre)
-    assert (tmp_path / "unit-rtx3090-27b-0-outrasessao.bin").exists()
+    assert (tmp_path / "unit-backend-bk.bin").exists()
     assert (tmp_path / ".pool-owner.lock").exists()
 
 
@@ -241,7 +241,7 @@ def test_drop_snapshot_file_apaga_a_familia(cofre):
 
     sched, _park, _clock, _cfg = _make(cofre, vault={"ttl_s": 0, "max_bytes": 0})
     _familia(cofre, sched, "s1", bin_bytes=1024, dft_bytes=10, ckpt_bytes=20)
-    assert sched.drop_snapshot_file("unit-rtx3090-27b-0-s1.bin") is True
+    assert sched.drop_snapshot_file("unit-backend-bn.bin") is True
     assert _files(cofre) == set()
     # nome fora do namespace do cofre continua recusado
     assert sched.drop_snapshot_file("../../etc/passwd") is False
@@ -289,7 +289,7 @@ async def test_cofre_fecha_o_teto_quando_o_snapshot_real_passa_a_estimativa(cofr
     # 20 MiB de snapshot ocioso, de outra sessao (o LRU tem o que despejar)
     _familia(cofre, sched, "velha", bin_bytes=20 * MIB, age_s=500)
 
-    board = _BoardStub("rtx3090-27b", "27b")
+    board = _BoardStub("backend-au", "27b")
     sched._bind_slot_owner(board, 0, "vit", 64)     # residente, sem snapshot medido
     assert sched.virt.get("vit").state == "vram"
 

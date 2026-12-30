@@ -11,6 +11,7 @@ import json
 from dataclasses import dataclass, field
 
 from ..config import Settings
+from .. import key_binding
 
 
 @dataclass
@@ -31,9 +32,14 @@ class RequestInfo:
     # Snapshot do ultimo pedido lido naquele slot (t2774), nunca inferido de outro campo.
     # `None` = sem fonte/sem escolha; `0` = zero publicado. Nao altera selecao de rota.
     prefix_share: dict[str, int | None] = field(default_factory=dict)
+    key_scope: str | None = None
+    header_sid: str = ""
+    bound_session_id: str | None = None
+    legacy_conv_sid: str | None = None
+    legacy_ids: tuple[str, ...] = ()
 
     @classmethod
-    def from_body(cls, body: dict, s: Settings) -> "RequestInfo":
+    def from_body(cls, body: dict, s: Settings, *, key_ctx=None) -> "RequestInfo":
         msgs = body.get("messages") or []
         chars, imgs = 0, 0
         for m in msgs:
@@ -54,12 +60,28 @@ class RequestInfo:
             chars += len(json.dumps(body["tools"]))
         est = int(chars / s.chars_per_token) + imgs * s.image_tokens
         mt = body.get("max_tokens") or body.get("max_completion_tokens") or s.default_max_tokens
-        chain, h, cest, acc = [], hashlib.sha256(), [], 0
-        for m in msgs:
+        scope = getattr(key_ctx, "scope", None)
+        chain, h, cest, acc = [], key_binding.chain_hasher(scope), [], 0
+        legacy_h = hashlib.sha256() if scope else None
+        legacy0 = legacy1 = None
+        for idx, m in enumerate(msgs):
             raw = json.dumps(m, sort_keys=True, ensure_ascii=False)
             h.update(raw.encode())
-            chain.append(h.copy().hexdigest())
+            chain.append(key_binding.chain_token(h, scope))
+            if legacy_h is not None:
+                legacy_h.update(raw.encode())
+                if idx == 0:
+                    legacy0 = legacy_h.copy().hexdigest()
+                elif idx == 1:
+                    legacy1 = legacy_h.copy().hexdigest()
             acc += len(raw)
             cest.append(int(acc / s.chars_per_token))
         mdl = body.get("model")
-        return cls(msgs, est, int(mt), imgs > 0, chain, cest, model=mdl if isinstance(mdl, str) else "")
+        info = cls(msgs, est, int(mt), imgs > 0, chain, cest,
+                   model=mdl if isinstance(mdl, str) else "")
+        if scope:
+            info.key_scope = scope
+            info.legacy_conv_sid = legacy1 if legacy1 is not None else legacy0
+        if key_ctx is not None:
+            key_binding.bind_info(info, key_ctx)
+        return info

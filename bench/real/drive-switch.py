@@ -1,6 +1,6 @@
 import json,time,urllib.request,concurrent.futures as cf
 U="http://127.0.0.1:8100"
-doc=open(__file__.replace("drive-switch.py","doc.txt")  # doc.txt: ~9 KB de texto qualquer,encoding="utf-8").read()
+doc=open(__file__.replace("drive-switch.py","doc.txt"), encoding="utf-8").read()
 def chat(model,msgs,mt=24):
     b={"model":model,"messages":msgs,"max_tokens":mt,"temperature":0}
     t=time.time()

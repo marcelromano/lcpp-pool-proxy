@@ -23,7 +23,7 @@
 #
 # `profiles` = os setups ATUAIS da viva (12 setups, §2 do desenho), classificados pela matriz
 # demanda -> perfil (§3). Dois pares NAO tem perfil, de proposito:
-#   * `qwen4` + `35b`: `u-hip-q4` e `u-hip-35b` declaram `Conflicts=` na mesma GPU — topologia,
+#   * `qwen4` + `35b`: `backend-ci` e `backend-ch` declaram `Conflicts=` na mesma GPU — topologia,
 #     nao politica (a sombra publica `conflict:35b+qwen4` e nao troca);
 #   * `35b` solo-maximo com as DUAS replicas (`S-35X`) nao existe como setup: enquanto nao for
 #     medido, "so' 35B" escolhe `S-MIX` (desenho §2.3.1).
@@ -61,7 +61,7 @@ traffic:
     - {setup: S-Q4,       products: [qwen4]}                  # 3090 curto + par longo
     - {setup: S-AG,       products: ["27b"]}                  # duas replicas do 27B
     - {setup: S-MIX,      products: ["35b"]}                  # o par serve o 35B (S-35X nao existe)
-    - {setup: S-INK-AMD,  products: [inkling]}                # RX 4x65k + MI50 3x32k
+    - {setup: S-INK-AMD,  products: [inkling]}                # RX 4x65k + backend-e 3x32k
     - {setup: S-INK-LONG, products: [inkling-long]}           # 3090 2x262k com --kvq
     - {setup: S-FN,       products: [flashnext]}              # RX solo, 2x49k
     # compartilhados (§2.2): contem TODOS os produtos ativos

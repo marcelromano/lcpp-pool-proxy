@@ -11,11 +11,11 @@
 #   estado dela é uma FAMÍLIA PRÓPRIA (formato empacotado do kvq, container v5 com hash de layout), que não se mistura com o
 #   denso do perfil padrão. São três inserções (o teste `tests/test_t2852_kvq_family.py` executa exatamente estes passos e
 #   prova que a config resultante valida e que a matriz de recusa está certa):
-#     1. no backend JÁ EXISTENTE `rtx3090-inkling-long` (lista `backends:`), as quatro folhas de handoff;
+#     1. no backend JÁ EXISTENTE `backend-cb` (lista `backends:`), as quatro folhas de handoff;
 #     2. em `settings.units.handoff.per_product`, o contrato do produto `inkling-long` (v5);
 #     3. FORA do pool (deploy do coordenador, não desta tarefa): o EnvironmentFile da unit
 #        `/etc/example/env-08.conf` passa a levar `--slot-operation-owner proxy --slot-operation-engine-id
-#        rtx3090-inkling-long` no `NVIDIA_IK_EXTRA_ARGS` (o `--slot-save-path /kvslots/handoff` já está lá).
+#        backend-cb` no `backend-as` (o `--slot-save-path /kvslots/handoff` já está lá).
 #
 # POR QUE ATRÁS DE FLAG / POR QUE A ORDEM IMPORTA
 #   (a) O binário do perfil longo da linhagem de produção (`/opt/inkling-kvq-t2825`, commit `cdd630467`) **tem** as flags do
@@ -24,23 +24,23 @@
 #       tem como provar que um blob é daquela família: `check_layout()` devolve "nada a comparar" e a restore de OUTRO blob v4
 #       (o denso do padrão, outro formato kvq) seria POSTada às cegas. É por isso que a promoção do payload com a identidade
 #       (`task/t2852-kvq-slotops`: container v5 + tag do formato no `state_layout`) **vem antes** desta folha.
-#   (b) O cabeçalho do env em produção diz que a família "não tem as flags": está ERRADO para os dois payloads do rtx3090-host
+#   (b) O cabeçalho do env em produção diz que a família "não tem as flags": está ERRADO para os dois payloads do backend-bz
 #       (`inkling-kvq-t2825` e `inkling-a3a12`, medidos em 08/12 com `--help`); o que falta é a env declará-las.
 #
-# ROLLBACK = remover as folhas (o snippet inteiro) + tirar as duas flags do `NVIDIA_IK_EXTRA_ARGS`. O backend volta ao
+# ROLLBACK = remover as folhas (o snippet inteiro) + tirar as duas flags do `backend-as`. O backend volta ao
 #   comportamento de hoje (sessão fria na troca de perfil) e nada mais muda.
 #
-# NÚMEROS: medidos na janela `t2852-w1` (rtx3090-host, gpu-run lane slow) — ver `work/t2852/RESULT`/`ai_docs`. Em resumo: save e
+# NÚMEROS: medidos na janela `t2852-w1` (backend-bz, gpu-run lane slow) — ver `work/t2852/RESULT`/`ai_docs`. Em resumo: save e
 #   restore de 32k e 128k com o próximo token IDÊNTICO e |dlogp| ~ 0 depois de restart; o cruzamento com o denso é recusado
 #   nos dois sentidos com motivo explícito (versão de container 4 × 5), sem POST cego.
 #
 # O QUE NÃO MUDA: nenhuma folha existente de outro produto/backend; `Conflicts=`, `-c 524288 -np 2`, o `--kvq …`, o degrau de
 #   contexto da t2839/t2843 e a config do LiteLLM.
 
-# (1) folhas a acrescentar no backend JÁ EXISTENTE `rtx3090-inkling-long` (a lista `backends:` não ganha item novo)
+# (1) folhas a acrescentar no backend JÁ EXISTENTE `backend-cb` (a lista `backends:` não ganha item novo)
 backends_update:
-  rtx3090-inkling-long:
-    # Mesmo GGUF do perfil padrão (`inkling`/`rx-inkling`/`mi50-inkling`): o `check_v4_compatibility` exige o MESMO sha256
+  backend-cb:
+    # Mesmo GGUF do perfil padrão (`inkling`/`rx-inkling`/`backend-t`): o `check_v4_compatibility` exige o MESMO sha256
     # nas duas pontas do handoff; o que separa as famílias é o `state_version`/`state_layout`, não o peso.
     handoff_model_path: /models/swift-inkling-2-gsq-rco-iq3s/Swift-Inkling-2-GSQ-RCO-IQ3_S.gguf
     handoff_gguf_path: /models/swift-inkling-2-gsq-rco-iq3s/Swift-Inkling-2-GSQ-RCO-IQ3_S.gguf

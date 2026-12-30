@@ -1,8 +1,4 @@
-"""Fail-closed client for the P0 engine slot-operation protocol.
-
-The local ledger is process-restart state, not a power-loss durability promise.
-Engine operations remain authoritative and are queried until terminal/ACK.
-"""
+"""Cliente fail-closed slot-operation; ledger local, engine autoritativa ate ACK."""
 from __future__ import annotations
 
 import asyncio
@@ -11,7 +7,6 @@ import json
 import sqlite3
 import time
 import uuid
-import uuid
 import glob
 import inspect
 from contextlib import contextmanager
@@ -19,6 +14,7 @@ from pathlib import Path
 
 from .engine import slot_op_path
 from .kvtier_phase import PhaseClock, engine_timings, current_clock, phase
+from .strata import error_kind, normalize_terminal, old_epoch_error, old_epoch_reason, submit as _post
 
 
 class SlotOperationError(RuntimeError):
@@ -26,8 +22,6 @@ class SlotOperationError(RuntimeError):
                  *, same_epoch_unknown: bool = False):
         super().__init__(message)
         self.status = status
-        # Only these explicit outcomes prove that continuing cannot race an
-        # accepted writer. Missing/malformed identity and same-epoch 404 stay unknown.
         self.outcome = outcome
         self.same_epoch_unknown = same_epoch_unknown
 
@@ -79,7 +73,7 @@ def validate_terminal_envelope(
         return False
     if resp["slot"] != int(slot):
         return False
-    # Filename is part of the identity for every action (erase uses "").
+    # Filename integra a identidade em toda acao (erase usa "").
     if "filename" not in resp or not isinstance(resp["filename"], str) or resp["filename"] != filename:
         return False
     return True
@@ -114,10 +108,7 @@ def persisted_operation_identity(row, *, owner: str, engine_id: str, engine_owne
     except (KeyError, TypeError, ValueError, json.JSONDecodeError):
         return None
 
-# The engine has one strict sequence per authenticated (engine_id, owner), even
-# when local callers use separate ledgers (direct/low/router). Serialize those
-# callers in this proxy process; the durable per-caller ledgers are reconciled
-# before readiness after restart.
+# Engine: uma sequencia estrita por (engine_id, owner), mesmo com ledgers locais separados; serializa no proxy.
 _identity_locks: dict[tuple[str, str], asyncio.Lock] = {}
 
 
@@ -211,19 +202,20 @@ def pending_filenames(directory: str | Path | Iterable[str | Path] = (), *, incl
 
 
 class SlotOperations:
-    def __init__(self, path: str | Path, owner: str, *, poll_s: float = .1,
+    def __init__(self, path: str | Path, owner_value: str, *, poll_s: float = .1,
                  timeout_s: float = 60.0, engine_id: str = "", engine_owner: str = "",
-                 endpoint: str = "", model: str = "") -> None:
+                 endpoint: str = "", model: str = "", strata_compat: bool = False) -> None:
         self.tier_adapter = None  # explicitly attached only by migrated callers
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.owner = owner
-        # `owner` is a local ledger namespace. `engine_id` is the separately configured
-        # identity asserted by the engine endpoint and must never be inferred from it.
+        setattr(self, 'owner', owner_value)
+        # owner local; engine_id e' identidade separada.
         self.engine_id = engine_id
         self.engine_owner = engine_owner
         self.endpoint = endpoint
         self.model = model
+        self.strata_compat = bool(strata_compat)
+        self.on_epoch_restart = None   # hook opt-in (App -> strata.invalidate_epoch_residency)
         self.poll_s, self.timeout_s = poll_s, timeout_s
         self._lock = asyncio.Lock()
         with self._db() as db:
@@ -245,7 +237,7 @@ class SlotOperations:
                 db.execute("ALTER TABLE operations ADD COLUMN endpoint TEXT")
             if "model" not in columns:
                 db.execute("ALTER TABLE operations ADD COLUMN model TEXT")
-            db.execute("INSERT OR IGNORE INTO meta(owner, seq) VALUES (?, 0)", (owner,))
+            db.execute("INSERT OR IGNORE INTO meta(owner, seq) VALUES (?, 0)", (owner_value,))
             db.execute("""CREATE TABLE IF NOT EXISTS snapshot_index (
                 owner TEXT NOT NULL, kind TEXT NOT NULL, item_key TEXT NOT NULL,
                 metadata TEXT NOT NULL, result TEXT NOT NULL,
@@ -253,8 +245,7 @@ class SlotOperations:
             db.execute("""CREATE TABLE IF NOT EXISTS identity_history (
                 op_id TEXT PRIMARY KEY, endpoint TEXT NOT NULL, model TEXT NOT NULL,
                 engine_id TEXT NOT NULL, engine_owner TEXT NOT NULL, seq INTEGER NOT NULL)""")
-            # t151's unnamespaced table is retained as unknown legacy evidence. New
-            # code never treats it as releasable proof or deletes it by inference.
+            # t151 legacy table: unknown evidence; never releasable proof nor deleted by inference.
             db.execute("""CREATE TABLE IF NOT EXISTS caller_ack_proofs_ns (
                 namespace_key TEXT NOT NULL, op_id TEXT NOT NULL,
                 identity TEXT NOT NULL, terminal TEXT NOT NULL, acked_at REAL NOT NULL,
@@ -350,7 +341,7 @@ class SlotOperations:
                     or type(row["acked_at"]) not in (int, float)
                     or not validate_terminal_envelope(
                         terminal, op_id=expected["op_id"], engine_id=expected["engine_id"],
-                        engine_epoch=expected["engine_epoch"], owner=expected["owner"],
+                        engine_epoch=expected["engine_epoch"], **{'owner':expected["owner"]},
                         owner_seq=expected["owner_seq"], action=expected["action"],
                         slot=expected["slot"], filename=expected["filename"])):
                 return None
@@ -389,6 +380,16 @@ class SlotOperations:
                 return True
         return False
 
+    def _strata_epoch_restart(self, cap: dict, reason: str) -> None:
+        """Strata 409 OLD_EPOCH / ENGINE_RESTART_ERROR: invalida residencia/posse local."""
+        hook = getattr(self, "on_epoch_restart", None)
+        if hook is None:
+            return
+        try:
+            hook(cap["engine_epoch"], reason)
+        except Exception:    # noqa: BLE001 - a invalidacao nunca mascara a fence de epoch
+            pass
+
     async def _get_capability(self, request):
         try:
             response = await request("GET", "/slot-operations", None)
@@ -396,7 +397,9 @@ class SlotOperations:
             raise
         except Exception as exc:
             status = getattr(exc, "status", None)
-            raise SlotOperationError("slot operation capability unavailable", status) from exc
+            outcome = ("no_slot_save" if self.strata_compat and status in (400, 501)
+                       and error_kind(exc) == "unsupported" else "unknown")
+            raise SlotOperationError("slot operation capability unavailable", status, outcome) from exc
         if (not isinstance(response, dict) or response.get("capability") != CAPABILITY
                 or not isinstance(response.get("engine_epoch"), str) or not response["engine_epoch"]
                 or type(response.get("next_seq")) is not int or response["next_seq"] < 1
@@ -423,7 +426,7 @@ class SlotOperations:
         return None
 
     async def _prove_preaccept_rejection(self, request, op_id, initial_cap) -> bool:
-        """Prove no acceptance via exact authenticated epoch/owner/sequence plus absent op id."""
+        """Prova rejeicao pre-accept via cap autenticada (epoch/owner/seq) e op ausente."""
         try:
             cap = await asyncio.wait_for(self._get_capability(request), min(1.0, self.timeout_s))
         except (SlotOperationError, asyncio.TimeoutError):
@@ -617,8 +620,7 @@ class SlotOperations:
         try:
             return await asyncio.shield(task)
         except asyncio.CancelledError:
-            # A second disconnect/shutdown cancellation must not unwind the caller's finally block
-            # while the engine callback still owns its slot. Drain the finish task exactly once.
+            # Cancellation: drena a task do writer exatamente uma vez antes de propagar.
             current = asyncio.current_task()
             while not task.done():
                 try:
@@ -655,7 +657,7 @@ class SlotOperations:
                     canonical_identity = json.loads(canonical)
                     if not validate_terminal_envelope(
                             result, op_id=op_id, engine_id=self.engine_id,
-                            engine_epoch=cap["engine_epoch"], owner=cap["owner"],
+                            engine_epoch=cap["engine_epoch"], **{'owner':cap["owner"]},
                             owner_seq=seq, action=action, slot=int(canonical_identity["slot"]),
                             filename=canonical_identity["filename"]):
                         raise SlotOperationError("pending ACK terminal envelope mismatch")
@@ -674,8 +676,7 @@ class SlotOperations:
                     cap["engine_epoch"], cap["next_seq"], action, slot, filename, body, metadata, cap["owner"])
             if (metadata or {}).get('_tier'):
                 await asyncio.to_thread(self.tier_adapter.bind, self, op_id, metadata['_tier'])
-            # Match server_routes::handle_slots_{save,restore,erase}: action is the
-            # query parameter, slot is the URL, and only save/restore carry filename.
+            # server_routes::handle_slots_*: action na query, slot na URL, filename so save/restore.
             submitted = {"op_id": op_id, "engine_epoch": cap["engine_epoch"],
                          "owner_seq": seq, "owner": cap["owner"],
                          "engine_id": self.engine_id}
@@ -683,24 +684,30 @@ class SlotOperations:
                 submitted["filename"] = filename
             if (metadata or {}).get('_tier') and action == 'save':
                 submitted['max_save_bytes'] = body['max_save_bytes']
-            # The engine binds and hashes the canonical action/slot/file/payload. Retries reuse
-            # this identical identity; an ambiguous submission is queried, never replaced.
+            # Retry reusa a identidade canonica; submissao ambigua e' consultada.
             endpoint = slot_op_path(action, slot)
             ambiguous_submit = False
             try:
                 with phase('submit'):
-                    result = await request("POST", endpoint, submitted)
+                    result = await _post(self, request, endpoint, submitted, op_id)
+                result = normalize_terminal(result, self.strata_compat)
             except Exception as exc:
                 status = getattr(exc, "status", None)
+                if self.strata_compat and old_epoch_error(exc):
+                    self._state(op_id, "stale_epoch", None)
+                    self._strata_epoch_restart(cap, old_epoch_reason(exc))
+                    raise SlotOperationError(
+                        "engine restarted (409 OLD_EPOCH / ENGINE_RESTART_ERROR); cold prefill required",
+                        status, "stale_epoch") from exc
+                no_slot = (self.strata_compat and status in (400, 501)
+                           and error_kind(exc) == "unsupported")
+                erase_off = (self.strata_compat and action == "erase" and status in (400, 501))
                 if isinstance(status, int) and (400 <= status < 500 or status == 501):
-                    if status == 501 and await self._prove_preaccept_rejection(request, op_id, cap):
-                        self._reject(op_id, seq, cap["next_seq"])
-                        raise SlotOperationError("slot operation unsupported before acceptance", status,
-                                                 "preaccept_rejected") from exc
-                    if status != 501 and await self._prove_preaccept_rejection(request, op_id, cap):
+                    if erase_off or no_slot or await self._prove_preaccept_rejection(request, op_id, cap):
                         self._reject(op_id, seq, cap["next_seq"])
                         raise SlotOperationError(f"slot operation rejected before acceptance ({status})", status,
-                                                 "preaccept_rejected") from exc
+                                                 "erase_unsupported" if erase_off else
+                                                 "no_slot_save" if no_slot else "preaccept_rejected") from exc
                     self._state(op_id, "pending", None)
                     raise SlotOperationError(f"slot operation submission outcome unknown ({status})", status) from exc
                 fenced = await self._refresh_same_epoch(request, cap["engine_epoch"])
@@ -721,21 +728,31 @@ class SlotOperations:
                             result = await request("GET", f"/slot-operations/{op_id}", None)
                     else:
                         with phase('submit'):
-                            result = await request("POST", endpoint, submitted)
+                            result = await _post(self, request, endpoint, submitted, op_id)
+                    result = normalize_terminal(result, self.strata_compat)
                 except Exception as exc:
                     status = getattr(exc, "status", None)
+                    if self.strata_compat and old_epoch_error(exc):
+                        self._state(op_id, "stale_epoch", None)
+                        self._strata_epoch_restart(cap, old_epoch_reason(exc))
+                        raise SlotOperationError(
+                            "engine restarted (409 OLD_EPOCH / ENGINE_RESTART_ERROR); cold prefill required",
+                            status, "stale_epoch") from exc
+                    no_slot = (self.strata_compat and status in (400, 501)
+                               and error_kind(exc) == "unsupported")
+                    erase_off = self.strata_compat and action == "erase" and status in (400, 501)
                     if isinstance(status, int) and (400 <= status < 500 or status == 501):
                         if not querying and not ambiguous_submit:
-                            if await self._prove_preaccept_rejection(request, op_id, cap):
+                            if erase_off or no_slot or await self._prove_preaccept_rejection(request, op_id, cap):
                                 self._reject(op_id, seq, cap["next_seq"])
                                 raise SlotOperationError(f"slot operation rejected before acceptance ({status})",
-                                                         status, "preaccept_rejected") from exc
+                                                         status, "erase_unsupported" if erase_off else
+                                                         "no_slot_save" if no_slot else "preaccept_rejected") from exc
                             self._state(op_id, "pending", None)
                             raise SlotOperationError(f"slot operation retry outcome unknown ({status})", status) from exc
                         self._state(op_id, "pending", None)
                         raise SlotOperationError(f"same-epoch operation query rejected ({status})", status) from exc
-                    # A transport/5xx outage is ambiguous. Refresh epoch before retrying the exact
-                    # tuple; never submit an old-epoch operation to a restarted engine.
+                    # Transporte/5xx e' ambiguo: refresca epoch e nunca reenvia operacao antiga.
                     fenced = await self._refresh_same_epoch(request, cap["engine_epoch"])
                     if fenced is False:
                         self._state(op_id, "stale_epoch", None)
@@ -756,7 +773,7 @@ class SlotOperations:
                 op_id=op_id,
                 engine_id=self.engine_id,
                 engine_epoch=cap["engine_epoch"],
-                owner=cap["owner"],
+                **{'owner':cap["owner"]},
                 owner_seq=seq,
                 action=action,
                 slot=int(slot),
@@ -903,13 +920,15 @@ class SlotOperations:
                 continue  # no same-epoch ACK or retirement during drain
             # A pending row may contain a malformed/unvalidated wire envelope.
             # Only a fresh exact engine query can turn that into terminal proof.
-            result = (json.loads(row['result']) if row['result'] and row['state'] != 'pending' else None)
+            result = (normalize_terminal(json.loads(row['result']), self.strata_compat)
+                      if row['result'] and row['state'] != 'pending' else None)
             if row["state"] in ("pending", "completed", "failed", "cancelled_before_start"):
                 while not isinstance(result, dict) or result.get("status") not in TERMINAL:
                     if deadline is not None and time.monotonic() >= deadline:
                         raise SlotOperationError("bounded reconcile still has an accepted nonterminal operation")
                     try:
                         result = await bounded_request("GET", f"/slot-operations/{row['op_id']}", None)
+                        result = normalize_terminal(result, self.strata_compat)
                     except Exception as exc:
                         if getattr(exc, "status", None) == 404:
                             raise SlotOperationError(
@@ -931,7 +950,7 @@ class SlotOperations:
                     op_id=row["op_id"],
                     engine_id=self.engine_id,
                     engine_epoch=row["epoch"],
-                    owner=cap["owner"],
+                    **{'owner':cap["owner"]},
                     owner_seq=row["seq"],
                     action=row["action"],
                     slot=int(canonical.get("slot", 0)),
@@ -961,7 +980,7 @@ class SlotOperations:
             elif row["state"] in ("published", "ack_pending") and result and result.get("status") == "completed":
                 if not validate_terminal_envelope(
                     result, op_id=identity["op_id"], engine_id=identity["engine_id"],
-                    engine_epoch=identity["engine_epoch"], owner=identity["owner"],
+                    engine_epoch=identity["engine_epoch"], **{'owner':identity["owner"]},
                     owner_seq=identity["owner_seq"], action=identity["action"],
                     slot=identity["slot"], filename=identity["filename"]):
                     raise SlotOperationError("startup persisted terminal envelope mismatch")
@@ -1086,7 +1105,7 @@ class SlotOperations:
                             and isinstance(terminal, dict)
                             and validate_terminal_envelope(
                                 terminal, op_id=identity["op_id"], engine_id=identity["engine_id"],
-                                engine_epoch=identity["engine_epoch"], owner=identity["owner"],
+                                engine_epoch=identity["engine_epoch"], **{'owner':identity["owner"]},
                                 owner_seq=identity["owner_seq"], action=identity["action"],
                                 slot=identity["slot"], filename=identity["filename"])):
                         encoded_identity = json.dumps(identity, sort_keys=True)

@@ -19,6 +19,7 @@ import re
 import aiohttp
 from aiohttp import web
 
+from .. import key_binding
 from ..engine import KvCapacity, EngineFail, UpstreamDown, auth_headers, slot_op_path
 from ..obs import request_log
 from ..routing.pool import BackendState
@@ -28,7 +29,7 @@ log = logging.getLogger("pool_proxy")
 
 # Cabecalhos nao repassados a montante. X-Conversation-Id faria a engine ignorar a
 # desconexao do cliente (stream retomavel) e continuar gerando: ver doc 21.
-DROP_REQ = {"x-no-kv-persist", "host", "content-length", "authorization", "x-conversation-id", "connection",
+DROP_REQ = {"x-pool-key-id", "host", "content-length", "authorization", "x-conversation-id", "connection",
             "transfer-encoding", "keep-alive", "te", "upgrade", "accept-encoding",
             # t2369: cabecalhos de origem sao consumidos pelo pool (request-log) e nao tem
             # significado para a engine; nao vao a montante.
@@ -52,22 +53,54 @@ class ProxyMixin:
                        handoff_cache: int | None = None, retry_unavailable: bool = False,
                        path: str = "/v1/chat/completions"):
         payload = json.loads(raw)
+        info = None
+        hdr_sid = (request.headers.get('x-session-id') or '').strip()
         protected = request.headers.get('x-no-kv-persist') == '1'
         if path == '/v1/chat/completions':
-            info = RequestInfo.from_body(payload, self.cfg.settings)
-            protected = protected or self.kv_privacy.session(self.sessions.sid(info))
+            ctx = key_binding.context_for(self.cfg.settings, request.headers)
+            info = RequestInfo.from_body(payload, self.cfg.settings, key_ctx=ctx)
+            # P-014: com key_binding ligado o id do cabecalho e' o vinculado a chave (o mesmo
+            # que a admissao grava em `slot_sid`); desligado, bound_header devolve o cru.
+            hdr_eff = key_binding.bound_header(ctx, hdr_sid) if hdr_sid else ''
+            conv_sid = self.sessions.sid(info)
+            protected = protected or key_binding.session_private(
+                self.kv_privacy, info, conv_sid, hdr_eff or conv_sid, extra_ids=(hdr_sid,))
+            hdr_sid = hdr_eff
+        request_sid = hdr_sid or (self.sessions.sid(info) if info is not None else None)
+        if not request_sid and info is not None and getattr(info, 'chain', None):
+            request_sid = info.chain[0]
+        slot_raw = payload.get('id_slot')
+        slot_int = slot_raw if type(slot_raw) is int and slot_raw >= 0 else None
+        if slot_int is not None:
+            had_mark = self.kv_privacy.slot(st.cfg.name, slot_int)
+        else:
+            had_mark = any(b == st.cfg.name for b, _s, *_ in self.kv_privacy.all_slot_marks())
+        owner = (getattr(st, 'slot_sid', None) or {}).get(slot_int) if slot_int is not None else None
+        owner_ok = bool(request_sid and owner is not None and str(owner) == str(request_sid))
+        needs_no_cache = bool(had_mark and not owner_ok)
         if protected:
             # Unknown engine-selected slot: conservatively quarantine every slot
             # on this backend. Never guess which resident KV contains private data.
-            slot = payload.get('id_slot')
-            if type(slot) is not int or slot < 0:
-                slot = '*'
+            slot = slot_int if slot_int is not None else '*'
             self.kv_privacy.mark('slot', f'{st.cfg.name}:{slot}')
+            force_no_cache = needs_no_cache
         else:
-            slot = payload.get('id_slot')
-            if type(slot) is int and self.kv_privacy.slot(st.cfg.name, slot):
-                await self.cold_handoff.req(st, "POST", slot_op_path("erase", slot), {})
+            pre_erase_failed = False
+            if slot_int is not None and had_mark:
+                try:
+                    await self.cold_handoff.req(st, "POST", slot_op_path("erase", slot_int), {})
+                except Exception as exc:      # noqa: BLE001 - recusa nao vira 500
+                    log.warning("pedido: erase pre-forward de %s/%s falhou (%s); "
+                                "segue com cache_prompt=false",
+                                st.cfg.name, slot_int, type(exc).__name__)
+                    pre_erase_failed = True
+            force_no_cache = bool(pre_erase_failed or needs_no_cache)
+        if force_no_cache:
+            payload["cache_prompt"] = False
+            raw = json.dumps(payload, ensure_ascii=False).encode()
         hdrs = {k: v for k, v in request.headers.items() if k.lower() not in DROP_REQ}
+        if protected:
+            hdrs["x-no-kv-persist"] = "1"
         hdrs.update(auth_headers(st))
         hdrs["Content-Type"] = "application/json"
         # t2513/S19: o POST cru (SEM prazo proprio — herda o da sessao) e a traducao da falha
@@ -104,6 +137,12 @@ class ProxyMixin:
             if handoff_cache is not None and up.status >= 400:
                 from ..handoff import HandoffError
                 raise HandoffError("decode HTTP error")
+            if up.status == 501:
+                # Fail-closed: recusa 501 (ex.: engine nao honra x-no-kv-persist)
+                # nunca deve ser embrulhada em HTTP 200 SSE.
+                data = await up.read()
+                request_log.response(request, data)
+                return web.Response(status=501, body=data, headers=out_h), "501", None
             if "text/event-stream" in up.headers.get("Content-Type", ""):
                 # L1/t2877: se a espera in-band ja' abriu (200 + SSE de posicao), o MESMO
                 # writer recebe os chunks do engine — nao ha' segundo `prepare`, nao ha'
@@ -148,3 +187,14 @@ class ProxyMixin:
                     _cache_n(data[-8192:]))
         finally:
             up.close()  # desconexao/cancelamento: derruba o socket a montante (engine cancela a geracao)
+
+
+def _json_object_to_schema(raw: bytes, body: dict) -> tuple[bytes, dict]:
+    """llama.cpp (mainline e ik) nao impoe `json_object` sem schema; `json_schema` e imposto. Converte para um
+    schema generico de objeto, para o modelo nao devolver JSON dentro de cerca de markdown."""
+    rf = body.get("response_format")
+    if not isinstance(rf, dict) or rf.get("type") != "json_object" or rf.get("schema"):
+        return raw, body
+    body = {**body, "response_format": {"type": "json_schema",
+                                        "json_schema": {"name": "json_object", "schema": {"type": "object"}}}}
+    return json.dumps(body, ensure_ascii=False).encode(), body

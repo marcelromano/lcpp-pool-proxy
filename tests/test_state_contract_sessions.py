@@ -23,7 +23,7 @@ async def test_session_snapshot_pair(setup_pair,tmp_path,source_contract,target_
     try:
         entry=next(iter(p.app.sessions.entries.values()))
         before=(dict(source.slot_dirty),dict(source.slot_sid))
-        result=await p.app.sessions.restore_into(p.app.pool.states['mi50'],entry,0)
+        result=await p.app.sessions.restore_into(p.app.pool.states['backend-e'],entry,0)
         assert result==restored
         assert bool([e for e in b.events if e[0]=='restore'])==restored
         assert (dict(source.slot_dirty),dict(source.slot_sid))==before
@@ -74,9 +74,9 @@ async def test_writer_epoch_race_is_preaccept_rejected(tmp_path):
 
 async def test_35b_slot_selection_preserves_dirty_and_private():
     obj=object.__new__(Swap35)
-    obj.s=SimpleNamespace(target='mi50',router_model='35b')
-    st=SimpleNamespace(cfg=SimpleNamespace(name='mi50',np=3),slot_busy=set(),slot_dirty={0:object()})
-    obj.app=SimpleNamespace(pool=SimpleNamespace(states={'mi50':st}),
+    obj.s=SimpleNamespace(target='backend-e',router_model='35b')
+    st=SimpleNamespace(cfg=SimpleNamespace(name='backend-e',np=3),slot_busy=set(),slot_dirty={0:object()})
+    obj.app=SimpleNamespace(pool=SimpleNamespace(states={'backend-e':st}),
                             kv_privacy=SimpleNamespace(slot=lambda backend,i:i==1))
     mgr=SimpleNamespace(ctl=SimpleNamespace(slots=AsyncMock(return_value=[
         {'id':i,'is_processing':False} for i in range(3)])))

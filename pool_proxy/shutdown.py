@@ -96,6 +96,8 @@ async def stop(app) -> None:
     if hasattr(app.sessions, "stop_ttl"):
         await _passo("sessions", app.sessions.stop_ttl)
     await _passo("health", _health)
+    if getattr(app, "pd", None) is not None:
+        await _passo("pd", app.pd.stop)
     # F-298: o desligamento do D2 (retry, worker, auditoria, pre-busca) mora no ponto unico
     # de extensao (`kvtier_boot.TiersMixin.close_tiers`); aqui so' se pede.
     await _passo("tiers", app.close_tiers)

@@ -1,8 +1,4 @@
-"""Validacao da configuracao do pool-proxy (DESENHO F3).
-
-Chave desconhecida reprova; as regras por backend/placa continuam identicas as
-de `config.py` (movidas verbatim).
-"""
+"""Validacao estrita da config do pool-proxy: chave desconhecida reprova."""
 from __future__ import annotations
 
 import ipaddress
@@ -16,6 +12,8 @@ from urllib.parse import urlsplit
 import yaml
 
 from . import vaultpool as poolbudget
+from .pd_config import parse_pd
+from .ckptval import check as _c
 from .schema import (ActuatorCfg, ActuatorEngineCfg, AdmissionCfg, BackendCfg, Config,
                      EmbedCfg, EmbedOnDemandCfg,
                      Handoff35, HandoffV4Cfg, LoadSwitchCfg, ModePolicy, OnDemandCfg,
@@ -26,7 +24,7 @@ from .schema import (ActuatorCfg, ActuatorEngineCfg, AdmissionCfg, BackendCfg, C
                      VaultCfg, VaultColdCfg, VaultColdTierCfg,
                      VaultIndexCfg,
                      VaultPoolCfg, VaultRetentionCfg, VaultValueCfg, VirtSlotsCfg,
-                     HealthBridgeCfg)
+                     HealthBridgeCfg, PrivacyCfg)
 
 #: Nome seguro para host/unit do atuador (forced-command do engine-ctl, sem shell).
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9@._-]{0,127}$")
@@ -41,11 +39,7 @@ def _build(cls, data: dict[str, Any]):
 
 
 def _validate_versions(raw: Any, label: str) -> None:
-    """t2415: `state_versions_aceitos` e lista de inteiros >= 1 (vazia = so a nativa).
-
-    A lista vazia e o default e significa "vale `state_version`": a config antiga continua
-    valida byte a byte; a lista so serve para a janela de transicao (ex.: `[4, 5]`).
-    """
+    """t2415: `state_versions_aceitos` e lista de inteiros >= 1 (vazia = so a nativa)."""
     if raw is None:
         return
     if not isinstance(raw, (list, tuple)):
@@ -58,6 +52,8 @@ def _backend(d: dict[str, Any]) -> BackendCfg:
     d = dict(d)
     pol = d.pop("mode_policy", None) or {}
     b = _build(BackendCfg, d)
+    from .strata_cfg import validate_backend
+    validate_backend(b)
     if b.slot_pick not in ("proxy", "engine"):
         raise ValueError(f"backend {b.name}: slot_pick deve ser 'proxy' ou 'engine'")
     if b.permit_wait not in ("legacy", "deadline"):
@@ -381,7 +377,7 @@ def _units(raw: dict[str, Any], backends: set[str]) -> UnitsCfg:
     if type(grace) not in (int, float) or not math.isfinite(grace) or grace < 0:
         raise ValueError("units.scheduler.vault.index.orphan_grace_s deve ser >= 0 e finito")
     # t2616/C8: teto/intervalo do checkpoint pos-turno por produto. Um produto com blob grande
-    # (Inkling 131k = 2,4-4,6 GiB) sem teto enche o tmpfs compartilhado em poucos turnos.
+    # (Inkling 131k = 2,4-4,6 GiB) enche o tmpfs em poucos turnos.
     for produto, entry in dict(getattr(cfg.scheduler, "checkpoint_limits", None) or {}).items():
         if isinstance(raw_products, dict) and raw_products and produto not in raw_products:
             raise ValueError(f"units.scheduler.checkpoint_limits: produto desconhecido {produto!r}")
@@ -396,6 +392,7 @@ def _units(raw: dict[str, Any], backends: set[str]) -> UnitsCfg:
         if type(intervalo) not in (int, float) or not math.isfinite(float(intervalo)) or intervalo < 0:
             raise ValueError(f"units.scheduler.checkpoint_limits.{produto}.min_interval_s: "
                              f">= 0 e finito")
+    _c(cfg.scheduler)
 
     virt = cfg.scheduler.virtual_slots
     if virt.host_cap_bytes < 0 or virt.restore_mbps < 0 or virt.save_mbps < 0:
@@ -760,7 +757,7 @@ def _vault_cold_tiers(raw: Any) -> list[VaultColdTierCfg]:
         if not tier.dir:
             raise ValueError(f"units.scheduler.vault.cold.tiers[{i}]: `dir` obrigatorio")
         # POSIX absoluto: a config e' validada tambem numa estacao Windows (suite nos dois
-        # sistemas) e o diretorio e' do control-host.
+        # detalhe operacional removido
         if not (Path(tier.dir).is_absolute() or tier.dir.startswith("/")):
             raise ValueError(f"units.scheduler.vault.cold.tiers[{i}]: `dir` deve ser absoluto")
         if tier.dir in vistos:
@@ -884,12 +881,9 @@ def _vault_cold(raw: dict[str, Any]) -> VaultColdCfg:
         raise ValueError("units.scheduler.vault.cold.codec_recurrent deve ser none|bf16 "
                          "(recebido %r)" % (cfg.codec_recurrent,))
     cfg.codec_recurrent = recorrente
-    # t2759: `codec: none` + `codec_recurrent: bf16` e' **valido** — e' o envelope cru (codec
-    # id 0) do `coldcodec`: as linhas q8_0 do store atravessam verbatim e o envelope existe
-    # so' para levar o recorrente em bf16. A t2753 mediu 2,491x no blob do 35B (contra 1,664x
-    # do corte puro) com `Δlp` -0,073 nat, KLD p1 0,012, top-1 8/8 e ponto fixo em 1/4/16
-    # voltas. Antes da t2759 esta combinacao era recusada por falta do envelope cru.
-    # Rollback = `codec_recurrent: none` (a mesma chave).
+    # t2759: `codec: none` + `codec_recurrent: bf16` e' **valido** — envelope cru (codec id 0)
+    # do `coldcodec`: linhas q8_0 atravessam verbatim e o envelope leva o recorrente em bf16
+    # (2,491x no 35B, `Δlp` -0,073 nat, KLD p1 0,012). Rollback = `codec_recurrent: none`.
     checkpoints = str(getattr(cfg, "codec_checkpoints", "all") or "all").strip().lower()
     if checkpoints not in ("all", "last"):
         raise ValueError("units.scheduler.vault.cold.codec_checkpoints deve ser all|last "
@@ -985,7 +979,7 @@ def _vault_budget(vault: VaultCfg, settings: Settings) -> None:
         niveis = [str(t.dir).strip() for t in cold.tiers] or [str(cold.dir).strip()]
         for cold_dir in niveis:
             # POSIX absoluto (`/kvslots-cold/...`) vale tambem quando a config e' validada
-            # numa estacao Windows (a suite roda nos dois sistemas e o diretorio e' do control-host).
+            # detalhe operacional removido
             if not (Path(cold_dir).is_absolute() or cold_dir.startswith('/')):
                 raise ValueError("units.scheduler.vault.cold.dir deve ser absoluto")
             if cold_dir in {d for d in hot_dirs if d}:
@@ -1469,14 +1463,14 @@ def _traffic(cfg: UnitsCfg) -> None:
 
 def _stt_leg(profile: SttOnDemandCfg, settings: Settings, *, primary: bool,
              where: str = "stt.on_demand") -> None:
-    """Valida UMA perna de GPU do STT (t2474: a primaria e as da cadeia `backup`).
+    """Detalhes operacionais removidos da edição pública."""
 
-    A perna primaria mantem as regras da t2437..t2471 (unit propria `whisper-turbo`,
-    companheiro declarado nos setups). As pernas da cadeia podem ter nome de unit proprio
-    (ex.: `whisper-turbo-mi50` na MI50 do mi50-host), `setups: []` (o companheiro vive em
-    OUTRO CT — o 35B `amd-block-35b` nao entra nas placements desta unit) e portao de
-    placa (`probe_url`/`min_free_mib`/`max_junction_c`).
-    """
+
+
+
+
+
+
     if type(profile.enabled) is not bool:
         raise ValueError(f"{where}: enabled deve ser booleano")
     for value in (profile.ready_s, profile.inference_s, profile.idle_s):
@@ -1792,16 +1786,22 @@ def from_dict(d: dict[str, Any]) -> Config:
     if len(set(names)) != len(names):
         raise ValueError("nomes de backend duplicados")
     raw_settings = dict(d.get("settings") or {})
+    raw_privacy = raw_settings.pop("privacy", None) or {}
+    raw_pd = raw_settings.pop("pd", None) or {}
     raw_h35 = raw_settings.pop("handoff_35b", None) or {}
     raw_tj = raw_settings.pop("testjobs", None) or {}
     raw_units = raw_settings.pop("units", None) or {}
     raw_stt = raw_settings.pop("stt", None) or {}
-    # t2654: o bloco do embedder sob demanda sai do `_build` (tem validacao propria, como o
-    # `stt`, e precisa ver `units`/`testjobs`/`nontext_routes` ja' montados).
+    # t2654: embed/stt saem do `_build` (validacao propria; precisam de units/testjobs/nontext_routes).
     raw_embed = raw_settings.pop("embed", None) or {}
-    # F-106: bloco de midia tem validacao propria (precisa das unidades do pool).
+    # F-106: midia valida com as units do pool.
     raw_media = raw_settings.pop("media", None) or {}
     settings = _build(Settings, raw_settings)
+    settings.privacy = _build(PrivacyCfg, raw_privacy)
+    if (settings.privacy.key_binding not in ("off", "transition", "strict")
+            or (settings.privacy.key_binding == "strict" and not settings.client_key_env)):
+        raise ValueError("privacy.key_binding invalido ou strict sem client_key_env")
+    settings.pd = parse_pd(raw_pd, names)
     # t2423/F-095: defaults de corpo por modelo da fachada. Fail-closed nas duas pontas:
     # um alias que a fachada nao conhece (nunca chegaria na engine) e um valor nao-escalar
     # (o corpo tem de continuar JSON plano e legivel pela engine) reprovam a config.

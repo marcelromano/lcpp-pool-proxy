@@ -64,14 +64,14 @@ class FakeParkAndTransport:
         self.clock = clock
         self.save_s = save_s
         self.restore_s = restore_s
-        self.present = {"u-3090": True, "u-rx": True, "u-mi50": True}
+        self.present = {"u-3090": True, "u-rx": True, "u-backend-e": True}
         self.ready = {
-            "rtx3090-27b": True,
+            "backend-au": True,
             "rx-27b": True,
-            "amd-block-27b": True,
-            "amd-block-35b": False,
-            "rtx3090-35b": False,
-            "mi50-router": False,
+            "backend-a": True,
+            "backend-b": False,
+            "backend-bx": False,
+            "backend-u": False,
         }
         self.facts: dict[str, EndpointFacts] = {}
         self.events: list[tuple] = []
@@ -169,62 +169,62 @@ def make_scheduler_cfg(
     raw = {
         "models": ["local/pool", "qwen3.8-27b", "qwen3.6-35b"],
         "backends": [
-            {"name": "rtx3090-27b", "url": "http://127.0.0.1:8001", "np": 2, "ctx_max": 131072,
+            {"name": "backend-au", "url": "http://127.0.0.1:8001", "np": 2, "ctx_max": 131072,
              "kv_unified_ctx": 131072, "prefill_tps": 630, "decode_tps": 65,
              "engine_id": "e-3090-27", "engine_owner": "pool-proxy"},
-            {"name": "rtx3090-35b", "url": "http://127.0.0.1:8001", "np": 2, "ctx_max": 262144,
+            {"name": "backend-bx", "url": "http://127.0.0.1:8001", "np": 2, "ctx_max": 262144,
              "prefill_tps": 900, "decode_tps": 45,
              "engine_id": "e-3090-35", "engine_owner": "pool-proxy"},
             {"name": "rx-27b", "url": "http://127.0.0.1:8002", "np": 2, "ctx_max": 131072,
              "kv_unified_ctx": 131072, "prefill_tps": 700, "decode_tps": 56,
              "engine_id": "e-rx-27", "engine_owner": "pool-proxy"},
-            {"name": "amd-block-27b", "url": "http://127.0.0.1:8005", "np": 2, "ctx_max": 131072,
+            {"name": "backend-a", "url": "http://127.0.0.1:8005", "np": 2, "ctx_max": 131072,
              "kv_unified_ctx": 131072, "prefill_tps": 700, "decode_tps": 56,
              "engine_id": "e-amd-27", "engine_owner": "pool-proxy"},
-            {"name": "amd-block-35b", "url": "http://127.0.0.1:8005", "np": 2, "ctx_max": 262144,
+            {"name": "backend-b", "url": "http://127.0.0.1:8005", "np": 2, "ctx_max": 262144,
              "prefill_tps": 1256, "decode_tps": 108,
              "engine_id": "e-amd-35", "engine_owner": "pool-proxy"},
-            {"name": "mi50-router", "url": "http://127.0.0.1:8004", "router": True, "np": 2,
+            {"name": "backend-u", "url": "http://127.0.0.1:8004", "router": True, "np": 2,
              "ctx_max": 131072, "prefill_tps": 220, "decode_tps": 30,
-             "modes": {"m27": ["mi50-27b"], "m35": ["mi50-35b"]},
-             "model_engine_ids": {"mi50-27b": "c27", "mi50-35b": "c35"},
-             "model_engine_owners": {"mi50-27b": "pool-proxy", "mi50-35b": "pool-proxy"}},
+             "modes": {"m27": ["backend-h"], "m35": ["backend-l"]},
+             "model_engine_ids": {"backend-h": "c27", "backend-l": "c35"},
+             "model_engine_owners": {"backend-h": "pool-proxy", "backend-l": "pool-proxy"}},
         ],
         "settings": {
             "units": {
                 "enabled": True,
                 "default_mode": default_mode,
                 "units": {
-                    "u-3090": {"arch": "cuda", "vram_gib": 23.5, "host": "rtx3090"},
+                    "u-3090": {"arch": "cuda", "vram_gib": 23.5, "host": "backend-at"},
                     "u-rx": {"arch": "hip", "vram_gib": 19.2, "host": "rx", "thermal_gate": True},
-                    "u-mi50": {"arch": "hip", "vram_gib": 15.4, "host": "mi50", "shared": True},
+                    "u-backend-e": {"arch": "hip", "vram_gib": 15.4, "host": "backend-e", "shared": True},
                 },
                 "products": {
-                    "27b": {"ctx_min": 131072, "prefer": ["u-3090", "u-rx", "u-mi50"]},
-                    "35b": {"ctx_min": 262144, "prefer": ["u-rx", "u-3090", "u-mi50"]},
+                    "27b": {"ctx_min": 131072, "prefer": ["u-3090", "u-rx", "u-backend-e"]},
+                    "35b": {"ctx_min": 262144, "prefer": ["u-rx", "u-3090", "u-backend-e"]},
                 },
                 "modes": {
                     "M-sep": {"placements": [
-                        {"product": "27b", "backend": "rtx3090-27b", "units": ["u-3090"], "model": "mi50-27b", "ctx": 131072},
+                        {"product": "27b", "backend": "backend-au", "units": ["u-3090"], "model": "backend-h", "ctx": 131072},
                         {"product": "27b", "backend": "rx-27b", "units": ["u-rx"], "model": "qwen3.8-27b-rx", "ctx": 131072},
-                        {"product": "27b", "backend": "mi50-router", "units": ["u-mi50"], "model": "mi50-27b", "ctx": 131072},
-                        {"product": "35b", "backend": "mi50-router", "units": ["u-mi50"], "model": "mi50-35b", "ctx": 380000},
+                        {"product": "27b", "backend": "backend-u", "units": ["u-backend-e"], "model": "backend-h", "ctx": 131072},
+                        {"product": "35b", "backend": "backend-u", "units": ["u-backend-e"], "model": "backend-l", "ctx": 380000},
                     ]},
                     "S-AG": {"block": True, "placements": [
-                        {"product": "27b", "backend": "rtx3090-27b", "units": ["u-3090"], "model": "mi50-27b", "ctx": 131072},
-                        {"product": "27b", "backend": "amd-block-27b", "units": ["u-rx", "u-mi50"], "model": "qwen3.8-27b-mhip", "ctx": 131072},
+                        {"product": "27b", "backend": "backend-au", "units": ["u-3090"], "model": "backend-h", "ctx": 131072},
+                        {"product": "27b", "backend": "backend-a", "units": ["u-rx", "u-backend-e"], "model": "qwen3.8-27b-mhip", "ctx": 131072},
                     ]},
                     "S-MIX": {"block": True, "placements": [
-                        {"product": "27b", "backend": "rtx3090-27b", "units": ["u-3090"], "model": "mi50-27b", "ctx": 131072},
-                        {"product": "35b", "backend": "amd-block-35b", "units": ["u-rx", "u-mi50"], "model": "qwen3.6-35b-mhip", "ctx": 262144},
+                        {"product": "27b", "backend": "backend-au", "units": ["u-3090"], "model": "backend-h", "ctx": 131072},
+                        {"product": "35b", "backend": "backend-b", "units": ["u-rx", "u-backend-e"], "model": "qwen3.6-35b-mhip", "ctx": 262144},
                     ]},
                     "S-35N": {"block": True, "placements": [
-                        {"product": "35b", "backend": "rtx3090-35b", "units": ["u-3090"], "model": "qwen3.6-35b-3090", "ctx": 262144, "offload": True, "working_set_mib": 6144},
-                        {"product": "27b", "backend": "amd-block-27b", "units": ["u-rx", "u-mi50"], "model": "qwen3.8-27b-mhip", "ctx": 131072},
+                        {"product": "35b", "backend": "backend-bx", "units": ["u-3090"], "model": "qwen3.6-35b-3090", "ctx": 262144, "offload": True, "working_set_mib": 6144},
+                        {"product": "27b", "backend": "backend-a", "units": ["u-rx", "u-backend-e"], "model": "qwen3.8-27b-mhip", "ctx": 131072},
                     ]},
                 },
                 "admission": {"enabled": True, "mem_floor_mib": 6144, "cpu_load_max": 0.85,
-                              "sample_ttl_s": 0.0, "offload_backends": ["rtx3090-35b"]},
+                              "sample_ttl_s": 0.0, "offload_backends": ["backend-bx"]},
                 "handoff": handoff,
                 "scheduler": sched,
                 "drain_timeout_s": 5.0,
@@ -240,7 +240,7 @@ def set_v4_facts(park: FakeParkAndTransport, *, gguf_27b_3090: str = GGUF_27B,
                  amd_contract: dict | None = None) -> None:
     c_amd = dict(amd_contract or V4)
     sha_amd = sha_27b if sha_27b_amd is None else sha_27b_amd
-    park.facts["rtx3090-27b"] = EndpointFacts(
+    park.facts["backend-au"] = EndpointFacts(
         model_path=gguf_27b_3090, gguf_sha256=sha_27b, state_contract=dict(V4),
         ctx_slot=131072, np=2, cache_type_k="q8_0", cache_type_v="q4_0",
     )
@@ -248,15 +248,15 @@ def set_v4_facts(park: FakeParkAndTransport, *, gguf_27b_3090: str = GGUF_27B,
         model_path=GGUF_27B, gguf_sha256=sha_amd, state_contract=c_amd,
         ctx_slot=131072, np=2, cache_type_k="q8_0", cache_type_v="q4_0",
     )
-    park.facts["amd-block-27b"] = EndpointFacts(
+    park.facts["backend-a"] = EndpointFacts(
         model_path=GGUF_27B, gguf_sha256=sha_amd, state_contract=c_amd,
         ctx_slot=131072, np=2, cache_type_k="q8_0", cache_type_v="q4_0",
     )
-    park.facts["amd-block-35b"] = EndpointFacts(
+    park.facts["backend-b"] = EndpointFacts(
         model_path=GGUF_35B, gguf_sha256="b" * 64, state_contract=c_amd,
         ctx_slot=190000, np=2, cache_type_k="q8_0", cache_type_v="q8_0",
     )
-    park.facts["rtx3090-35b"] = EndpointFacts(
+    park.facts["backend-bx"] = EndpointFacts(
         model_path=GGUF_35B, gguf_sha256="b" * 64, state_contract=dict(V4),
         ctx_slot=190000, np=2, cache_type_k="q8_0", cache_type_v="q8_0",
     )
@@ -324,8 +324,8 @@ def make_sched(default_mode: str = "S-AG", **kw):
 
 def test_board_state_tracks_gpu_execution_and_rx_thermal_gate():
     sched, park, _clk, _m, _p = make_sched("S-AG")
-    b3090 = sched.boards["rtx3090-27b"]
-    bamd = sched.boards["amd-block-27b"]
+    b3090 = sched.boards["backend-au"]
+    bamd = sched.boards["backend-a"]
 
     assert b3090.status == BoardStatus.AVAILABLE
     assert bamd.status == BoardStatus.AVAILABLE
@@ -333,16 +333,16 @@ def test_board_state_tracks_gpu_execution_and_rx_thermal_gate():
     assert bamd.thermal.in_contract is True
 
     # Falha silenciosa de CPU (ROCR_VISIBLE_DEVICES bug: /health 200 mas engine_on_gpu=False)
-    sched.update_board_health("rtx3090-27b", BoardHealthSample(http_ok=True, engine_on_gpu=False))
+    sched.update_board_health("backend-au", BoardHealthSample(http_ok=True, engine_on_gpu=False))
     assert b3090.status == BoardStatus.ABSENT
     assert b3090.unavailable_reason() == "engine_not_on_gpu"
 
-    sched.update_board_health("rtx3090-27b", BoardHealthSample(http_ok=True, engine_on_gpu=True, vram_used_gib=18.2))
+    sched.update_board_health("backend-au", BoardHealthSample(http_ok=True, engine_on_gpu=True, vram_used_gib=18.2))
     assert b3090.status == BoardStatus.AVAILABLE
     assert b3090.vram_free_gib == pytest.approx(23.5 - 18.2, abs=0.01)
 
     # Termica RX fora do regime (cap 190 W em vez de 238 W)
-    sched.update_board_health("amd-block-27b", BoardHealthSample(
+    sched.update_board_health("backend-a", BoardHealthSample(
         http_ok=True, engine_on_gpu=True,
         thermal=ThermalState(required=True, power_cap_w=190.0, sclk_level="2", perf_level="manual"),
     ))
@@ -350,13 +350,13 @@ def test_board_state_tracks_gpu_execution_and_rx_thermal_gate():
     assert "thermal_power_cap" in (bamd.unavailable_reason() or "")
 
     # RDNA3 em repouso marca sclk_level="S" com perf_level="manual" -> valido (t2119)
-    sched.update_board_health("amd-block-27b", BoardHealthSample(
+    sched.update_board_health("backend-a", BoardHealthSample(
         http_ok=True, engine_on_gpu=True,
         thermal=ThermalState(required=True, power_cap_w=238.0, sclk_level="S", perf_level="manual"),
     ))
     assert bamd.status == BoardStatus.AVAILABLE
 
-    sched.set_board_draining("amd-block-27b", True)
+    sched.set_board_draining("backend-a", True)
     assert bamd.status == BoardStatus.DRAINING
 
 
@@ -386,15 +386,15 @@ async def test_global_queue_affinity_priority_fairness_and_backpressure():
                         "batch_max_wait_boost_s": 2.0, "migration_saturation_wait_s": 5.0},
     )
 
-    # Sessao s1 fixa na rtx3090-27b no turno 1
+    # Sessao s1 fixa na backend-au no turno 1
     l1 = await sched.submit("s1", "27b", 16384, 64, priority=Priority.INTERACTIVE)
-    assert l1.board == "rtx3090-27b"
+    assert l1.board == "backend-au"
     await sched.complete_turn(l1, 16448)
     l1.release()
 
-    # Turno 2 de s1 mantem afinidade com reuso na rtx3090-27b
+    # Turno 2 de s1 mantem afinidade com reuso na backend-au
     l1b = await sched.submit("s1", "27b", 16500, 64, priority=Priority.INTERACTIVE)
-    assert l1b.board == "rtx3090-27b"
+    assert l1b.board == "backend-au"
     assert l1b.slot == l1.slot
     assert l1b.cache_reuse_tokens == 16448
     l1b.release()
@@ -472,24 +472,24 @@ async def test_any_to_any_migration_on_saturation_drain_and_board_drop():
         "S-AG", scheduler_over={"migration_saturation_wait_s": 0.1, "checkpoint_on_turn": True}
     )
 
-    # Turno 1 de s1 na rtx3090-27b (salva checkpoint v4 no vault)
+    # Turno 1 de s1 na backend-au (salva checkpoint v4 no vault)
     l1 = await sched.submit("s1", "27b", 20000, 64)
-    assert l1.board == "rtx3090-27b"
+    assert l1.board == "backend-au"
     await sched.complete_turn(l1, 20064)
     l1.release()
 
-    # (a) Saturacao da 3090: outra sessao ocupa os 2 slots da 3090 -> s1 migra quente para amd-block-27b
+    # (a) Saturacao da 3090: outra sessao ocupa os 2 slots da 3090 -> s1 migra quente para backend-a
     b0 = await sched.submit("other-0", "27b", 8192, 32)
     b1 = await sched.submit("other-1", "27b", 8192, 32)
-    assert b0.board == "rtx3090-27b" and b1.board == "rtx3090-27b"
-    assert sched.boards["rtx3090-27b"].slots_free == 0
+    assert b0.board == "backend-au" and b1.board == "backend-au"
+    assert sched.boards["backend-au"].slots_free == 0
 
     t_sat = asyncio.create_task(sched.submit("s1", "27b", 20100, 64))
     await asyncio.sleep(0)
     assert not t_sat.done(), "aguarda briefemente antes de migrar por saturacao"
     clock.t += 0.2
     l_sat = await t_sat
-    assert l_sat.board == "amd-block-27b"
+    assert l_sat.board == "backend-a"
     assert l_sat.migrated is True
     assert l_sat.migration_result is not None
     assert l_sat.migration_result.outcome == MigrationOutcome.WARM_V4
@@ -501,12 +501,12 @@ async def test_any_to_any_migration_on_saturation_drain_and_board_drop():
     b1.release()
 
     # (b) Queda da AMD (termica RX fora de contrato) -> s1 volta para 3090 usando checkpoint v4!
-    sched.update_board_health("amd-block-27b", BoardHealthSample(
+    sched.update_board_health("backend-a", BoardHealthSample(
         http_ok=True, engine_on_gpu=True,
         thermal=ThermalState(required=True, power_cap_w=190.0, sclk_level="2", perf_level="manual"),
     ))
     l_down = await sched.submit("s1", "27b", 20200, 64)
-    assert l_down.board == "rtx3090-27b"
+    assert l_down.board == "backend-au"
     assert l_down.migrated is True
     assert l_down.migration_result.outcome == MigrationOutcome.WARM_V4
     assert l_down.migration_result.plan.trigger == MigrationTrigger.BOARD_DOWN
@@ -526,8 +526,8 @@ async def test_g4b_only_the_gguf_sha_is_a_pending_fork_compat():
 
     verdict = check_v4_compatibility(
         sched.contract_for("27b"),
-        park.facts["rtx3090-27b"],
-        park.facts["amd-block-27b"],
+        park.facts["backend-au"],
+        park.facts["backend-a"],
         16000,
     )
     assert verdict.compatible is False
@@ -546,8 +546,8 @@ async def test_g4b_path_and_v2_reading_are_not_fork_pendencies():
     set_v4_facts(park, gguf_27b_3090=GGUF_27B_3090)
     v_path = check_v4_compatibility(
         sched.contract_for("27b"),
-        park.facts["rtx3090-27b"],
-        park.facts["amd-block-27b"],
+        park.facts["backend-au"],
+        park.facts["backend-a"],
         16000,
     )
     assert v_path.compatible is False
@@ -558,8 +558,8 @@ async def test_g4b_path_and_v2_reading_are_not_fork_pendencies():
     set_v4_facts(park, amd_contract=V2)
     v_v2 = check_v4_compatibility(
         sched.contract_for("27b"),
-        park.facts["rtx3090-27b"],
-        park.facts["amd-block-27b"],
+        park.facts["backend-au"],
+        park.facts["backend-a"],
         16000,
     )
     assert v_v2.compatible is False
@@ -577,8 +577,8 @@ async def test_g4b_compatible_v4_verdict_keeps_the_mtp_draft_state():
 
     verdict = check_v4_compatibility(
         sched.contract_for("27b"),
-        park.facts["rtx3090-27b"],
-        park.facts["amd-block-27b"],
+        park.facts["backend-au"],
+        park.facts["backend-a"],
         16000,
     )
     assert verdict.compatible is True
@@ -594,20 +594,20 @@ async def test_t2136_cold_fallback_stays_explicit_on_a_real_incompatibility():
 
     # Sessao ativa na 3090 -> drena 3090 -> tenta migrar para AMD -> fallback frio EXPLICITO
     l1 = await sched.submit("s-t2136", "27b", 16000, 64)
-    assert l1.board == "rtx3090-27b"
+    assert l1.board == "backend-au"
     await sched.complete_turn(l1, 16064)
     l1.release()
 
-    sched.set_board_draining("rtx3090-27b", True)
+    sched.set_board_draining("backend-au", True)
     # Com allow_cold_fallback=False, contrato proibe prefill frio -> MigrationRejected
     with pytest.raises(MigrationRejected, match="recusada"):
         await sched.plan_migration(
-            "s-t2136", "amd-block-27b", MigrationTrigger.DRAIN, allow_cold_fallback=False,
+            "s-t2136", "backend-a", MigrationTrigger.DRAIN, allow_cold_fallback=False,
         )
 
     # Com allow_cold_fallback=True (default): migra com fallback frio explicito e sem perder sessao
     l2 = await sched.submit("s-t2136", "27b", 16100, 64)
-    assert l2.board == "amd-block-27b"
+    assert l2.board == "backend-a"
     assert l2.migrated is True
     assert l2.migration_result.outcome == MigrationOutcome.COLD_FALLBACK
     assert l2.cache_reuse_tokens == 0
@@ -625,7 +625,7 @@ async def test_setup_switch_preserves_sessions_and_rolls_back_on_error():
 
     # Sessao s_3090 residente na 3090; sessao s_amd residente no bloco AMD (27B)
     l_3090 = await sched.submit("s_3090", "27b", 16000, 32)
-    assert l_3090.board == "rtx3090-27b"
+    assert l_3090.board == "backend-au"
     await sched.complete_turn(l_3090, 16032)
     l_3090.release()
 
@@ -633,7 +633,7 @@ async def test_setup_switch_preserves_sessions_and_rolls_back_on_error():
     hold0 = await sched.submit("hold0", "27b", 8192, 32)
     hold1 = await sched.submit("hold1", "27b", 8192, 32)
     l_amd = await sched.submit("s_amd", "27b", 16000, 32)
-    assert l_amd.board == "amd-block-27b"
+    assert l_amd.board == "backend-a"
     await sched.complete_turn(l_amd, 16032)
     hold0.release()
     hold1.release()
@@ -646,28 +646,28 @@ async def test_setup_switch_preserves_sessions_and_rolls_back_on_error():
     assert await sw_task is True
 
     assert sched.setup == "S-MIX"
-    assert ("drain", "rtx3090-27b") not in park.events
-    assert ("drain", "amd-block-27b") in park.events
+    assert ("drain", "backend-au") not in park.events
+    assert ("drain", "backend-a") in park.events
     # s_amd migrou quente v4 para 3090 (sobrevivente de 27b) porque havia slot livre
-    assert sched.vault.get("s_amd").board == "rtx3090-27b"
-    assert sched.vault.get("s_3090").board == "rtx3090-27b"
+    assert sched.vault.get("s_amd").board == "backend-au"
+    assert sched.vault.get("s_3090").board == "backend-au"
 
     # Cria sessao 35B no S-MIX, depois troca S-MIX -> S-35N (duas pontas recarregam)
     l_35 = await sched.submit("s_35b", "35b", 24000, 32)
-    assert l_35.board == "amd-block-35b"
+    assert l_35.board == "backend-b"
     await sched.complete_turn(l_35, 24032)
     l_35.release()
 
     assert await sched.switch_setup("S-35N", "35b-na-3090") is True
     assert sched.setup == "S-35N"
-    # s_35b foi estacionada (park_v4) durante recarga e readmitida na rtx3090-35b com KV v4!
-    assert sched.vault.get("s_35b").board == "rtx3090-35b"
+    # s_35b foi estacionada (park_v4) durante recarga e readmitida na backend-bx com KV v4!
+    assert sched.vault.get("s_35b").board == "backend-bx"
     l_35_after = await sched.submit("s_35b", "35b", 24064, 32)
-    assert l_35_after.board == "rtx3090-35b"
+    assert l_35_after.board == "backend-bx"
     assert l_35_after.cache_reuse_tokens == 24032
     l_35_after.release()
 
     # Falha na ativacao faz rollback limpo para S-35N
-    park.fail_activate.add("amd-block-35b")
+    park.fail_activate.add("backend-b")
     assert await sched.switch_setup("S-MIX", "falha-ativacao") is False
     assert sched.setup == "S-35N"

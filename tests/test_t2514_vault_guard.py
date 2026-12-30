@@ -193,7 +193,7 @@ def test_poda_de_orfaos_respeita_dono_estrangeiro(tmp_path, caplog):
 
     cofre = tmp_path / "handoff"
     cofre.mkdir()
-    orfao = cofre / "unit-rtx3090-27b-0-producao.bin"
+    orfao = cofre / "unit-backend-bm.bin"
     orfao.write_bytes(b"x" * 128)
     sched, _park, _clock, _cfg = _make(cofre, vault={"ttl_s": 0, "max_bytes": 0})
 

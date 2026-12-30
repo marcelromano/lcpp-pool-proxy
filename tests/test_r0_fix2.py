@@ -43,7 +43,7 @@ async def _direct_v4_pair(tmp_path: Path):
     shared.mkdir()
     gguf = tmp_path / "m.gguf"
     gguf.write_bytes(b"gguf-r0-f2")
-    e1 = _V4Engine("rtx3090-27b", shared, PROFILE_3090_27B, np=2)
+    e1 = _V4Engine("backend-au", shared, PROFILE_3090_27B, np=2)
     e2 = _V4Engine("rx-27b", shared, PROFILE_3090_27B, np=2)
     await e1.start()
     await e2.start()
@@ -51,7 +51,7 @@ async def _direct_v4_pair(tmp_path: Path):
         "models": ["local/pool", "qwen3.8-27b"],
         "backends": [
             {
-                "name": "rtx3090-27b",
+                "name": "backend-au",
                 "url": e1.url,
                 "np": 2,
                 "ctx_max": 131072,
@@ -90,8 +90,8 @@ async def _direct_v4_pair(tmp_path: Path):
                 "modes": {
                     "S": {
                         "placements": [
-                            {"product": "27b", "backend": "rtx3090-27b", "units": ["u-3090"], "model": "mi50-27b", "ctx": 131072},
-                            {"product": "27b", "backend": "rx-27b", "units": ["u-rx"], "model": "qwen3.8-27b-rx7900xt", "ctx": 131072},
+                            {"product": "27b", "backend": "backend-au", "units": ["u-3090"], "model": "backend-h", "ctx": 131072},
+                            {"product": "27b", "backend": "rx-27b", "units": ["u-rx"], "model": "qwen3.8-27b-backend-cf", "ctx": 131072},
                         ]
                     }
                 },
@@ -125,13 +125,13 @@ async def test_f10_direct_engine_save_checkpoint_and_warm_v4_migration(tmp_path)
             headers=hdr,
         ) as r1:
             assert r1.status == 200, await r1.text()
-            assert r1.headers.get("X-Pool-Backend") == "rtx3090-27b"
+            assert r1.headers.get("X-Pool-Backend") == "backend-au"
 
         rec = app.scheduler.vault.get("s-f10-direct")
         assert rec is not None and rec.v4_snapshot is not None, "checkpoint v4 deve ser salvo em engine direta"
         assert len(e1.saves) >= 1
 
-        app.scheduler.set_board_draining("rtx3090-27b", True)
+        app.scheduler.set_board_draining("backend-au", True)
         async with http.post(
             url + "/v1/chat/completions",
             json={"model": "local/pool", "messages": [{"role": "user", "content": txt}]},
@@ -203,7 +203,7 @@ def test_f12_product_of_recognizes_public_and_litellm_aliases(setup_rel: str):
     cfg = cfgmod.load(str(DEPLOY_DIR / setup_rel))
     app = App(cfg)
     assert app.units is not None
-    for name in ("local/pool", "qwen3.8-27b", "task/code", "task/dense", "claude-sonnet-4-6", "batch/27b", "mi50-27b"):
+    for name in ("local/pool", "qwen3.8-27b", "task/code", "task/dense", "claude-sonnet-4-6", "batch/27b", "backend-h"):
         assert app.units.product_of(name) == "27b", f"{setup_rel}: {name!r} -> {app.units.product_of(name)!r}"
     for name in ("qwen3.6-35b", "qwen3.6-35b-mhip", "task/moe", "task/vision", "amd/active", "batch/35b", "nvidia/qwen36-3090"):
         assert app.units.product_of(name) == "35b", f"{setup_rel}: {name!r} -> {app.units.product_of(name)!r}"
@@ -244,7 +244,7 @@ def test_r1_configs_scheduler_enabled_collectors_and_mutual_exclusion(config_rel
 
     app = App(cfg)
     assert app.scheduler is not None
-    # Exclusao mutua entre :8005 (u-hip-35b / amd-block-*) e :8002 (rx-27b) refletida no modelo
+    # Exclusao mutua entre :8005 (backend-ch / amd-block-*) e :8002 (rx-27b) refletida no modelo
     # de placa. t2154/R1: o S-AG padrao da candidata passou a ser 27B na 3090 + 27B na RX solo
     # (:8002), entao o teste olha todo modo que declare um board `amd-block-*` (a exclusao e
     # calculada no build da placa a partir de TODOS os modos) em vez de so o setup padrao.

@@ -1,12 +1,12 @@
-"""Cenário 5 — handoff 3090 -> MI50 (TESTES §4.5 `handoff`).
+"""Cenário 5 — handoff 3090 -> backend-e (TESTES §4.5 `handoff`).
 
 O caminho completo do `handoff.py` real contra duas engines falsas: template +
 `/tokenize`, prefill sem decode + save do slot na origem (3090), transporte dos
-arquivos (`.bin`, `.dft`, `.ckpt`), restore + decode no destino (MI50). O que se prova:
+arquivos (`.bin`, `.dft`, `.ckpt`), restore + decode no destino (backend-e). O que se prova:
 
 * o handoff acontece (`X-Pool-Reason: handoff`) e o KV viaja: `n_saved == n_restored`
   e o save/restore custa o que o `CostModel` manda (MB/s por placa);
-* só o prefixo da 3090 é prefiliado; o decode roda na MI50 (eventos por engine);
+* só o prefixo da 3090 é prefiliado; o decode roda na backend-e (eventos por engine);
 * os arquivos de snapshot são limpos depois e nada fica reservado.
 """
 import asyncio
@@ -25,18 +25,18 @@ async def test_handoff_prefills_on_3090_and_decodes_on_mi50(tmp_path):
             {"name": "3090", "np": 1, "profile": PROFILE_3090_27B, "gguf": str(gguf),
              "handoff_model_path": str(gguf), "handoff_gguf_path": str(gguf),
              "handoff_state_format": "mainline-q8-q4", "snapshot_bytes": True},
-            {"name": "mi50", "np": 1, "profile": PROFILE_MI50_27B, "gguf": str(gguf),
+            {"name": "backend-e", "np": 1, "profile": PROFILE_MI50_27B, "gguf": str(gguf),
              "handoff_model_path": str(gguf), "handoff_gguf_path": str(gguf),
              "handoff_state_format": "mainline-q8-q4", "snapshot_bytes": True},
         ],
-        settings={"handoff_enabled": True, "handoff_source": "3090", "handoff_target": "mi50",
+        settings={"handoff_enabled": True, "handoff_source": "3090", "handoff_target": "backend-e",
                   "handoff_models": ["pool"], "handoff_min_tokens": 8,
                   "handoff_transport": "copy", "handoff_stage_overhead_s": 0.2,
                   "handoff_source_dir": str(tmp_path / "3090"),
-                  "handoff_target_dir": str(tmp_path / "mi50")},
+                  "handoff_target_dir": str(tmp_path / "backend-e")},
     )
     try:
-        source, target = rig.engines["3090"], rig.engines["mi50"]
+        source, target = rig.engines["3090"], rig.engines["backend-e"]
         # tokenizador das duas pontas concorda com o corpo do pedido (contrato do handoff)
         source.tokens = target.tokens = messages_tokens(U)
         cold = rig.app.cold_handoff
@@ -49,7 +49,7 @@ async def test_handoff_prefills_on_3090_and_decodes_on_mi50(tmp_path):
 
         status, headers, body = await rig.chat(U)
         assert status == 200, body
-        assert headers["X-Pool-Backend"] == "mi50"
+        assert headers["X-Pool-Backend"] == "backend-e"
         assert headers["X-Pool-Reason"] == "handoff"
         assert [e[0] for e in source.events] == ["template", "prefill", "save"]
         assert [e[0] for e in target.events][:2] == ["template", "restore"]
@@ -58,7 +58,7 @@ async def test_handoff_prefills_on_3090_and_decodes_on_mi50(tmp_path):
         restored = next(iter(target.restores.values()))
         assert saved["tokens"] == restored["tokens"] == len(source.tokens) - 1
         assert saved["bytes"] == restored["bytes"] > 0
-        # custo modelado: save na 3090 (400 MB/s) e restore na MI50 (60 MB/s)
+        # custo modelado: save na 3090 (400 MB/s) e restore na backend-e (60 MB/s)
         assert saved["ms"] == round(saved["bytes"] / 1e6 / 400 * 1000, 3)
         assert restored["ms"] == round(restored["bytes"] / 1e6 / 60 * 1000, 3)
         # prefill só na origem; decode só no destino
@@ -67,7 +67,7 @@ async def test_handoff_prefills_on_3090_and_decodes_on_mi50(tmp_path):
         assert rig.app.metrics.handoffs["ok"] == 1
         assert all(st.inflight == 0 and not st.handoff_busy for st in rig.app.pool.states.values())
         assert not list((tmp_path / "3090").glob("pp-handoff-*"))
-        assert not list((tmp_path / "mi50").glob("pp-handoff-*"))
+        assert not list((tmp_path / "backend-e").glob("pp-handoff-*"))
         # o tempo lógico cobre prefill + save + restore
         assert rig.clock.now() >= (saved["ms"] + restored["ms"]) / 1000
     finally:

@@ -16,7 +16,7 @@ def test_sanitized_response_and_stream_fragments():
     rl.body(request, {'model': 'local/pool', 'messages': [{'content': 'SECRET_PROMPT'}],
                       'temperature': 0.25, 'top_k': 7, 'grammar': 'SECRET_GRAMMAR',
                       'logit_bias': {'SECRET_BIAS': 1}}, ['local/pool'])
-    rl.backend(request, 'rtx3090-27b')
+    rl.backend(request, 'backend-au')
     s = rl.SSE(request)
     for chunk in (b'data: {"choices":[{"content":"SECRET_RESPONSE"}]}\n',
                   b'data: {"tim', b'ings":{"prompt_n":4,"cache_n":58,',
@@ -168,8 +168,8 @@ def test_full_queue_counts_drop(monkeypatch, clean_drops):
 def test_backend_reason_and_handoff_are_logged():
     request = {}
     rl.begin(request)
-    rl.backend(request, 'mi50-router', reason='affinity', handoff='ok')
+    rl.backend(request, 'backend-u', reason='affinity', handoff='ok')
     rec = request[rl.REQLOG_KEY]
-    assert rec['backend'] == 'mi50-router'
+    assert rec['backend'] == 'backend-u'
     assert rec['reason'] == 'affinity'
     assert rec['handoff'] == 'ok'

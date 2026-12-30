@@ -11,8 +11,8 @@ from pool_proxy.scheduler import GlobalScheduler
 from pool_proxy.units import ActuationUncertain, UnitRouter
 from test_f870_modular import live_cfg  # noqa: F401
 
-Q4 = {"amd-block-q4", "rtx3090-q4"}
-MIXED = {"amd-block-35b", "rtx3090-q4"}
+Q4 = {"backend-d", "backend-cd"}
+MIXED = {"backend-b", "backend-cd"}
 
 
 class Park(FakePark):
@@ -65,7 +65,7 @@ def actions(park):
 async def test_demand_swaps_only_amd_then_returns_by_idle(live_cfg):
     sch, park, clock = make(live_cfg)
     assert sch.setup == "S-Q4"
-    kept = sch.boards["rtx3090-q4"]
+    kept = sch.boards["backend-cd"]
     demand_35(sch, clock)
     # Do not dispatch the synthetic queue record; the production transaction still
     # runs drain, per-unit actuation, board publication and updates the setup identity.
@@ -73,8 +73,8 @@ async def test_demand_swaps_only_amd_then_returns_by_idle(live_cfg):
     p = await sch.modular.tick()
     assert p.named is None and p.reason == "demand"
     assert sch.setup.startswith("modular:") and set(sch.boards) == MIXED
-    assert sch.boards["rtx3090-q4"] is kept
-    assert actions(park) == [("deactivate", "amd-block-q4"), ("activate", "amd-block-35b")]
+    assert sch.boards["backend-cd"] is kept
+    assert actions(park) == [("deactivate", "backend-d"), ("activate", "backend-b")]
     sch.queue.clear()
     idle = sch.modular.cfg.slots["par"].idle_s
     await clock.sleep(idle - 1)
@@ -82,8 +82,8 @@ async def test_demand_swaps_only_amd_then_returns_by_idle(live_cfg):
     await clock.sleep(5)
     p = await sch.modular.tick()
     assert p.reason == "idle_base" and sch.setup == "S-Q4"
-    assert set(sch.boards) == Q4 and sch.boards["rtx3090-q4"] is kept
-    assert actions(park)[2:] == [("deactivate", "amd-block-35b"), ("activate", "amd-block-q4")]
+    assert set(sch.boards) == Q4 and sch.boards["backend-cd"] is kept
+    assert actions(park)[2:] == [("deactivate", "backend-b"), ("activate", "backend-d")]
     assert sch.modular.snapshot()["non_base_age_s"] is None
 
 
@@ -95,10 +95,10 @@ async def test_slot_failure_never_publishes_or_rolls_back(live_cfg, failure):
     p = await sch.modular.tick()
     assert "physical_state_unknown" in p.held
     assert sch.setup == "S-Q4" and set(sch.boards) == Q4
-    assert actions(park) == [("deactivate", "amd-block-q4")]
+    assert actions(park) == [("deactivate", "backend-d")]
     await clock.sleep(10)
     await sch.modular.tick()
-    assert actions(park) == [("deactivate", "amd-block-q4")]
+    assert actions(park) == [("deactivate", "backend-d")]
 
 
 async def test_flag_off_retains_named_only_behavior(live_cfg):
@@ -111,7 +111,7 @@ async def test_flag_off_retains_named_only_behavior(live_cfg):
 
 async def test_boot_mixed_idle_waits_for_fence(live_cfg, monkeypatch):
     sch, park, clock = make(live_cfg, running=MIXED)
-    fenced = {"u-mi50"}
+    fenced = {"u-backend-e"}
     monkeypatch.setattr(sch.gpu_windows, "blocked", lambda units: bool(fenced.intersection(units)))
     await sch.modular.tick()
     await clock.sleep(1000)
@@ -133,7 +133,7 @@ def test_base_is_configurable(live_cfg):
 
 async def test_unexpected_physical_occupant_refuses_before_any_stop(live_cfg):
     sch, park, clock = make(live_cfg)
-    park.ready["mi50-inkling"] = True
+    park.ready["backend-t"] = True
     demand_35(sch, clock)
     p = await sch.modular.tick()
     assert "physical_state_unknown" in p.held and sch.actuation_uncertain
@@ -145,8 +145,8 @@ def test_excluded_media_and_physical_overlap_never_resolve(live_cfg):
     from pool_proxy.scheduler.modular_slots import target_placements
 
     sch, _, _ = make(live_cfg)
-    for target in ({"3090": "comfyui-3090", "par": "amd-block-35b"},
-                   {"mi50": "mi50-inkling", "par": "amd-block-35b"},
-                   {"3090": "rtx3090-inkling", "rx": "rx-inkling", "mi50": "mi50-inkling"}):
+    for target in ({"3090": "comfyui-3090", "par": "backend-b"},
+                   {"backend-e": "backend-t", "par": "backend-b"},
+                   {"3090": "backend-ca", "rx": "rx-inkling", "backend-e": "backend-t"}):
         assert target_placements(sch.units_cfg, sch.modular.cfg,
                                  Plan(target=target, current={})) is None

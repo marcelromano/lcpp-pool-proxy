@@ -7,7 +7,7 @@ campo novo/renomeado na ponte so' aparecia em producao. Aqui o JSON do fixture e
 
 * importa `containers/{amd,nvidia}/health-bridge/health_bridge.py` (os dois se chamam
   `health_bridge`, entao entram por caminho, com nomes distintos);
-* injeta hardware FALSO (sysfs da RX, `/proc`, `systemd`, `nvidia-smi`, journal) — o mesmo
+* injeta hardware FALSO (sysfs da RX, `/proc`, `systemd`, `backend-ao`, journal) — o mesmo
   caminho que os testes das pontes usam, nada de GPU/CT/rede;
 * sobe o snapshot no **mesmo** handler HTTP da ponte (`make_handler`) numa porta efemera;
 * faz `GET /health` e grava o corpo da resposta. Ou seja: o fixture e' literalmente o que a
@@ -17,7 +17,7 @@ Uso (de `containers/pool-proxy`, com o `.venv` do repo):
 
     ../../.venv/Scripts/python.exe tests/fixtures/bridge-health/gen_fixtures.py
 
-Escreve/atualiza `rx-amd.json`, `rtx3090-nvidia.json` e `MANIFEST.json` nesta pasta.
+Escreve/atualiza `rx-amd.json`, `backend-cc.json` e `MANIFEST.json` nesta pasta.
 O teste `tests/test_t2413_bridge_contract.py` consome os JSONs e **reprova** se eles
 estiverem fora do formato (inclusive se `MANIFEST.json` nao bater com o sha256 do arquivo).
 """
@@ -71,8 +71,8 @@ def uname_fixo(nodename: str):
     with mock.patch.object(os, "uname", create=True, new=lambda: fake):
         yield
 
-#: Linha real de `nvidia-smi --query-gpu=...` do rtx3090-host (2026-11-22, engine ociosa), ordem de
-#: `nvidia_health_bridge.GPU_FIELDS`.
+#: Linha real de `backend-ao --query-gpu=...` do backend-bz (2026-11-22, engine ociosa), ordem de
+#: `backend-aq.GPU_FIELDS`.
 NV_GPU_ROW = (
     "0, NVIDIA GeForce RTX 3090, GPU-63063a5a-39b7-6276-8837-53730aefc19d, "
     "00000000:04:00.0, 580.178.04, 52, 26.36, 270.00, 400.00, 270.00, 24576, 19867, 0, "
@@ -204,9 +204,9 @@ def build_amd(tmp: Path) -> dict:
         proc_root=str(proc),
         min_vram_gib=0.5,
         cache_ms=0,
-        # t2527: a placa VIZINHA (t2474, bloco `mi50`) so' entra no `/health` quando o sysfs
+        # t2527: a placa VIZINHA (t2474, bloco `backend-e`) so' entra no `/health` quando o sysfs
         # dela existe — e no control-host (control-plane) o `/sys` do host e' visivel, entao o fixture
-        # ganhava um bloco `mi50` que o JSON versionado nao tem e o teste reprovava. Mesma
+        # ganhava um bloco `backend-e` que o JSON versionado nao tem e o teste reprovava. Mesma
         # regra do resto do gerador: hardware e' INJETADO, nunca lido da maquina.
         mi50_enabled=False,
     )
@@ -237,7 +237,7 @@ def build_amd(tmp: Path) -> dict:
 def build_nvidia(tmp: Path) -> dict:
     hb = load_bridge(NVB / "health_bridge.py", "health_bridge_nvidia")
     proc = make_proc(tmp / "proc", [
-        {"pid": 64094, "port": 8001, "unit": "nvidia-ik"},
+        {"pid": 64094, "port": 8001, "unit": "backend-ae"},
     ])
     cfg = hb.BridgeConfig(
         expected_uuid=UUID_3090,
@@ -257,7 +257,7 @@ def build_nvidia(tmp: Path) -> dict:
             "error": "ConnectionRefusedError"}
 
     def gpu_fn() -> dict:
-        # `nvidia-smi --query-gpu` real do rtx3090-host (linha de 2026-11-22), sem chamar o binario.
+        # `backend-ao --query-gpu` real do backend-bz (linha de 2026-11-22), sem chamar o binario.
         class _Cmd:
             returncode = 0
             stderr = ""
@@ -273,7 +273,7 @@ def build_nvidia(tmp: Path) -> dict:
     def build() -> dict:
         return hb.build_snapshot(
             cfg,
-            unit_state_fn=lambda unit: active if unit == "nvidia-ik" else inactive,
+            unit_state_fn=lambda unit: active if unit == "backend-ae" else inactive,
             health_fn=lambda port: healthy if port == 8001 else down,
             journal_hub=hub,
             gpu_fn=gpu_fn,
@@ -302,11 +302,11 @@ def main() -> int:
     manifest = {
         "gerado_por": "tests/fixtures/bridge-health/gen_fixtures.py",
         "origem": "GET /health do handler real de cada ponte, hardware falso (sysfs/proc/"
-                  "systemd/nvidia-smi/journal injetados)",
+                  "systemd/backend-ao/journal injetados)",
         "ts": NOW,
         "arquivos": {},
     }
-    for name, payload in (("rx-amd.json", amd), ("rtx3090-nvidia.json", nvidia)):
+    for name, payload in (("rx-amd.json", amd), ("backend-cc.json", nvidia)):
         digest = dump(name, payload)
         manifest["arquivos"][name] = {
             "sha256": digest,

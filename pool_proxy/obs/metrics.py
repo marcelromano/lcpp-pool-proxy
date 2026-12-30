@@ -6,29 +6,21 @@ from collections import defaultdict, deque
 from dataclasses import dataclass
 
 from .fences import FenceTracker
+from .checkpoint_metrics import CheckpointMetricsMixin
+from .pd_metrics import PdMetricsMixin
 
 BUCKETS = (0.5, 1, 2, 5, 10, 20, 30, 60, 120, 300, float("inf"))
 
-#: t2487: definicao OPERACIONAL de flapping de setup (a mesma do alerta): mais de
-#: `SETUP_FLAP_MAX` trocas concluidas em `SETUP_FLAP_WINDOW_S` = o parque esta' pagando troca
-#: cara repetida. 2 em 15 min e' um par de ida e volta (aceitavel); a 3a e' flapping.
+#: t2487: flapping de setup = mais de `SETUP_FLAP_MAX` trocas em `SETUP_FLAP_WINDOW_S` (2 em 15 min e' ida e volta; 3a e' flapping).
 SETUP_FLAP_WINDOW_S = 900.0
 SETUP_FLAP_MAX = 2
-#: F-240/t2514: baldes do custo da troca de setup (segundos). A troca medida em 29/11 levou
-#: 74-118 s (t2487 §1.1) e os `wait_s`/`min_dwell_s` da config sao escritos nessas ordens de
-#: grandeza: os baldes cobrem desde a troca trivial (~1 s, so' a 3090 muda) ate a patologica.
+#: F-240/t2514: baldes do custo da troca de setup (s): da trivial (~1 s) ate' a patologica.
 SETUP_SWITCH_SECONDS_BUCKETS = (1.0, 5.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0)
 
-#: L5/t2875: teto de idade de uma amostra de PLACA (ponte de saude) antes dos gauges
-#: `pool_gpu_*` sumirem do expositor. Zero e' um valor LEGITIMO de potencia e de VRAM livre:
-#: amostra vencida e' AUSENCIA, nunca `0`. O valor espelha `DEFAULT_BRIDGE_ABSENT_HOLD_S`
-#: (45 s, `config/schema.py`) e so' vale quando o coletor nao declara o proprio teto (ponte
-#: com `absent_hold_s = 0`, histerese desligada).
+#: L5/t2875: idade maxima de amostra de placa; vencida e' ausencia (nunca `0`).
 GPU_SAMPLE_MAX_AGE_S = 45.0
 
-#: L1/t2877: baldes da espera in-band (segundos com o cliente recebendo chunks antes da
-#: admissao). Cobrem desde o caso trivial (2 s) ate' a troca de setup medida (`t2862`: 62,6 s) e
-#: o pior caso do `interactive_timeout_s` (240 s). `+Inf` fecha a contagem.
+#: L1/t2877: baldes da espera in-band (s) ate' o pior `interactive_timeout_s`; `+Inf` fecha.
 WAIT_STREAM_BUCKETS = (2.0, 5.0, 10.0, 20.0, 30.0, 60.0, 120.0, 300.0)
 
 GIB = 1024 ** 3
@@ -127,7 +119,7 @@ class GpuSample:
     power_w: float | None = None
 
 
-class Metrics:
+class Metrics(CheckpointMetricsMixin, PdMetricsMixin):
     def __init__(self, *, clock=None, gpu_gauges: bool = True) -> None:
         # L5/t2875: gauges de placa/energia no `/metrics`. Kill switch
         # `settings.metrics_gpu_gauges` (default ON depois do gate); desligado, o coletor nao
@@ -168,6 +160,7 @@ class Metrics:
         self.switch_count: dict[str, int] = defaultdict(int)
         self.switch_fail: dict[tuple[str, str], int] = defaultdict(int)
         self.slot_ops: dict[tuple[str, str, str], int] = defaultdict(int)
+        self.erase_unsupported_total: dict[str, int] = defaultdict(int)
         self.handoffs: dict[str, int] = defaultdict(int)
         self.stage_sum: dict[str, float] = defaultdict(float)
         self.stage_count: dict[str, int] = defaultdict(int)
@@ -297,13 +290,9 @@ class Metrics:
         # de volta. Nome proprio: mudar o label de `scheduler_vault_evictions` quebraria o
         # contrato/dashboards da t2155.
         self.scheduler_vault_transfers: dict[tuple[str, str], int] = defaultdict(int)
-        # t2509 #1 (sugestao #1 da t2501): cada TENTATIVA de save de snapshot residente,
-        # por resultado e motivo: `ok`, `refused` com o motivo (`engine` = a engine recusou
-        # o POST de save — o `save_recusado` do journal —, `no_space` = a guarda do tmpfs,
-        # `envelope` = operacao terminal sem `completed`, `transport` = erro de transporte,
-        # `precheck` = recusa antes de chamar a engine). Em 30/11 18:21 o 503 so' era
-        # diagnosticavel pelo journal do 27B/35B; agora a recusa tem serie propria e o
-        # `/stats.scheduler.vault.saves` mostra a mesma contagem por motivo.
+        # t2509 #1: tentativa de save de snapshot residente por resultado/motivo (`ok`,
+        # `refused` com `engine|no_space|envelope|transport|precheck`); mesma contagem no
+        # `/stats.scheduler.vault.saves`.
         self.scheduler_vault_saves: dict[tuple[str, str], int] = defaultdict(int)
         #: F-415/t2519#8: `pool_kv_lost_total{reason}` — o KV PERDIDO (nao a tentativa) por
         #: motivo, numa serie so'. Alimentado em dois pontos, os dois de perda real: a recusa
@@ -405,6 +394,9 @@ class Metrics:
 
     def slot_op(self, backend: str, op: str, result: str) -> None:
         self.slot_ops[(backend, op, result)] += 1
+
+    def erase_unsupported(self, backend: str) -> None:
+        self.erase_unsupported_total[backend] += 1
 
     def loading_sample(self, backend: str, expired: bool = False) -> None:
         """Uma amostra de saude lida como CARGA (`503 Loading model`, t2869).
@@ -580,6 +572,7 @@ class Metrics:
             # L1/t2877: as esperas in-band fechadas por resultado sobrevivem ao restart (o
             # `erro_apos_200` e' auditoria: um deploy no meio nao pode zerar a contagem).
             "wait_stream": dict(sorted(self.wait_streams.items())),
+            **self._checkpoint_counters_payload(),
         }
 
     def restore_counters(self, data: dict | None) -> int:
@@ -749,6 +742,7 @@ class Metrics:
             if n > 0:
                 self.http_requests[(str(route), str(status))] += n
                 restored += 1
+        restored += self._restore_checkpoint_counters(data)
         return restored
 
     # -- t2098/R7: router de unidade ----------------------------------
@@ -1410,6 +1404,10 @@ class Metrics:
             o.append("# TYPE pool_mode_switching gauge")
             for b, (_m, sw, _br) in sorted(self.modes.items()):
                 o.append(f"pool_mode_switching{_lbl(backend=b)} {1 if sw else 0}")
+        if self.erase_unsupported_total:
+            o.append("# TYPE pool_erase_unsupported_total counter")
+            for b, v in sorted(self.erase_unsupported_total.items()):
+                o.append(f"pool_erase_unsupported_total{_lbl(backend=b)} {v}")
         if self.unit_save:
             o.append("# HELP pool_unit_save_total Como o `save()` da unidade chegou aos tokens "
                      "(derived_kv_capacity = slot restaurado sem tarefa; t2395/t2401).")
@@ -1948,4 +1946,6 @@ class Metrics:
             o.append(f"pool_canary_exercises_total {int(exp.get('exercises') or 0)}")
             o.append("# TYPE pool_canary_threshold_seconds gauge")
             o.append(f"pool_canary_threshold_seconds {float(exp.get('threshold_s') or 0.0):.3f}")
+        o.extend(self._pd_metrics_render())
+        o.extend(self._checkpoint_metrics_render())
         return "\n".join(o) + "\n"

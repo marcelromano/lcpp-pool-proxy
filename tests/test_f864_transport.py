@@ -34,7 +34,7 @@ async def test_open_scope_only_snapshots_both_actuators(scheduler, monkeypatch):
 
     monkeypatch.setattr(asyncio, 'create_subprocess_exec', spawn)
     with pytest.raises(ValueError):
-        await open_scope(scheduler, {'u-rx': 'amd', 'u-mi50': 'mi50'})
+        await open_scope(scheduler, {'u-rx': 'amd', 'u-backend-e': 'backend-e'})
     assert not calls
     scope = await open_scope(scheduler, {'u-3090': 'nv', 'u-rx': 'amd'})
     assert calls == [('ssh', 'u-3090', 'f864', 'nv', 'snapshot'),

@@ -24,7 +24,8 @@ from .http.endpoints import EndpointsMixin
 # e testes/bench importam deles ali (a superficie publica nao se move num refactor).
 from .engine import EngineClient, Timeouts
 from .engine import auth_headers as _auth  # noqa: F401 - reexport historico do `pool_proxy.app`
-from .http.proxy import DROP_REQ, INFO_KEY, KvCapacity, ProxyMixin, UpstreamDown  # noqa: F401
+from .http.proxy import (DROP_REQ, INFO_KEY, KvCapacity, ProxyMixin, UpstreamDown,
+                        _json_object_to_schema)  # noqa: F401
 from .http.routes import RoutesMixin
 from .http.setup import SetupMixin
 from .http.vault import VaultPurgeEndpointMixin
@@ -47,16 +48,6 @@ from .sidecars import sidecar_fence
 
 log = logging.getLogger("pool_proxy")
 
-
-def _json_object_to_schema(raw: bytes, body: dict) -> tuple[bytes, dict]:
-    """llama.cpp (mainline e ik) nao impoe `json_object` sem schema; `json_schema` e imposto. Converte para um
-    schema generico de objeto, para o modelo nao devolver JSON dentro de cerca de markdown."""
-    rf = body.get("response_format")
-    if not isinstance(rf, dict) or rf.get("type") != "json_object" or rf.get("schema"):
-        return raw, body
-    body = {**body, "response_format": {"type": "json_schema",
-                                        "json_schema": {"name": "json_object", "schema": {"type": "object"}}}}
-    return json.dumps(body, ensure_ascii=False).encode(), body
 
 class App(TiersMixin, ProxyMixin, DirtyMixin, LowBandMixin, HealthSampleMixin,
           WaitStreamMixin, AdmissionMixin, SetupMixin, DrainMixin, PlanMixin, RoutesMixin,
@@ -132,7 +123,7 @@ class App(TiersMixin, ProxyMixin, DirtyMixin, LowBandMixin, HealthSampleMixin,
         self.startup: dict = {}
         self.modes: dict[str, ModeManager] = {}
         self._started = False
-        # t2098/R7: router de unidade (parque 3090 + RX + MI50). Inerte sem
+        # t2098/R7: router de unidade (parque 3090 + RX + backend-e). Inerte sem
         # `settings.units.enabled`: nenhuma task, nenhum filtro, nenhuma leitura de host.
         self.units = None
         self.scheduler = None
@@ -157,7 +148,7 @@ class App(TiersMixin, ProxyMixin, DirtyMixin, LowBandMixin, HealthSampleMixin,
                                                  or bridges):
                     # Coletores locais (sysfs da RX / log+VRAM das engines): valem quando o
                     # pool roda na propria maquina da GPU e, na ponte R1a, como fallback dos
-                    # backends que ela nao cobre (ex.: 3090 do rtx3090-host).
+                    # backends que ela nao cobre (ex.: 3090 do backend-bz).
                     gpu_col = EngineGpuLogVramCollector(
                         sc.gpu_log_paths, min_vram_gib=sc.gpu_vram_min_gib,
                     ) if sc.gpu_log_paths else None
@@ -171,7 +162,7 @@ class App(TiersMixin, ProxyMixin, DirtyMixin, LowBandMixin, HealthSampleMixin,
                         gpu_collector=gpu_col, rx_collector=rx_col,
                     ) if (gpu_col or rx_col) else None
                     if bridges:
-                        # R1c: uma ou varias pontes (rx-host :8010 + rtx3090-host :8011). Com uma
+                        # R1c: uma ou varias pontes (rx-host :8010 + backend-bz :8011). Com uma
                         # so continua sendo o `HttpHealthCollector` da t2151; com varias,
                         # cada backend vai para a ponte que o publica.
                         for br in bridges:
@@ -231,7 +222,8 @@ class App(TiersMixin, ProxyMixin, DirtyMixin, LowBandMixin, HealthSampleMixin,
                         ledger_dir=st.cfg.slotops_ledger_dir, engine_ids=st.cfg.model_engine_ids,
                         engine_owners=st.cfg.model_engine_owners, ledger_namespace=st.cfg.name,
                         snapshot_dir=self.cfg.settings.handoff_target_dir,
-                        kv_privacy=self.kv_privacy)
+                        kv_privacy=self.kv_privacy,
+                        strata_compat=bool(getattr(st.cfg, "slotops_strata_compat", False)))
 
         def health(ok: bool) -> None:
             if ok:
@@ -251,6 +243,10 @@ class App(TiersMixin, ProxyMixin, DirtyMixin, LowBandMixin, HealthSampleMixin,
         # t2421: a atribuicao do 401 no save/restore dos modos usa a epoch ja' conhecida da ponta
         # (mesma fonte do `endpoint_facts`), sem acoplar o ModeManager ao pool.
         manager.engine_epoch = lambda: getattr(st, "engine_epoch", None)
+        from . import strata
+        ctl.on_epoch_restart = (
+            lambda old_epoch, reason: strata.invalidate_epoch_residency(
+                self, st.cfg.name, reason, old_epoch=old_epoch))
         return manager
 
     def _probe_states(self) -> list[BackendState]:
@@ -424,16 +420,15 @@ class App(TiersMixin, ProxyMixin, DirtyMixin, LowBandMixin, HealthSampleMixin,
     async def _start_step_vault(self):
         """t2503/F-298: recupera o indice duravel do cofre e confere o orcamento do tmpfs.
 
-        Antes desta etapa nada podia recuperar as sessoes: o indice do cofre e' em memoria
-        e o `prune_orphan_snapshots` (60 s depois do boot) apagava os `unit-*.bin` de um
-        processo anterior — 88 snapshots em 7 dias (t2501 §1.2). A recuperacao roda em
-        thread (sqlite/`stat` do tmpfs) e nunca impede a subida; sem a flag e' no-op.
+        Sem esta etapa o `prune_orphan_snapshots` apagava os `unit-*.bin` de um processo
+        anterior (t2501 §1.2). Roda em thread, nunca impede a subida; sem a flag e' no-op.
         """
         scheduler = self.scheduler
         if scheduler is None:
             return
         try:
-            restored = await asyncio.to_thread(scheduler.recover_vault_index)
+            restored = await asyncio.to_thread(scheduler.recover_vault_index,
+                                               self.kv_privacy.session)
         except Exception:                 # noqa: BLE001 - observacao, nao bloqueio de boot
             log.exception("scheduler: recuperacao do indice duravel do cofre falhou; "
                           "poda de orfaos fica no comportamento anterior")
@@ -545,7 +540,8 @@ class App(TiersMixin, ProxyMixin, DirtyMixin, LowBandMixin, HealthSampleMixin,
         # (`timings.prompt_ms` dos turnos marcados por `request_log.cold`).
         _rlog.set_response_observer(
             lambda rec: (self.metrics._safe(self.metrics.draft_observe, rec),
-                         self.metrics._safe(self.metrics.cold_paid_observe, rec)))
+                         self.metrics._safe(self.metrics.cold_paid_observe, rec),
+                         self.scheduler is not None and self.scheduler.econ.observe_record(rec)))
 
     async def _start_step_testjobs(self):
         if self.testjobs is not None:
@@ -785,6 +781,10 @@ class App(TiersMixin, ProxyMixin, DirtyMixin, LowBandMixin, HealthSampleMixin,
             log.exception("counters: inicio do retrato periodico falhou")
 
     async def chat(self, request: web.Request) -> web.StreamResponse:
+        ctx = self._key_context(request)
+        if ctx.mode == "strict" and not ctx.scope:
+            return web.json_response({"error": {"message": "x-pool-key-id obrigatorio"}}, status=400, headers={"X-Pool-Reason": "key_binding"})
+        hdr_sid = await self._purge_private_early(request, ctx)     # P-010
         if not self._started or (getattr(self, 'tier_worker', None) and self.tier_worker.last_error):
             return web.json_response({"error": {"message": "Service unavailable: startup/tier reconciliation required"}},
                                      status=503, headers={"Retry-After": "5",
@@ -811,19 +811,16 @@ class App(TiersMixin, ProxyMixin, DirtyMixin, LowBandMixin, HealthSampleMixin,
         self.metrics._safe(self.metrics.request_n_observe, "/v1/chat/completions", body.get("n"))
         raw, body = _json_object_to_schema(raw, body)
         raw, body = self._normalize_schemas(request, raw, body)
-        info = RequestInfo.from_body(body, self.cfg.settings)
+        info = RequestInfo.from_body(body, self.cfg.settings, key_ctx=ctx)
         request[INFO_KEY] = info      # t2369: prefixo medido no roteamento vai ao request-log
         # t2401 item 1: `sid` + `slot_state` em cada linha do request-log. A residencia
         # virtual (`vram|host|absent`) e' lida NA HORA DA ADMISSAO, antes de o scheduler
         # despejar/restaurar — e' o estado que explica o que aconteceu com o KV da sessao.
-        sid = (request.headers.get("x-session-id") or "").strip() or self.sessions.sid(info)
+        sid = hdr_sid or self.sessions.sid(info)
         request_log.session(request, sid)
         request_log.slot_state(request, self._virtual_residency(sid))
-        info.no_kv_persist = (request.headers.get('x-no-kv-persist') == '1' or
-                              self.kv_privacy.session(self.sessions.sid(info)))
-        if info.no_kv_persist:
-            # Sticky per session: later unmarked turns may still contain this KV.
-            self.kv_privacy.mark('session', self.sessions.sid(info))
+        # Sticky per session: later unmarked turns may still contain this KV.
+        info.no_kv_persist = self._note_private(request, sid, self.sessions.sid(info), info=info)
         ticket = self.contention.postsaves.priority(info)
         request[PRIORITY_KEY] = ticket
         try:

@@ -12,7 +12,7 @@ Regras que valem mais que a feature
 * comando so executa se estiver dentro de ``job_root``, for regular, de root (ou do proprio
   usuario do pool) e **nao gravavel** por grupo/outros — o endpoint executa comando, o allowlist
   e a diferenca entre uma ferramenta e um buraco;
-* o job recebe um ambiente minimo (PATHPERSONAL_PATH_REDACTED): as chaves do pool em ``/etc/example/env-01.conf``
+* o job recebe um ambiente minimo (PATH${HOME}/public-test): as chaves do pool em ``/etc/example/env-01.conf``
   nunca chegam ao comando;
 * job de GPU exige a placa **cedida com a engine de producao parada** (``require_engine_stopped``);
   o pool nao para engine de outro LXC, entao aqui um job de GPU fica na fila com ``engine-up``.
@@ -198,7 +198,7 @@ def validate_command(cmd: tuple[str, ...] | list[str], job_root: str) -> list[st
 def validate_remote_command(cmd: tuple[str, ...] | list[str], job_root: str) -> list[str]:
     """Allowlist de comando para job de GPU: caminho sob o job_root **do CT da placa**.
 
-    O pool nao ve o filesystem do mi50-host/rtx3090-host: aqui se valida o formato (absoluto, normalizado e
+    O pool nao ve o filesystem do backend-r/backend-bz: aqui se valida o formato (absoluto, normalizado e
     dentro da raiz); existencia, dono e bits sao conferidos pelo proprio executor, no CT, com a
     mesma regra (`validate_command` la). Duas conferencias, uma regra.
     """
@@ -243,7 +243,7 @@ class TestJobsRuntime:
         self._kill_seen = False
         self._started = False
         self._cgroup_ok: bool | None = None   # None = nao sondado
-        # t1767: um cliente por placa com executor (mi50-host/rtx3090-host). A chave e a MESMA do testjob.
+        # t1767: um cliente por placa com executor (backend-r/backend-bz). A chave e a MESMA do testjob.
         self.executors: dict[str, ExecutorClient] = {
             name: ExecutorClient(b.executor_url, self.token, cfg.header, b.executor_timeout_s)
             for name, b in cfg.boards.items() if b.executor_url}

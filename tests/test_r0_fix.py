@@ -513,7 +513,7 @@ async def test_f4_single_mode_owner_between_unit_router_and_scheduler():
     park = FakeParkAndTransport(clock)
     cfg = make_scheduler_cfg()
     router = UnitRouter(cfg.settings.units, park, metrics=None, clock=clock.now)
-    router.sync(running={"rtx3090-27b", "amd-block-27b"})
+    router.sync(running={"backend-au", "backend-a"})
     sched = GlobalScheduler(
         cfg.settings.units, {b.name: b for b in cfg.backends},
         ops=park, transport=park, metrics=Metrics(), clock=clock.now, sleep=clock.sleep,
@@ -528,8 +528,8 @@ async def test_f4_single_mode_owner_between_unit_router_and_scheduler():
     assert sched.setup == router.mode
     assert await router.switch_mode("S-MIX", "demand") is True
     assert sched.setup == router.mode == "S-MIX"
-    assert "amd-block-35b" in sched.boards
-    assert "amd-block-27b" not in sched.boards
+    assert "backend-b" in sched.boards
+    assert "backend-a" not in sched.boards
 
     # Com scheduler ativo no App, UnitRouter._task nao roda em paralelo
     a = Fake("a")
@@ -635,8 +635,8 @@ async def test_f5_fail_closed_without_collector_and_real_sysfs_log_vram_collecto
     cfg = cfgmod.from_dict({
         "models": ["local/pool"],
         "backends": [
-            {"name": "rtx3090-27b", "url": "http://127.0.0.1:1", "np": 2, "ctx_max": 131072},
-            {"name": "amd-block-27b", "url": "http://127.0.0.1:2", "np": 2, "ctx_max": 131072},
+            {"name": "backend-au", "url": "http://127.0.0.1:1", "np": 2, "ctx_max": 131072},
+            {"name": "backend-a", "url": "http://127.0.0.1:2", "np": 2, "ctx_max": 131072},
         ],
         "settings": {"units": {
             "enabled": True, "default_mode": "S-AG",
@@ -644,28 +644,28 @@ async def test_f5_fail_closed_without_collector_and_real_sysfs_log_vram_collecto
                       "u-rx": {"arch": "hip", "vram_gib": 19.2, "thermal_gate": True}},
             "products": {"27b": {"ctx_min": 131072, "prefer": ["u-3090", "u-rx"]}},
             "modes": {"S-AG": {"placements": [
-                {"product": "27b", "backend": "rtx3090-27b", "units": ["u-3090"], "ctx": 131072},
-                {"product": "27b", "backend": "amd-block-27b", "units": ["u-rx"], "ctx": 131072},
+                {"product": "27b", "backend": "backend-au", "units": ["u-3090"], "ctx": 131072},
+                {"product": "27b", "backend": "backend-a", "units": ["u-rx"], "ctx": 131072},
             ]}},
             "scheduler": {"enabled": True, "health_fail_closed": True, "rx_thermal_units": ["u-rx"]},
             "eval_interval_s": 3600.0,
         }},
     })
     metrics = Metrics()
-    # Sem coletor: BOTH rtx3090 (health_fail_closed) e amd-block-27b (thermal_gate) sao fail-closed!
+    # Sem coletor: BOTH backend-at (health_fail_closed) e backend-a (thermal_gate) sao fail-closed!
     sched_bare = GlobalScheduler(
         cfg.settings.units, {b.name: b for b in cfg.backends}, metrics=metrics,
     )
-    assert sched_bare.boards["rtx3090-27b"].status == BoardStatus.ABSENT
-    assert sched_bare.boards["rtx3090-27b"].unavailable_reason() == "engine_not_on_gpu"
-    assert sched_bare.boards["amd-block-27b"].status == BoardStatus.ABSENT
-    assert sched_bare.boards["amd-block-27b"].thermal.in_contract is False
-    assert sched_bare.boards["amd-block-27b"].thermal.violation_reason() == "thermal_telemetry_missing"
+    assert sched_bare.boards["backend-au"].status == BoardStatus.ABSENT
+    assert sched_bare.boards["backend-au"].unavailable_reason() == "engine_not_on_gpu"
+    assert sched_bare.boards["backend-a"].status == BoardStatus.ABSENT
+    assert sched_bare.boards["backend-a"].thermal.in_contract is False
+    assert sched_bare.boards["backend-a"].thermal.violation_reason() == "thermal_telemetry_missing"
 
-    # F7: gauge pool_scheduler_rx_thermal_ok NAO pode ser publicado para rtx3090-27b (sem gate)
+    # F7: gauge pool_scheduler_rx_thermal_ok NAO pode ser publicado para backend-au (sem gate)
     prom = metrics.render([])
-    assert 'pool_scheduler_rx_thermal_ok{backend="amd-block-27b"} 0' in prom
-    assert 'pool_scheduler_rx_thermal_ok{backend="rtx3090-27b"}' not in prom
+    assert 'pool_scheduler_rx_thermal_ok{backend="backend-a"} 0' in prom
+    assert 'pool_scheduler_rx_thermal_ok{backend="backend-au"}' not in prom
 
     # Coletor real plugavel: sysfs da RX + log/VRAM de engine_on_gpu
     drm_root = tmp_path / "drm"
@@ -677,7 +677,7 @@ async def test_f5_fail_closed_without_collector_and_real_sysfs_log_vram_collecto
 
     collector = CompositeHealthCollector(
         gpu_collector=EngineGpuLogVramCollector(
-            {"rtx3090-27b": str(log_3090), "amd-block-27b": str(log_amd)},
+            {"backend-au": str(log_3090), "backend-a": str(log_amd)},
         ),
         rx_collector=RxSysfsThermalCollector(str(drm_root), expected_uuid="GPU-abcd1234"),
     )
@@ -685,22 +685,22 @@ async def test_f5_fail_closed_without_collector_and_real_sysfs_log_vram_collecto
         cfg.settings.units, {b.name: b for b in cfg.backends},
         metrics=metrics, health_collector=collector,
     )
-    await sched.collect_board_health("rtx3090-27b", http_ok=True)
-    await sched.collect_board_health("amd-block-27b", http_ok=True)
+    await sched.collect_board_health("backend-au", http_ok=True)
+    await sched.collect_board_health("backend-a", http_ok=True)
 
-    assert sched.boards["rtx3090-27b"].status == BoardStatus.AVAILABLE
+    assert sched.boards["backend-au"].status == BoardStatus.AVAILABLE
     # AMD teve falha silenciosa no log -> engine_not_on_gpu mesmo com termica RX em contrato
-    assert sched.boards["amd-block-27b"].thermal.in_contract is True
-    assert sched.boards["amd-block-27b"].status == BoardStatus.ABSENT
-    assert sched.boards["amd-block-27b"].unavailable_reason() == "engine_not_on_gpu"
+    assert sched.boards["backend-a"].thermal.in_contract is True
+    assert sched.boards["backend-a"].status == BoardStatus.ABSENT
+    assert sched.boards["backend-a"].unavailable_reason() == "engine_not_on_gpu"
 
     # Corrige log da AMD + quebra cap termico -> captura violacao termica real do sysfs
     log_amd.write_text("ggml_hip_init: found 2 ROCm devices\noffloaded 65/65 layers to GPU\n", encoding="utf-8")
-    await sched.collect_board_health("amd-block-27b", http_ok=True)
-    assert sched.boards["amd-block-27b"].status == BoardStatus.AVAILABLE
-    assert sched.boards["amd-block-27b"].vram_used_gib == pytest.approx(12.0, abs=0.01)
+    await sched.collect_board_health("backend-a", http_ok=True)
+    assert sched.boards["backend-a"].status == BoardStatus.AVAILABLE
+    assert sched.boards["backend-a"].vram_used_gib == pytest.approx(12.0, abs=0.01)
 
     _write_rx_sysfs(drm_root, cap_uw="190000000")
-    await sched.collect_board_health("amd-block-27b", http_ok=True)
-    assert sched.boards["amd-block-27b"].status == BoardStatus.ABSENT
-    assert "thermal_power_cap" in (sched.boards["amd-block-27b"].unavailable_reason() or "")
+    await sched.collect_board_health("backend-a", http_ok=True)
+    assert sched.boards["backend-a"].status == BoardStatus.ABSENT
+    assert "thermal_power_cap" in (sched.boards["backend-a"].unavailable_reason() or "")

@@ -50,10 +50,10 @@ A **load-driven switch** is its own policy object (`units.load_switch`, module
   production with zero authority first.
 - **Floor guard for the product that leaves.** `floor_ctx`/`floor_np` refuse a pair where the
   dropped product's placement sits below the floor the owner authorised. The 2026-12-01
-  decision (np 2 / ctx 380k) is authorised **only** for the 35B fallback on the MI50 alone;
+  decision (np 2 / ctx 380k) is authorised **only** for the 35B fallback on the backend-e alone;
   until that variant is measured (F-417) the floor is written as `0`, and writing 380k today
   refuses every switch against the current `S-MIX` (262 144 tokens/slot) — the guard doing
-  its job, visibly (`floor_ctx:35b:amd-block-35b:262144`).
+  its job, visibly (`floor_ctx:35b:backend-b:262144`).
 
 - **Consequences**
 

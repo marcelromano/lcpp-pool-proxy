@@ -1,13 +1,4 @@
-"""Sessoes da faixa low: o KV de cada worker de agente persiste entre turnos no diretorio compartilhado do handoff.
-
-Um worker reenvia o contexto inteiro a cada turno. Com np=1 na 3090 e varios workers se alternando, o slot e
-sobrescrito a cada turno; nas MI50 o prefill de dezenas de milhares de tokens custa minutos. Depois de cada turno low
-servido por um backend de `low_session_save_from`, o slot e salvo (`/slots/N?action=save`) num arquivo por sessao; no
-turno seguinte, se o backend escolhido nao tem o prefixo, o arquivo e restaurado num slot livre antes do pedido (mesmo
-contrato de estado do handoff: `handoff_state_format`). Falha em qualquer passo cai no caminho normal (prefill).
-
-Sessao = hash em cadeia ate a 2a mensagem (system + primeira tarefa): o system do worker e igual para todos.
-"""
+"""Sessoes low: KV por worker persiste no handoff; sessao = hash em cadeia; falha cai no prefill."""
 from __future__ import annotations
 
 import asyncio
@@ -25,6 +16,7 @@ from .kv import snapshot as snaps
 from .slotops import pending_filenames
 from .snapshots import missing_snapshot, prune_missing_indexes
 from .state_contract import layout_of
+from .session_cross import cross_restore_allowed
 
 log = logging.getLogger("pool_proxy.sessions")
 
@@ -232,15 +224,13 @@ class LowSessions:
             path = path or getattr(cfg, 'handoff_gguf_path', '')
             fmt = fmt or cfg.handoff_state_format
         else:
-            # Without an explicit per-model portability contract, a snapshot is
-            # valid only within this exact engine process, never across models.
+            # sem contrato de portabilidade por modelo, snapshot so' vale neste processo
             fmt = fmt or ('engine-local:' + engine_id)
         if path:
             try:
                 config_id = self.app.cold_handoff.ready_digest(path)
             except OSError:
-                # Missing config evidence disables cross-engine restore, but does not
-                # prevent a same-engine session from using its exact configured ID.
+                # falta de config desabilita restore cross-engine, nao o id exato da sessao
                 config_id = None
         return {"canonical": canonical, "engine_id": engine_id,
                 "mode_epoch": mode_epoch, "config_id": config_id, 'format': fmt}
@@ -275,54 +265,7 @@ class LowSessions:
 
     def _cross_restore_allowed(self, entry: dict, target, target_identity: dict) -> bool:
         """Prove a configured direct->router compatibility edge without loading either model."""
-        states = getattr(getattr(self.app, "pool", None), "states", {})
-        origin = entry.get("origin")
-        source = states.get(origin)
-        if source is None or source is target:
-            return False
-        source_cfg = source.cfg
-        target_cfg = target.cfg
-        alias = entry.get("model_alias", entry.get("model", "")) or ""
-        source_identity = self._identity(source, alias)
-        if (not source_identity.get('format') or source_identity['format'] != entry.get('fmt')
-                or source_identity['format'] != target_identity.get('format')):
-            return False
-        if not source_identity.get("engine_id") or entry.get("model_engine_id") != source_identity["engine_id"]:
-            return False
-        if entry.get("model_canonical") != source_identity.get("canonical"):
-            return False
-        source_digest = source_identity.get("config_id")
-        target_digest = target_identity.get("config_id")
-        if not source_digest or source_digest != entry.get("model_config_id") or source_digest != target_digest:
-            return False
-
-        source_router = bool(getattr(source_cfg, "router", False))
-        target_router = bool(getattr(target_cfg, "router", False))
-        if not source_router and not target_router:
-            # Two direct engines can share an explicitly configured GGUF and
-            # format even when neither exposes a separate canonical name.
-            return (source_identity.get("canonical") == entry.get("model_canonical")
-                    == target_identity.get("canonical"))
-
-        # The direct source may have been called with an empty model. In that case
-        # map the configured public default through router aliases, requiring one
-        # unambiguous canonical child. This is metadata/config resolution only;
-        # it does not inspect loaded mode state or trigger autoload.
-        public_aliases = [alias] if alias else list(getattr(self.app.cfg, "models", ()))
-        mapped = set()
-        modes = getattr(self.app, "modes", {})
-        for public_alias in public_aliases:
-            for manager in modes.values():
-                try:
-                    if public_alias in manager.known or public_alias in manager.aliases:
-                        mapped.add(manager.resolve(public_alias))
-                except (KeyError, ValueError):
-                    continue
-        canonical = target_identity.get("canonical")
-        if (not canonical or mapped != {canonical}
-                or entry.get("model_canonical") not in (None, canonical)):
-            return False
-        return True
+        return cross_restore_allowed(self, entry, target, target_identity)
 
     def pin_lookup(self, info) -> dict | None:
         entry = self.lookup(info)
@@ -342,7 +285,7 @@ class LowSessions:
         if tiers and tiers.owns(filename):
             item = tiers.lookup(filename)
             return item['size'] if item else 0
-        # t2509/S18: bytes da familia (principal + `.ckpt`/`.dft`), num dono so'
+        # t2509/S18: bytes da familia (`.ckpt`/`.dft`)
         return snaps.size(self.s.handoff_source_dir, filename)
 
     def usage_bytes(self) -> int:
@@ -418,7 +361,7 @@ class LowSessions:
             self._unlink(e)
 
     def _clean_persisted_index(self, kind: str, item_key: str, expected_file: str | None = None) -> bool:
-        """True only when every persisted ledger was readable and the matching rows are gone (or absent)."""
+        """True when every ledger was readable and matching rows are gone/absent."""
         pending = self._pending_filenames()
         if "*" in pending:
             return False  # unreadable ledger: delete nothing, removal not proven
@@ -477,11 +420,11 @@ class LowSessions:
         collected = False
         try:
             self._remove_indexes(e)
-            pending = self._pending_filenames()  # proof: nothing (pin aside) still protects the file
+            pending = self._pending_filenames()  # nada (pin a parte) ainda protege o arquivo
             if "*" not in pending and e["file"] not in pending:
                 result = self.app.cold_handoff.cleanup(e["file"])
                 if result is True:
-                    collected = handoff_files_absent(self.s, e["file"], getattr(self.app, 'tiers', None))  # a True claim is still checked against the disk
+                    collected = handoff_files_absent(self.s, e["file"], getattr(self.app, 'tiers', None))
         except Exception:
             log.warning("sessao: retirada de snapshot nao concluida; mantido rastreado", exc_info=True)
         if not collected and e not in self._retired_pinned:
@@ -540,59 +483,67 @@ class LowSessions:
             pass
 
     async def expire_privacy_ttl(self, now: float | None = None, ttl: float | None = None) -> list[str]:
-        """Expire private slot/session marks older than TTL (low_session_ttl_s) ONLY with confirmed engine erase.
-        Never clears a mark without verified destruction."""
+        """Expira marcas: OFF=base; ON retem sessao ligada a slot pendente (teto/prazo)."""
         privacy = getattr(self.app, 'kv_privacy', None)
-        if not privacy:
-            return []
         effective_ttl = ttl if ttl is not None else getattr(self.s, "low_session_ttl_s", 0)
-        if not effective_ttl or effective_ttl <= 0:
-            return []
-        now = time.time() if now is None else now
-
         pool = getattr(self.app, 'pool', None)
-        if not pool or not hasattr(pool, 'states'):
+        if not privacy or not effective_ttl or effective_ttl <= 0 or not getattr(pool, 'states', None):
             return []
-
         if self._is_handoff_or_lease_busy():
             return []
-
-        cleared = []
+        now = time.time() if now is None else now
+        cleared, linked, compat_unconfirmed = [], set(), False
+        backends = getattr(getattr(self.app, 'cfg', None), 'backends', ()) or ()
         for backend_name, slot_str, created_at in privacy.all_slot_marks():
-            if now - created_at < effective_ttl:
-                continue
+            if now - created_at < effective_ttl: continue
             st = pool.states.get(backend_name)
-            if not st:
+            cfg = getattr(st, 'cfg', None) if st is not None else next(
+                (b for b in backends if getattr(b, 'name', '') == backend_name), None)
+            compat = (bool(getattr(cfg, 'slotops_strata_compat', False)) if cfg is not None else
+                      any(bool(getattr(b, 'slotops_strata_compat', False)) for b in backends))
+            if st is None:
+                compat_unconfirmed = compat_unconfirmed or compat
                 continue
-            if getattr(st, 'paused', False) or st.inflight > 0 or st.queued > 0 or getattr(st, 'handoff_busy', False):
-                continue
-            if slot_str == '*':
-                for slot_idx in range(st.cfg.np):
-                    if slot_idx in st.slot_busy:
-                        continue
+            slots = range(st.cfg.np) if slot_str == '*' else [slot_str]
+            blocked = (getattr(st, 'paused', False) or st.inflight > 0 or st.queued > 0
+                       or getattr(st, 'handoff_busy', False))
+            for slot in slots:
+                try:
+                    slot_idx = int(slot)
+                except (TypeError, ValueError):
+                    compat_unconfirmed = compat_unconfirmed or compat
+                    continue
+                unconfirmed = blocked or slot_idx in st.slot_busy
+                if not unconfirmed:
                     try:
-                        await self.app.cold_handoff.req(st, "POST", slot_op_path("erase", slot_idx), {})
-                        cleared.append(f"{backend_name}:{slot_idx}")
+                        res = await self.app.cold_handoff.req(st, "POST", slot_op_path("erase", slot_idx), {})
+                        unconfirmed = bool(compat and isinstance(res, dict) and res.get("erase_unsupported"))
+                        if not unconfirmed: cleared.append(f"{backend_name}:{slot_idx}")
                     except Exception:
+                        unconfirmed = True
                         log.warning("privacy TTL erase falhou para %s:%s", backend_name, slot_idx)
-            else:
-                try:
-                    slot_idx = int(slot_str)
-                except ValueError:
-                    continue
-                if slot_idx in st.slot_busy:
-                    continue
-                try:
-                    await self.app.cold_handoff.req(st, "POST", slot_op_path("erase", slot_idx), {})
-                    cleared.append(f"{backend_name}:{slot_idx}")
-                except Exception:
-                    log.warning("privacy TTL erase falhou para %s:%s", backend_name, slot_idx)
-
+                if unconfirmed and compat:
+                    compat_unconfirmed = True
+                    sid = st.slot_sid.get(slot_idx)
+                    if sid: linked.add(sid)
+        seen = getattr(self, '_privacy_ttl_seen', None)
+        if seen is None: seen = self._privacy_ttl_seen = {}
+        cap = int(getattr(self, 'PRIVACY_TTL_RETAIN_MAX', 64))
+        grace = effective_ttl * float(getattr(self, 'PRIVACY_TTL_RETAIN_GRACE', 2))
+        kept = 0
         for sid, created_at in privacy.all_session_marks():
-            if now - created_at >= effective_ttl:
-                privacy.unmark('session', sid)
-                cleared.append(f"session:{sid}")
-
+            if now - created_at < effective_ttl: continue
+            if (compat_unconfirmed and sid in linked and kept < cap
+                    and now - seen.setdefault(sid, now) < grace):
+                kept += 1
+                continue
+            seen.pop(sid, None)
+            if compat_unconfirmed:
+                log.warning("privacy TTL: exposicao sessao %s (erase nao confirmado, base)", sid)
+            privacy.unmark('session', sid)
+            cleared.append(f"session:{sid}")
+        for sid in list(seen):
+            if sid not in linked: seen.pop(sid, None)
         return cleared
 
     def _is_handoff_or_lease_busy(self) -> bool:
@@ -699,8 +650,7 @@ class LowSessions:
         if tiers:
             if tiers.worker:
                 tiers.worker.request()
-            # Continue legacy retention independently; tier entries belong to
-            # the ledger and unknown pre-existing files are never GC authority.
+            # legado segue; tier e arquivo antigo desconhecido nao sao autoridade de GC
         pending = self._pending_filenames()
         if "*" in pending:
             return
@@ -799,10 +749,10 @@ class LowSessions:
         filename = snaps.session_filename()
         self._saving.add(filename)
         published = []
-        privacy = getattr(self.app, 'kv_privacy', None)
         metadata = {"kind": "session", "dirty_required": force, "sid": sid, "session_id": sid,
                     "backend": st.cfg.name, "slot": slot, "filename": filename,
-                    "is_private": bool(privacy and (privacy.slot(st.cfg.name, slot) or privacy.session(sid)) or getattr(info, 'no_kv_persist', False)),
+                    "is_private": snaps.persist_blocked(self.app, info=info, sid=sid,
+                                                         backend=st.cfg.name, slot=slot),
                     "key": info.chain[-1], "nmsgs": len(info.chain),
                     "file": filename, "fmt": identity.get('format'), "origin": st.cfg.name,
                     "origin_slot": [st.cfg.name, slot],
@@ -915,6 +865,8 @@ class LowSessions:
             return False
         alias = e.get("model_alias", e.get("model", "")) or ""
         identity = self._identity(st, alias)
+        same_engine = e.get("origin") == st.cfg.name
+        from . import strata as strata_rules
         from .state_contract import (check_layout, check_version, layout_identity,
                                      layout_of, select)
         # t2597: a identidade do BLOB vem do metadado e, quando ele nao prova nada, do
@@ -928,16 +880,25 @@ class LowSessions:
             # motor legado limparia o slot: sai da selecao e o turno segue frio.
             self._discard_unproven(e, "state_layout_unproven")
             return _refuse("state_layout_unproven")
+        portable_cross = False
         try:
             state = await self.app.cold_handoff.state_contract(
                 st, identity['canonical'] if st.cfg.router else None)
+            blob_c, engine_c = e.get('state_contract'), state['state_contract']
+            verdict = strata_rules.strsess_cross_allowed(blob_c, engine_c)
+            if not same_engine and verdict is False:
+                why = strata_rules.portable_field_mismatch(blob_c, engine_c)
+                log.warning("sessao: restore cross-engine STRSESS recusado (%s); cold prefill", why)
+                return _refuse("strata_not_portable" if why == "not_portable"
+                               else f"strata_portable_{why}_mismatch")
+            portable_cross = not same_engine and verdict is True
             # t2415: a versao nativa do container e recusada ANTES de tudo (e o primeiro campo
             # que o loader do engine compara), com o mesmo texto do engine
             # (`state version mismatch (blob 4 != engine 5)`) em vez do generico `state_contract`
             # que nao dizia qual das duas pontas estava errada. Vem antes do layout porque um blob
             # v4 nao publica `state_layout` e cairia em `state_layout_unknown` — motivo menos
             # preciso do que "o container e de outra versao".
-            version_ok, version_why = check_version(e.get('state_contract'), state['state_contract'])
+            version_ok, version_why = check_version(blob_c, engine_c)
             if not version_ok:
                 log.warning(
                     "sessao: restore recusado por versao de estado backend=%s motivo=%s "
@@ -949,12 +910,20 @@ class LowSessions:
                     except Exception:      # noqa: BLE001 - metrica nunca derruba o restore
                         pass
                 return _refuse(version_why)
+            strsess_pair = strata_rules.is_strsess(blob_c) and strata_rules.is_strsess(engine_c)
+            portable_pair = (strsess_pair and strata_rules.is_portable(blob_c)
+                             and strata_rules.is_portable(engine_c)
+                             and strata_rules.portable_field_mismatch(blob_c, engine_c) == "")
+            transition = (portable_cross or (same_engine and strsess_pair and version_ok and
+                          (blob_c.get('state_version') != engine_c.get('state_version')
+                           or portable_pair)))
             # F-055/t2405: compara o identificador do layout do BLOB com o do engine e recusa
             # antes de tentar. O incidente da t2391 (`mismatched layer count`) chegava ao engine
             # e virava HandoffError + cold prefill silencioso.
             allow_legacy = not bool(getattr(self.s, "state_layout_legacy_refuse", True))
-            layout_ok, layout_why = check_layout(None, state['state_contract'],
+            layout_ok, layout_why = (check_layout(None, engine_c,
                                                  allow_legacy=allow_legacy, identity=blob)
+                                     if not transition else (True, ""))
             if not layout_ok:
                 log.warning(
                     "sessao: restore recusado por layout de estado backend=%s blob=%s engine=%s "
@@ -972,7 +941,7 @@ class LowSessions:
                     # nao ha' nada a ganhar mantendo o blob na selecao.
                     self._discard_unproven(e, layout_why)
                 return _refuse(layout_why)
-            if select(e.get('state_contract'), state['state_contract'],
+            if not transition and select(blob_c, engine_c,
                       allow_legacy_layout=allow_legacy, identity=blob) is None:
                 return _refuse("state_contract")
         except Exception as exc:      # noqa: BLE001
@@ -980,22 +949,22 @@ class LowSessions:
             log.warning("sessao: restore sem descoberta do contrato do engine; fail-closed (%s)",
                         type(exc).__name__)
             return False
-        if not identity.get('format') or identity['format'] != e['fmt']:
-            return False
-        if not identity["engine_id"]:
-            log.warning("sessao: restore sem engine identity configurada; fail-closed")
-            return False
-        # Old session rows lack the complete contract. With no explicit migration mapping in
-        # this snapshot they remain readable/indexed, but are never sent to an engine.
-        if "model_canonical" not in e or "model_engine_id" not in e:
-            log.warning("sessao: metadata legado sem allowlist de identidade; fail-closed")
-            return False
+        if not portable_cross:
+            if not identity.get('format') or identity['format'] != e['fmt']:
+                return False
+            if not identity["engine_id"]:
+                log.warning("sessao: restore sem engine identity configurada; fail-closed")
+                return False
+            # Old session rows lack the complete contract. With no explicit migration mapping in
+            # this snapshot they remain readable/indexed, but are never sent to an engine.
+            if "model_canonical" not in e or "model_engine_id" not in e:
+                log.warning("sessao: metadata legado sem allowlist de identidade; fail-closed")
+                return False
         if getattr(st.cfg, "router", False):
             active = st.modes.modes.get(st.modes.mode, ())
             if not identity["canonical"] or identity["canonical"] not in active:
                 log.warning("sessao: restore router alias/canonical incompatibles; fail-closed")
                 return False
-        same_engine = e.get("origin") == st.cfg.name
         if same_engine:
             if (e.get("model_canonical") != identity["canonical"]
                     or e.get("model_engine_id") != identity["engine_id"]):
@@ -1034,7 +1003,7 @@ class LowSessions:
             if isinstance(capability.get("engine_epoch"), str) and capability["engine_epoch"]:
                 st.engine_epoch = capability["engine_epoch"]   # t1856: epoch viva observada
         else:
-            if not self._cross_restore_allowed(e, st, identity):
+            if not portable_cross and not self._cross_restore_allowed(e, st, identity):
                 log.warning("sessao: restore cross-engine fora da allowlist configurada; fail-closed")
                 return False
         r = await self.app.cold_handoff.req(st, "POST", slot_op_path("restore", slot), {"filename": e["file"]},
@@ -1058,8 +1027,7 @@ class LowSessions:
         for e in list(self.entries.values()):
             self._drop(e)
         self.entries.clear()
-        # Pinned retired entries (a live reader holds the bytes) are NOT collected here; they stay tracked.
-        # Unpinned ones get one verified attempt; failure leaves them tracked (file kept).
+        # retired com pin ficam; sem pin tentam uma vez e falha mantem o arquivo rastreado
         for e in [x for x in self._retired_pinned if not x.get("pins")]:
             self._retired_pinned.remove(e)
             self._unlink(e)

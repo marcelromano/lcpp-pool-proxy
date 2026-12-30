@@ -1,42 +1,42 @@
-"""Embedder sob demanda (BGE-M3 na 3090) — t2654, decisão do dono de 04/12.
+"""Detalhes operacionais removidos da edição pública."""
 
-O OpenViking precisa de `/v1/embeddings` (BGE-M3, 1024 dimensões) para a Fase 1, e o
-parque não tem embedder no ar: as duas units existentes (`bge-m3-embed-nvidia` no rtx3090-host e
-`bge-m3-embed` no mi50-host) estão `inactive` + `disabled` e não têm placa fixa desde
-2026-09-15 (skill `alocacao-gpu`). Subir uma unit fixa custaria 0,9 GiB de VRAM o dia
-inteiro para servir um cliente que faz embedding por commit de sessão — o dono decidiu
-(04/12) que o embedder sobe **sob demanda pelo pool-proxy**, como o STT/TTS (D3 em
-`ai_docs/decisions/log.md`).
 
-Este módulo é a POLÍTICA e a execução local do produto:
 
-* **dono da unit** — o pool sobe (`engine-ctl unit start`) e derruba (`unit stop`) o
-  `bge-m3-embed-nvidia` no rtx3090-host pelo mesmo `EngineActuator` da troca de setup (t2160) e do
-  sidecar de STT (t2437). A unit é PRÓPRIA (`_embed_profile` recusa unit de engine): o
-  atuador nunca para o 27B ao soltar o embedder.
-* **fila curta** — `wait_s` é o orçamento de espera enquanto a unit CARREGA (~10-20 s do
-  GGUF, muito mais que os 4 s do whisper) e `wait_busy_s` cobre o turno do 27B em voo.
-  Quem chega enquanto carrega entra no MESMO start (single-flight) e espera o próprio
-  prazo; acima de `max_queue` é 429.
-* **janela `gpu-run`** — `wait_window_s: 0` (default) responde `503 + Retry-After` na
-  hora: a janela é de duração arbitrária e 0,9 GiB de embedder não justifica segurar o
-  cliente de índice. `> 0` espera esse tanto (a ETA do ticket só ENCURTA a soneca).
-* **descarga por ociosidade** — `idle_s` (política `idle`) ou a janela pedindo a unidade
-  (política `window`, teto `idle_max_s`), mais o `fence` da troca de setup e o portão da
-  placa em voo (VRAM/junção), como no sidecar de STT (t2471/D-02, t2474).
-* **dimensão** — `embed.dimension` (1024) é conferida em cada resposta: a dimensão do
-  índice do OpenViking é create-only, então um embedder trocado tem de falhar ALTO aqui
-  (502 + `dimension_mismatch`) em vez de gravar vetor de outra dimensão.
-* **placa ou CPU** (t2831) — `on_demand.device: gpu` (default) empresta a placa do
-  companheiro; `cpu` é a unit que não toca placa nenhuma: nenhuma trava de placa
-  (`window`/`busy`/VRAM) se aplica, nenhuma ponte é lida e `setups: []` atende QUALQUER
-  setup. É o que faz `/v1/embeddings` aceitar 8 192 tokens também com o 35B na 3090
-  (`S-35N`, 22,8 GB, ~0,7 GiB livres) — ali o embedder de GPU com `-ub 8192` precisa de
-  5,2 GiB e não sobe (t2828 mediu o `cudaMalloc` falhando).
 
-Inerte sem `settings.embed.on_demand.enabled`: nenhuma task, nenhuma leitura de placa,
-nenhuma rota desviada (o `/v1/embeddings` continua no repasse `nontext`).
-"""
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 from __future__ import annotations
 
 import asyncio
@@ -107,14 +107,14 @@ def _num(value):
 
 
 def gate_values(payload):
-    """Extrai `(free_mib, junction_c, watchdog_bad)` do JSON de uma ponte (t2474/t2654).
+    """Detalhes operacionais removidos da edição pública."""
 
-    Contrato aceito (qualquer um, na ordem): um bloco `nvidia`/`device`/`gpu` no topo, ou o
-    próprio topo. Chaves: `vram_free_mib` (MiB), `junction_c` (graus) e, opcionalmente,
-    `watchdog` (`alert`/`stopped_at`). Ausente vira `None` — quem decide o fail-closed é o
-    portão, nunca este extrator. (A ponte do rtx3090-host publica o bloco `nvidia`; o mesmo
-    extrator aceita o `mi50` do rx-host para reúso.)
-    """
+
+
+
+
+
+
     blocks: list[dict] = []
     if isinstance(payload, dict):
         for key in ('nvidia', 'mi50', 'device', 'gpu'):
@@ -135,7 +135,7 @@ def gate_values(payload):
                 livre_b = _num(bloco.get('vram_free_bytes'))
                 free = None if livre_b is None else livre_b / 1048576.0
             if free is None and ('vram_total_gib' in bloco or 'vram_used_gib' in bloco):
-                # t2831: a ponte VIVA do rtx3090-host (`nvidia-health-bridge`, :8011) publica o par
+                # detalhe operacional removido
                 # `vram_total_gib`/`vram_used_gib` (GiB, como o `warm_guard` do 27B ja' lia
                 # do board) e NAO o `vram_free_mib`: sem esta derivacao o portao da 3090
                 # ficava `gate_unknown` para sempre (fail-closed) — e era por isso que a

@@ -36,10 +36,10 @@ def backend(name, **kw):
 
 def base_backends():
     return [
-        backend("rtx3090-27b"),
-        backend("mi50-router", router=True, modes={"m27": ["mi50-27b"], "m35": ["mi50-35b"]},
-                model_engine_ids={"mi50-27b": "c27", "mi50-35b": "c35"},
-                model_engine_owners={"mi50-27b": "pool-proxy", "mi50-35b": "pool-proxy"},
+        backend("backend-au"),
+        backend("backend-u", router=True, modes={"m27": ["backend-h"], "m35": ["backend-l"]},
+                model_engine_ids={"backend-h": "c27", "backend-l": "c35"},
+                model_engine_owners={"backend-h": "pool-proxy", "backend-l": "pool-proxy"},
                 ctx_max=131072, np=2),
         backend("rx-35b", ctx_max=131072),
         backend("amd-block", ctx_max=262144),
@@ -52,25 +52,25 @@ def units_block(**over):
         "enabled": True,
         "units": {"u-3090": {"arch": "cuda", "vram_gib": 23.5},
                   "u-rx": {"arch": "hip", "vram_gib": 19.2},
-                  "u-mi50": {"arch": "hip", "vram_gib": 15.4, "shared": True}},
-        "products": {"27b": {"ctx_min": 131072, "prefer": ["u-3090", "u-mi50"]},
-                     "35b": {"ctx_min": 131072, "prefer": ["u-rx", "u-mi50"]}},
+                  "u-backend-e": {"arch": "hip", "vram_gib": 15.4, "shared": True}},
+        "products": {"27b": {"ctx_min": 131072, "prefer": ["u-3090", "u-backend-e"]},
+                     "35b": {"ctx_min": 131072, "prefer": ["u-rx", "u-backend-e"]}},
         "modes": {
             "M-sep": {"placements": [
-                {"product": "27b", "backend": "rtx3090-27b", "units": ["u-3090"], "ctx": 131072},
-                {"product": "27b", "backend": "mi50-router", "units": ["u-mi50"],
-                 "model": "mi50-27b", "ctx": 131072},
-                {"product": "35b", "backend": "mi50-router", "units": ["u-mi50"],
-                 "model": "mi50-35b", "ctx": 131072},
+                {"product": "27b", "backend": "backend-au", "units": ["u-3090"], "ctx": 131072},
+                {"product": "27b", "backend": "backend-u", "units": ["u-backend-e"],
+                 "model": "backend-h", "ctx": 131072},
+                {"product": "35b", "backend": "backend-u", "units": ["u-backend-e"],
+                 "model": "backend-l", "ctx": 131072},
                 {"product": "35b", "backend": "rx-35b", "units": ["u-rx"], "ctx": 131072}]},
             "M-HIP": {"block": True, "placements": [
-                {"product": "35b", "backend": "amd-block", "units": ["u-rx", "u-mi50"],
+                {"product": "35b", "backend": "amd-block", "units": ["u-rx", "u-backend-e"],
                  "ctx": 262144},
-                {"product": "27b", "backend": "rtx3090-27b", "units": ["u-3090"],
+                {"product": "27b", "backend": "backend-au", "units": ["u-3090"],
                  "ctx": 131072}]},
-            # bloco cruzado: RX+MI50 num processo HIP e a 3090 como estagio ggml-rpc
+            # bloco cruzado: RX+backend-e num processo HIP e a 3090 como estagio ggml-rpc
             "M-RPC": {"block": True, "placements": [
-                {"product": "35b", "backend": "amd-block", "units": ["u-rx", "u-mi50"],
+                {"product": "35b", "backend": "amd-block", "units": ["u-rx", "u-backend-e"],
                  "ctx": 262144},
                 {"product": "27b", "backend": "rpc-3090", "units": ["u-3090"],
                  "ctx": 131072}]},
@@ -97,11 +97,11 @@ def config(units=None, backends=None, **settings):
 
 @pytest.fixture
 def park():
-    p = FakePark(running=("rtx3090-27b", "mi50-router", "rx-35b"))
-    p.resident[("rtx3090-27b", "27b")] = 9000
-    p.resident[("mi50-router", "mi50-27b")] = 12000
+    p = FakePark(running=("backend-au", "backend-u", "rx-35b"))
+    p.resident[("backend-au", "27b")] = 9000
+    p.resident[("backend-u", "backend-h")] = 12000
     p.resident[("rx-35b", "35b")] = 5000
-    p.model["mi50-router"] = "mi50-27b"
+    p.model["backend-u"] = "backend-h"
     return p
 
 
@@ -117,7 +117,7 @@ async def router(park, cfg=None, host=None):
 async def test_troca_m_sep_para_m_hip_drena_e_volta_sem_perder_sessao(park):
     r = await router(park)
     assert r.mode == "M-sep"
-    assert r.unit_product("u-mi50") == "27b"
+    assert r.unit_product("u-backend-e") == "27b"
 
     lease = await r.enter("35b")
     assert lease.backend == "rx-35b"
@@ -128,32 +128,32 @@ async def test_troca_m_sep_para_m_hip_drena_e_volta_sem_perder_sessao(park):
     lease.release()
     assert await task is True
 
-    # o bloco sobe e as unidades RX+MI50 ficam exclusivas do processo unico
+    # o bloco sobe e as unidades RX+backend-e ficam exclusivas do processo unico
     assert r.mode == "M-HIP"
     assert ("activate", "amd-block", "35b") in park.events
-    assert ("deactivate", "mi50-router") in park.events
+    assert ("deactivate", "backend-u") in park.events
     assert ("deactivate", "rx-35b") in park.events
-    assert ("deactivate", "rtx3090-27b") not in park.events     # a 3090 segue no 27B
+    assert ("deactivate", "backend-au") not in park.events     # a 3090 segue no 27B
     assert not r.allow_backend("rx-35b")
-    assert not r.allow_backend("mi50-router")
-    assert r.allow_backend("rtx3090-27b")
+    assert not r.allow_backend("backend-u")
+    assert r.allow_backend("backend-au")
 
     # sessao drenada (nao perdida) e o 27B continua sendo servido pela 3090
-    assert park.saved[("mi50-router", "mi50-27b")] == 12000
+    assert park.saved[("backend-u", "backend-h")] == 12000
     assert park.saved[("rx-35b", "35b")] == 5000
     lease = await r.enter("27b")
-    assert lease.backend == "rtx3090-27b"
+    assert lease.backend == "backend-au"
     lease.release()
 
     # volta ao M-sep: reativa as unidades e restaura o KV drenado
     assert await r.switch_mode("M-sep", "teste") is True
     assert r.mode == "M-sep"
-    assert ("restore", "mi50-router", "mi50-27b") in park.events
+    assert ("restore", "backend-u", "backend-h") in park.events
     assert ("restore", "rx-35b", "35b") in park.events
-    assert park.resident[("mi50-router", "mi50-27b")] == 12000
+    assert park.resident[("backend-u", "backend-h")] == 12000
     assert park.resident[("rx-35b", "35b")] == 5000
     # o 27B da 3090 nunca foi drenado
-    assert ("save", "rtx3090-27b", "27b") not in park.events
+    assert ("save", "backend-au", "27b") not in park.events
 
 
 async def test_falha_de_dreno_nao_entra_no_bloco_e_mantem_o_modo(park):
@@ -165,7 +165,7 @@ async def test_falha_de_dreno_nao_entra_no_bloco_e_mantem_o_modo(park):
     assert r.mode == "M-sep"
     assert r.switching is None
     assert park.ready["amd-block"] is False
-    assert r.snapshot()["unit_products"]["u-mi50"] == "27b"
+    assert r.snapshot()["unit_products"]["u-backend-e"] == "27b"
 
 
 async def test_m_rpc_bloco_cruzado_ocupa_as_tres_unidades(park):
@@ -173,21 +173,21 @@ async def test_m_rpc_bloco_cruzado_ocupa_as_tres_unidades(park):
     r = await router(park)
     assert await r.switch_mode("M-RPC", "teste") is True
     assert r.mode == "M-RPC"
-    assert ("deactivate", "rtx3090-27b") in park.events      # a 3090 sai do 27B
-    assert ("deactivate", "mi50-router") in park.events
+    assert ("deactivate", "backend-au") in park.events      # a 3090 sai do 27B
+    assert ("deactivate", "backend-u") in park.events
     assert ("activate", "amd-block", "35b") in park.events
     assert ("activate", "rpc-3090", "27b") in park.events
-    for name in ("rtx3090-27b", "mi50-router", "rx-35b"):
+    for name in ("backend-au", "backend-u", "rx-35b"):
         assert not r.allow_backend(name), name
     assert r.allow_backend("amd-block") and r.allow_backend("rpc-3090")
     with pytest.raises(ProductUnavailable):
         await r.enter("flash", timeout=0.1)                  # produto fora de qualquer modo
 
     # as tres sessoes drenadas voltam ao M-sep
-    assert park.saved[("rtx3090-27b", "27b")] == 9000
+    assert park.saved[("backend-au", "27b")] == 9000
     assert await r.switch_mode("M-sep", "teste") is True
-    assert park.resident[("rtx3090-27b", "27b")] == 9000
-    assert park.resident[("mi50-router", "mi50-27b")] == 12000
+    assert park.resident[("backend-au", "27b")] == 9000
+    assert park.resident[("backend-u", "backend-h")] == 12000
     assert park.resident[("rx-35b", "35b")] == 5000
 
 
@@ -210,19 +210,19 @@ async def test_unidade_que_volta_religa_o_que_foi_desligado(park):
 
 async def test_unidade_ausente_como_a_3090_nao_derruba_os_outros(park):
     park.present["u-3090"] = False
-    park.ready["rtx3090-27b"] = False
+    park.ready["backend-au"] = False
     r = await router(park)
     assert r.mode == "M-sep"
-    assert not r.allow_backend("rtx3090-27b")
+    assert not r.allow_backend("backend-au")
 
     lease = await r.enter("27b")
-    assert lease.backend == "mi50-router", "27B cai na MI50 (preferencia seguinte)"
+    assert lease.backend == "backend-u", "27B cai na backend-e (preferencia seguinte)"
     lease.release()
     lease = await r.enter("35b")
     assert lease.backend == "rx-35b"
     lease.release()
 
-    # o bloco AMD (RX+MI50) sobe mesmo com a 3090 ausente: a falta fica isolada
+    # o bloco AMD (RX+backend-e) sobe mesmo com a 3090 ausente: a falta fica isolada
     assert await r.switch_mode("M-HIP", "teste") is True
     assert r.mode == "M-HIP"
     lease = await r.enter("35b", ctx=262144)
@@ -233,58 +233,58 @@ async def test_unidade_ausente_como_a_3090_nao_derruba_os_outros(park):
     assert r.broken is False
     assert r.allow_backend("amd-block")
 
-    # e a volta nao perde a MI50 por causa da 3090 ausente
+    # e a volta nao perde a backend-e por causa da 3090 ausente
     assert await r.switch_mode("M-sep", "teste") is True
     lease = await r.enter("27b")
-    assert lease.backend == "mi50-router"
+    assert lease.backend == "backend-u"
     lease.release()
 
 
 # ---- (b) roteamento por produto + troca de modo da unidade compartilhada --
 
 async def test_troca_por_modo_da_unidade_compartilhada_drena_e_volta(park):
-    # sem 3090 e sem RX: o 27B e o 35B so existem na MI50 (unidade compartilhada, S2)
+    # sem 3090 e sem RX: o 27B e o 35B so existem na backend-e (unidade compartilhada, S2)
     park.present["u-3090"] = False
     park.present["u-rx"] = False
-    park.ready["rtx3090-27b"] = False
+    park.ready["backend-au"] = False
     park.ready["rx-35b"] = False
     r = await router(park)
-    assert r.unit_product("u-mi50") == "27b"
+    assert r.unit_product("u-backend-e") == "27b"
 
     waiting = asyncio.create_task(r.enter("35b", timeout=3))
     await asyncio.sleep(0.05)
     assert not waiting.done()
     assert await r.step() is True
     lease = await waiting
-    assert lease.backend == "mi50-router"
-    assert r.unit_product("u-mi50") == "35b"
+    assert lease.backend == "backend-u"
+    assert r.unit_product("u-backend-e") == "35b"
     lease.release()
 
     # protocolo: drenou antes de desligar e salvou o KV do produto que saiu
-    deactivate = park.events.index(("deactivate", "mi50-router"))
-    assert park.events.index(("drain", "mi50-router")) < deactivate
-    assert park.events.index(("save", "mi50-router", "mi50-27b")) < deactivate
-    assert ("activate", "mi50-router", "mi50-35b") in park.events
+    deactivate = park.events.index(("deactivate", "backend-u"))
+    assert park.events.index(("drain", "backend-u")) < deactivate
+    assert park.events.index(("save", "backend-u", "backend-h")) < deactivate
+    assert ("activate", "backend-u", "backend-l") in park.events
 
     # volta para o 27B: demanda + step, KV do 27B restaurado
-    park.free["mi50-router"] = 2
+    park.free["backend-u"] = 2
     waiting = asyncio.create_task(r.enter("27b", timeout=3))
     await asyncio.sleep(0.05)
     assert await r.step() is True
     lease = await waiting
-    assert lease.backend == "mi50-router"
+    assert lease.backend == "backend-u"
     lease.release()
-    assert r.unit_product("u-mi50") == "27b"
-    assert park.resident[("mi50-router", "mi50-27b")] == 12000
+    assert r.unit_product("u-backend-e") == "27b"
+    assert park.resident[("backend-u", "backend-h")] == 12000
 
 
 async def test_histerese_impede_troca_com_o_produto_atual_em_uso(park):
     park.present["u-3090"] = False
-    park.ready["rtx3090-27b"] = False
+    park.ready["backend-au"] = False
     r = await router(park)
     r.policy.min_mode_s = 600
     lease = await r.enter("27b")
-    assert r.decide_unit_product("u-mi50") is None
+    assert r.decide_unit_product("u-backend-e") is None
     lease.release()
 
 
@@ -344,10 +344,10 @@ async def test_admissao_recusa_cpu_e_falha_fechada_sem_amostra(park):
 
 async def test_admissao_nao_afeta_placement_residente(park):
     r = await router(park, offload_config(), host=Probe(error=OSError("sem /proc")))
-    placement = [pl for pl in r.placements() if pl.backend == "rtx3090-27b"][0]
+    placement = [pl for pl in r.placements() if pl.backend == "backend-au"][0]
     assert r.admission.check(placement) == (True, "resident")
     lease = await r.enter("27b")
-    assert lease.backend == "rtx3090-27b"
+    assert lease.backend == "backend-au"
     lease.release()
 
 
@@ -361,8 +361,8 @@ def facts(sha="a" * 64, contract=None, ctx=131072, np=2, k="q8_0", v="q4_0"):
 
 
 def handoff_park(park, **kw):
-    park.facts[("rtx3090-27b", "27b")] = facts(**kw)
-    park.facts[("mi50-router", "mi50-27b")] = facts(**kw)
+    park.facts[("backend-au", "27b")] = facts(**kw)
+    park.facts[("backend-u", "backend-h")] = facts(**kw)
     return park
 
 
@@ -370,12 +370,12 @@ async def test_handoff_v4_entre_unidades_aprova_e_executa(park):
     handoff_park(park)
     r = await router(park)
     plan = await r.plan_handoff("27b", 9000)
-    assert plan.source.backend == "rtx3090-27b"
-    assert plan.target.backend == "mi50-router"
+    assert plan.source.backend == "backend-au"
+    assert plan.target.backend == "backend-u"
     assert set(plan.source.units) & set(plan.target.units) == set()
     assert plan.contract["state_version"] == 4
     assert await r.execute_handoff(plan) is True
-    assert park.transfers == [("rtx3090-27b", "mi50-router", 9000, "mi50-27b")]
+    assert park.transfers == [("backend-au", "backend-u", 9000, "backend-h")]
     assert await r.handoff("27b", 9000) is True
 
 
@@ -383,14 +383,14 @@ async def test_handoff_v4_recusa_gguf_contrato_slot_e_limiar(park):
     handoff_park(park)
     r = await router(park)
 
-    park.facts[("mi50-router", "mi50-27b")] = facts(sha="b" * 64)
+    park.facts[("backend-u", "backend-h")] = facts(sha="b" * 64)
     with pytest.raises(HandoffRejected, match="GGUF SHA256"):
         await r.plan_handoff("27b", 9000)
 
     v2 = {"contract": "legacy-v2", "family": "fork-v2", "kv_layout": "fork-v2",
           "state_version": 2, "read_versions": [2], "write_versions": [2]}
     handoff_park(park)
-    park.facts[("mi50-router", "mi50-27b")] = facts(contract=v2)
+    park.facts[("backend-u", "backend-h")] = facts(contract=v2)
     # t2416 (nota): a mensagem virou "contrato <lado> fora do aceito (…; aceitos v…)" quando a
     # config passou a declarar `state_versions_aceitos` (t2415); o regex aceita as duas formas.
     with pytest.raises(HandoffRejected, match="fora do (v4|aceito)"):
@@ -404,25 +404,25 @@ async def test_handoff_v4_recusa_gguf_contrato_slot_e_limiar(park):
     with pytest.raises(HandoffRejected, match="minimo"):
         await r.plan_handoff("27b", 1000)
 
-    park.free["mi50-router"] = 0
+    park.free["backend-u"] = 0
     with pytest.raises(HandoffRejected, match="slot livre"):
         await r.plan_handoff("27b", 9000)
-    park.free.pop("mi50-router")
+    park.free.pop("backend-u")
 
 
 async def test_handoff_suspenso_com_unidade_compartilhada_no_35b(park):
     handoff_park(park)
     r = await router(park)
-    # MI50 carregada no 35B (S2): ela nao pode receber o handoff do 27B enquanto nao voltar
-    r._unit_products["u-mi50"] = "35b"
-    park.model["mi50-router"] = "mi50-35b"
-    with pytest.raises(HandoffRejected, match="unidade_em_outro_produto:u-mi50"):
-        await r.plan_handoff("27b", 9000, target_unit="u-mi50")
+    # backend-e carregada no 35B (S2): ela nao pode receber o handoff do 27B enquanto nao voltar
+    r._unit_products["u-backend-e"] = "35b"
+    park.model["backend-u"] = "backend-l"
+    with pytest.raises(HandoffRejected, match="unidade_em_outro_produto:u-backend-e"):
+        await r.plan_handoff("27b", 9000, target_unit="u-backend-e")
 
     # sem a 3090 nao ha segunda unidade para o 27B: recusa por destino, nunca handoff na mesma
     park.present["u-3090"] = False
-    park.ready["rtx3090-27b"] = False
-    r._unit_products["u-mi50"] = "27b"
+    park.ready["backend-au"] = False
+    r._unit_products["u-backend-e"] = "27b"
     with pytest.raises(HandoffRejected, match="origem|destino"):
         await r.plan_handoff("27b", 9000)
 
@@ -498,7 +498,7 @@ def test_config_reprova_unidade_modo_e_backend_desconhecidos():
 def test_config_reprova_bloco_exclusivo_com_duas_unidades_e_produto_sem_model():
     bad = units_block()
     bad["modes"]["M-HIP"]["placements"].append(
-        {"product": "27b", "backend": "rtx3090-27b", "units": ["u-rx"]})
+        {"product": "27b", "backend": "backend-au", "units": ["u-rx"]})
     with pytest.raises(ValueError, match="bloco exclusivo"):
         config(units=bad)
 
@@ -533,17 +533,17 @@ def test_config_reprova_admissao_e_handoff_incoerentes():
 def test_placement_dos_produtos_declara_as_unidades():
     cfg = config()
     assert units_backends(cfg.settings.units) == {
-        "u-3090": {"rtx3090-27b", "rpc-3090"},
+        "u-3090": {"backend-au", "rpc-3090"},
         "u-rx": {"rx-35b", "amd-block"},
-        "u-mi50": {"mi50-router", "amd-block"},
+        "u-backend-e": {"backend-u", "amd-block"},
     }
     # bloco e processo unico sobre VARIAS unidades; 27B na 3090 dentro do M-HIP nao e bloco
     m_hip = {pl.backend: pl for pl in UnitRouter(cfg.settings.units,
-                                                  FakePark(running=("rtx3090-27b", "mi50-router", "rx-35b"))
+                                                  FakePark(running=("backend-au", "backend-u", "rx-35b"))
                                                  ).placements("M-HIP")}
     assert m_hip["amd-block"].block is True
-    assert m_hip["rtx3090-27b"].block is False
-    placement = Placement(mode="M-sep", product="27b", backend="rtx3090-27b", model="27b",
+    assert m_hip["backend-au"].block is False
+    placement = Placement(mode="M-sep", product="27b", backend="backend-au", model="27b",
                           units=("u-3090",), block=False, offload=False,
                           working_set_mib=0.0, ctx=131072)
-    assert placement.key == ("27b", "rtx3090-27b", ("u-3090",))
+    assert placement.key == ("27b", "backend-au", ("u-3090",))

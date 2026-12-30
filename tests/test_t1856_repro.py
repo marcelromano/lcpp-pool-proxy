@@ -8,7 +8,7 @@ prova a espera com teto, a liberacao do fence por epoch e a preservacao do dirty
 Cenarios do journal:
 1. `local/pool` (low) com um slot ainda reservado  -> `dirty snapshot unavailable` em ~0,5 s;
 2. writer pos-resposta (save adiado) em andamento -> save concorrente recusado -> 503 imediato;
-3. `mi50-router` parado/religado por janela gpu-run -> `mark_failure`/epoch deixam
+3. `backend-u` parado/religado por janela gpu-run -> `mark_failure`/epoch deixam
    `dirty_fenced`+`operation_blocked` ligados; todo pedido de primeiro plano leva 503 imediato
    mesmo depois do backend voltar ao ar (nada limpa o fence ate reiniciar o pool-proxy).
 """
@@ -77,7 +77,7 @@ async def test_low_slot_busy_waits_for_the_slot_instead_of_immediate_503(setup_p
     release(p, source)
     p.app.cfg.settings.dirty_wait_s = 5.0
     p.app.cfg.settings.dirty_poll_s = 0.02
-    target = p.app.pool.states["mi50"]
+    target = p.app.pool.states["backend-e"]
     target.slot_busy.add(0)                                     # slot reservado por outro pedido
     info = RequestInfo.from_body({"model": "pool", "messages": NEXT}, p.app.cfg.settings)
     t0 = time.monotonic()
@@ -95,7 +95,7 @@ async def test_low_slot_busy_still_503_after_the_cap(setup_pair, tmp_path):
     release(p, source)
     s = p.app.cfg.settings
     s.dirty_wait_s, s.dirty_poll_s = 0.3, 0.02
-    target = p.app.pool.states["mi50"]
+    target = p.app.pool.states["backend-e"]
     target.slot_busy.add(0)
     info = RequestInfo.from_body({"model": "pool", "messages": NEXT}, p.app.cfg.settings)
     t0 = time.monotonic()
@@ -111,7 +111,7 @@ async def test_dirty_wait_zero_keeps_the_old_immediate_503(setup_pair, tmp_path)
     p, a, b, source = await prepared(setup_pair, tmp_path)
     release(p, source)
     p.app.cfg.settings.dirty_wait_s = 0.0
-    target = p.app.pool.states["mi50"]
+    target = p.app.pool.states["backend-e"]
     target.slot_busy.add(0)
     info = RequestInfo.from_body({"model": "pool", "messages": NEXT}, p.app.cfg.settings)
     t0 = time.monotonic()

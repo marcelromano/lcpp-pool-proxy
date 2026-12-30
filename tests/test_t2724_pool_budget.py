@@ -294,7 +294,7 @@ def test_usage_do_pool_separa_parques_do_quente(tmp_path):
     rec.board = None
     rec.slot = None
     assert sched.virt.enabled
-    sched.virt.mark_resident("s-parque", "amd-block-35b", 0, 32768, nbytes=2048)
+    sched.virt.mark_resident("s-parque", "backend-b", 0, 32768, nbytes=2048)
     sched.virt.mark_parked("s-parque", 2048, 32768)
     clock.advance(5)
     uso = sched.vault_pool_usage()

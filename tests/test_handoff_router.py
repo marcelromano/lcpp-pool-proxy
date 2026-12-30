@@ -20,7 +20,7 @@ class RouterTarget(FakeRouter):
     """Router falso cujo filho q27 tambem fala o protocolo de handoff (props/template/tokenize/slots)."""
 
     def __init__(self, directory, **kw):
-        super().__init__("mi50", models=("q27", "q35"), **kw)
+        super().__init__("backend-e", models=("q27", "q35"), **kw)
         self.directory = directory
         self.tokens = list(range(16))
         self.gguf = GGUF
@@ -130,7 +130,7 @@ async def rig(tmp_path):
         r = RouterTarget(dst)
         await r.start()
         pol = {**POLICY, **(policy or {})}
-        router_cfg = {"name": "mi50", "url": r.url, "np": 1, "router": True, "prefill_tps": 100, "decode_tps": 30,
+        router_cfg = {"name": "backend-e", "url": r.url, "np": 1, "router": True, "prefill_tps": 100, "decode_tps": 30,
                       "model_engine_ids": {"q27": "router-q27", "q35": "router-q35"},
                       "model_engine_owners": {"q27": "pool-proxy", "q35": "pool-proxy"},
                       "slotops_ledger_dir": str(tmp_path / "router-ledger"),
@@ -142,12 +142,12 @@ async def rig(tmp_path):
         backends = [be(a, prefill_tps=1000, handoff_model_path=a.gguf, handoff_gguf_path=str(gguf),
                        handoff_state_format="mainline-q8-q8"), router_cfg]
         cfg = make_cfg(backends, models=["pool", "other"], probe_enabled=False, long_prompt_tokens=1,
-                       handoff_enabled=True, handoff_source="3090", handoff_target="mi50",
+                       handoff_enabled=True, handoff_source="3090", handoff_target="backend-e",
                        handoff_models=list(handoff_models), handoff_min_tokens=8, handoff_transport="copy",
                        handoff_source_dir=str(src), handoff_target_dir=str(dst), **(settings or {}))
         p = await Proxy(App(cfg)).start()
         live.append((p, a, r))
-        mgr = p.app.modes["mi50"]
+        mgr = p.app.modes["backend-e"]
         await until(lambda: mgr.mode == initial and mgr.switching is None)
         r.calls.clear()
         for _ in range(400):
@@ -172,7 +172,7 @@ def ops(r, *kinds):
 async def test_router_target_model_loaded(rig):
     p, a, r, mgr = await rig("m27")
     status, backend, reason, _ = await p.chat(U)
-    assert (status, backend, reason) == (200, "mi50", "handoff")
+    assert (status, backend, reason) == (200, "backend-e", "handoff")
     assert not ops(r, "load", "unload")
     # tudo com o modelo canonico e autoload=false; restore no arquivo do diretorio do modelo
     assert ("props", "q27") in r.events and ("slots", "q27") in r.events
@@ -188,7 +188,7 @@ async def test_router_target_needs_load(rig):
     p, a, r, mgr = await rig("m35")
     assert r.st == {"q27": "unloaded", "q35": "loaded"}
     status, backend, reason, _ = await p.chat(U)
-    assert (status, backend, reason) == (200, "mi50", "handoff")
+    assert (status, backend, reason) == (200, "backend-e", "handoff")
     assert r.st == {"q27": "loaded", "q35": "unloaded"} and mgr.mode == "m27"
     # carga antes de qualquer restore e nunca dois modelos de GPU ao mesmo tempo
     assert ops(r, "load", "unload") == [("unload", "q35"), ("load", "q27")]
@@ -225,7 +225,7 @@ async def test_overlap_load_runs_during_prefill(rig):
     assert ("props", "q27") not in r.events                # verificacoes do destino esperam a lease
     a.pause.set()
     status, backend, reason, _ = await task
-    assert (status, backend, reason) == (200, "mi50", "handoff") and mgr.active == 0
+    assert (status, backend, reason) == (200, "backend-e", "handoff") and mgr.active == 0
     m = p.app.metrics
     assert m.stage_count["lease_wait"] == 1 and m.stage_sum["lease_wait"] == 0.0
     assert m.stage_count["prefill_save"] == 1 and m.stage_count["restore"] == 1
@@ -266,7 +266,7 @@ async def test_overlap_slow_load_is_waited(rig, monkeypatch):
     finally:
         release_load.set()
     status, backend, reason, _ = await asyncio.wait_for(task, 5)
-    assert (status, backend, reason) == (200, "mi50", "handoff")
+    assert (status, backend, reason) == (200, "backend-e", "handoff")
     assert any(e[0] == 'save' for e in a.events)
     assert any(e[0] == 'restore' for e in r.events)
     assert mgr.active == 0

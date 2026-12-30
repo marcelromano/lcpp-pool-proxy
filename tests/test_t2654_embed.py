@@ -457,7 +457,7 @@ def test_config_enabled_exige_a_Infraestrutura_do_atuador():
     with pytest.raises(ValueError) as exc:
         _cfg(models=["bge-m3"],
              on_demand={"enabled": True, "url": "http://192.0.2.1:8199",
-                        "host": "root@rtx3090-host"})
+                        "host": "root@backend-bz"})
     assert "embedder sob demanda exige" in str(exc.value)
 
 
@@ -468,29 +468,29 @@ def test_config_enabled_exige_unit_propria():
         "units": {
             "enabled": True,
             "default_mode": "S-MIX",
-            "units": {"u-3090": {"arch": "cuda", "host": "rtx3090"}},
+            "units": {"u-3090": {"arch": "cuda", "host": "backend-at"}},
             "modes": {"S-MIX": {"placements": [
                 {"backend": "a", "units": ["u-3090"], "product": "27b"}]}},
             "products": {"27b": {"ctx_min": 1024}},
             "actuator": {"enabled": True,
-                         "engines": {"a": {"host": "root@rtx3090-host",
-                                           "unit": "nvidia-ik"}}},
-            "scheduler": {"enabled": True, "gpu_queue_sources": {"u-3090": "rtx3090"}},
+                         "engines": {"a": {"host": "root@backend-bz",
+                                           "unit": "backend-ae"}}},
+            "scheduler": {"enabled": True, "gpu_queue_sources": {"u-3090": "backend-at"}},
         },
         "testjobs": {"token_credential": "testjob",
-                     "boards": {"rtx3090": {
+                     "boards": {"backend-at": {
                          "backends": ["a"],
                          "executor_url": "http://127.0.0.1:1/",
                          "executor_job_root": "/var/lib/pool-proxy/testjobs"}}},
     }
     embed = {"models": ["bge-m3"],
              "on_demand": {"enabled": True, "url": "http://192.0.2.1:8199",
-                           "host": "root@rtx3090-host", "unit": "u-3090",
+                           "host": "root@backend-bz", "unit": "u-3090",
                            "companion": "a", "setups": ["S-MIX"]}}
     ok = from_dict({"backends": [{"name": "a", "url": "http://127.0.0.1:1/"}],
                     "settings": {**base, "embed": embed}})
     assert ok.settings.embed.on_demand.enabled is True
-    ruim = {**embed, "on_demand": {**embed["on_demand"], "service": "nvidia-ik"}}
+    ruim = {**embed, "on_demand": {**embed["on_demand"], "service": "backend-ae"}}
     with pytest.raises(ValueError) as exc:
         from_dict({"backends": [{"name": "a", "url": "http://127.0.0.1:1/"}],
                    "settings": {**base, "embed": ruim}})
@@ -504,7 +504,7 @@ def test_wait_e_inferencia_tem_de_caber_no_timeout_do_cliente():
     # dormente: sem exigir infra; a conta so' vale para o produto ligado
     assert _cfg(**embed).settings.embed.timeout_s == 10
     embed["on_demand"] = {"enabled": True, "url": "http://192.0.2.1:8199",
-                          "host": "root@rtx3090-host", "wait_s": 20, "inference_s": 15}
+                          "host": "root@backend-bz", "wait_s": 20, "inference_s": 15}
     with pytest.raises(ValueError) as exc:
         _cfg(**{**embed, "timeout_s": 30})
     # reprova antes de checar a infraestrutura (a conta e' do produto)
@@ -536,13 +536,13 @@ def test_snippet_do_deploy_e_valido_no_parser_real():
     od = cfg.settings.embed.on_demand
     assert cfg.settings.embed.dimension == 1024
     assert od.service == "bge-m3-embed-nvidia" and od.unit == "u-3090"
-    assert od.companion == "rtx3090-27b" and od.setups == ["S-MIX"]
+    assert od.companion == "backend-au" and od.setups == ["S-MIX"]
     assert od.device == "gpu"
     # t2828: a janela `gpu-run` passou a ESPERAR (era 0 = 503 na hora).
     assert od.wait_window_s == 20 and od.wait_busy_s == 20
     # t2828: o piso do ALERTA segue a folga MEDIDA (1 280 serve às duas formas da unit).
     assert od.warm_min_free_mib == 1280
-    # t2831: portao de VRAM LIGADO na ponte viva do rtx3090-host (:8011) e teto de tokens
+    # t2831: portao de VRAM LIGADO na ponte viva do backend-bz (:8011) e teto de tokens
     # declarado igual ao `-ub` da unit viva (512) — e' o que manda o chunk longo para a CPU.
     assert od.probe_url == "http://192.0.2.1:8011/health"
     assert od.min_free_mib == 1600 and od.min_free_inflight_mib == 600
@@ -566,7 +566,7 @@ def test_candidato_do_deploy_tem_o_bloco_dormente_e_igual_ao_fragmento():
     leva o MESMO bloco `embed` do fragmento — e DORMENTE.
 
     Dormente de proposito: ligar o produto exige, na mesma janela, a allowlist do `engine-ctl`
-    no rtx3090-host, a chave virtual `openviking` e (se os pisos de VRAM forem ligados) a ponte de
+    no backend-bz, a chave virtual `openviking` e (se os pisos de VRAM forem ligados) a ponte de
     telemetria. Deployar `enabled: true` antes disso deixaria o produto em `start_failed` e o
     canal de alerta cheio de `pool_embed_up=0`.
     """

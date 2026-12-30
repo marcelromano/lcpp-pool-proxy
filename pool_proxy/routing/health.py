@@ -42,11 +42,18 @@ class HealthSampleMixin:
         """
         # t2513/S19: a amostra (prazo, status e motivo) e' do cliente unico; o vocabulario do
         # `reason` e' o mesmo de antes (`ok`/`http_N`/`timeout`/nome da excecao).
+        health_kw = {}
+        readiness = getattr(st.cfg, "health_readiness_path", "")
+        if readiness:
+            health_kw["path"] = readiness
+        loaded = getattr(st.cfg, "health_loaded_field", "")
+        if loaded:
+            health_kw["loaded_field"] = loaded
         sample = await self.engine.health(self.engine.target(st),
-                                         timeout=self.cfg.settings.health_timeout_s)
+                                         timeout=self.cfg.settings.health_timeout_s, **health_kw)
         ok, reason = sample.ok, sample.reason
-        if ok and st.modes is not None and st.modes.broken:
-            return None     # router responde mas esta sem o modelo do modo: o ModeManager decide a volta
+        if (ok or getattr(sample, "idle_unloaded", False)) and st.modes is not None and st.modes.broken:
+            return None     # router responde (ocioso ou ok) mas esta sem o modelo do modo: o ModeManager decide a volta
         # t2869 item 4: com fonte de progresso (router mode), a amostra carrega o progresso
         # de carga e o prazo da espera por saude pode esticar enquanto ele avancar.
         if not ok:
@@ -74,10 +81,18 @@ class HealthSampleMixin:
                 # backend voltou: tenta o D2 na hora, sem restart do proxy (t1754)
                 self._schedule_tier_retry()
         elif self._classify_sample(st, sample) == "loading":
-            # t2869 item 2: `503 Loading model` e' carga legitima. NAO vai para
-            # `pool.mark_failure` — a placa mantem o estado anterior (`ok`/`held`), o streak
-            # nao cresce e `dirty_fenced` nunca e' armado por carga.
-            self._note_loading(st)
+            if getattr(sample, "idle_unloaded", False):
+                # 200 loaded:false ocioso: engine viva e roteavel (a proxima requisicao recarrega);
+                # nao entra no episodio de carga nem expira para falha.
+                self._leave_loading(st, motivo="idle_unloaded")
+                self.pool.mark_ok(st)
+                if st.dirty_fenced:
+                    await self._release_lost_dirty(st)
+            else:
+                # t2869 item 2: `503 Loading model` e' carga legitima. NAO vai para
+                # `pool.mark_failure` — a placa mantem o estado anterior (`ok`/`held`), o streak
+                # nao cresce e `dirty_fenced` nunca e' armado por carga.
+                self._note_loading(st)
         else:
             # t2416/F-088: a histerese (held/absent) e a transicao (com motivo e streak) ficam no
             # `Pool.mark_failure`, o MESMO caminho de log do `mark_failure` do pedido; aqui so o
@@ -141,6 +156,8 @@ class HealthSampleMixin:
             return "ok"
         if not sample.loading:
             return "fail"
+        if getattr(sample, "idle_unloaded", False):
+            return "loading"        # ocioso 200 loaded:false: nao expira nem vira falha
         if not bool(getattr(self.cfg.settings, "engine_loading_hold", True)):
             return "fail"
         if self._loading_expired(st):

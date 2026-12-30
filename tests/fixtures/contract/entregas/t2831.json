@@ -2,7 +2,7 @@
   "schema": "pool-entrega/2",
   "entrega": "t2831",
   "base": "deploy/config-t2275-gpu-window.yaml (referencia da t2275; diff do arquivo do deploy)",
-  "motivo": "t2831 — perna de CPU do embedder (`device`, `max_input_tokens`, portão de VRAM ligado na ponte viva do rtx3090-host e o bloco `fallback` inteiro). O defeito: com o 35B na 3090 (`S-35N`) o embedder de GPU nao sobe e o chunk > 512 tokens nao e' aceito.",
+  "motivo": "t2831 — perna de CPU do embedder (`device`, `max_input_tokens`, portão de VRAM ligado na ponte viva do backend-bz e o bloco `fallback` inteiro). O defeito: com o 35B na 3090 (`S-35N`) o embedder de GPU nao sobe e o chunk > 512 tokens nao e' aceito.",
   "rollback": "reverter as folhas desta entrega na config do deploy (o valor anterior e o da viva/referencia citada no motivo).",
   "added": [
     "settings.embed.on_demand.device",

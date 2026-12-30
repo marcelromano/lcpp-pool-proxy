@@ -341,7 +341,7 @@ HTTP_VERBS = frozenset({"get", "post", "put", "patch", "delete", "head", "reques
 HTTP_OTHER_SERVICES: dict[str, str] = {
     "pool_proxy/stt.py": "servico STT/whisper (legs e `/health` do leg), nao a engine do pool",
     "pool_proxy/embed.py": "embedder BGE-M3 sob demanda (`/v1/embeddings` e `/health`), nao a engine do pool",
-    "pool_proxy/swap35.py": "`prefill35-ctl` do rtx3090-host (`/engine/...` da janela do 35B)",
+    "pool_proxy/swap35.py": "`prefill35-ctl` do backend-bz (`/engine/...` da janela do 35B)",
     "pool_proxy/media/voice.py": "executor de voz (estudio-voz/backends TTS-STT, F-106), nao a engine do pool",
     "pool_proxy/media/comfy.py": "instancias ComfyUI (`/prompt`, `/history`, `/queue`; F-106), nao a engine do pool",
 }

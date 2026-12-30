@@ -90,8 +90,8 @@ def test_recorder_ring_and_percentiles():
 
 def test_key_class_never_exposes_session_name():
     assert key_class('sess-abc123.bin') == 'session'
-    assert key_class('pp-mi50-27b-slot0.bin') == 'slot'
-    assert key_class('t1670-normal-mi50') == 'generation'
+    assert key_class('pp-backend-j.bin') == 'slot'
+    assert key_class('t1670-normal-backend-e') == 'generation'
     recorded = PhaseRecorder(capacity=2, emit_log=False).record(
         'restore', 'ok', {'total': 1.0}, key='sess-abc123.bin')
     assert 'abc123' not in json.dumps(recorded)
@@ -140,7 +140,7 @@ class FakeSlotOps:
 
     def __init__(self, adapter):
         self.tier_adapter = adapter
-        self.engine_id = 'mi50-27b'
+        self.engine_id = 'backend-h'
 
     from pool_proxy.slotops import SlotOperations as _SO
     _execute_tier = _SO._execute_tier

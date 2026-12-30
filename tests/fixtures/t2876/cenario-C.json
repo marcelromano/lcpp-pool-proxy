@@ -13,12 +13,12 @@
   },
   "candidates": [
     {
-      "backend": "amd-block-35b",
+      "backend": "backend-b",
       "product": "35b",
       "model": "qwen3.6-35b-mhip",
       "units": [
         "u-rx",
-        "u-mi50"
+        "u-backend-e"
       ],
       "live": true,
       "starts": false,
@@ -31,7 +31,7 @@
         0,
         11.039953,
         -2,
-        "amd-block-35b"
+        "backend-b"
       ],
       "slots_free": 2,
       "ctx_max": 262144,
@@ -52,13 +52,13 @@
     }
   ],
   "refusals": {
-    "rtx3090-27b": {
+    "backend-au": {
       "product": "27b",
       "eligible": true,
       "refusal": null,
       "ticket": "none"
     },
-    "amd-block-35b": {
+    "backend-b": {
       "product": "35b",
       "eligible": false,
       "refusal": "engine_down",
@@ -70,7 +70,7 @@
     "backend": null,
     "slot": null,
     "reason": "nenhuma placa compativel agora",
-    "detail": "amd-block-35b:health_down",
+    "detail": "backend-b:health_down",
     "retry_after_s": null
   },
   "plan": {

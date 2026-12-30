@@ -196,14 +196,14 @@ def test_metrics_publicam_ticks_decisions_blocked_by_e_would_refuse(tmp_path):
 def test_metrics_publicam_despejo_de_kv_acumulado_por_placa(tmp_path):
     """`pool_board_kv_evictions_total{backend}`: o contador que só existia como delta."""
     sched, _park, _clock, _cfg = _make(tmp_path, vault={"max_bytes": 4 * 1024, "ttl_s": 0})
-    board = sched.boards["rtx3090-27b"]
+    board = sched.boards["backend-au"]
     antes = int(board.evicted_lru)
     sched._publish_board_metrics()
     texto = sched.metrics.render([])
-    assert "pool_board_kv_evictions_total{backend=\"rtx3090-27b\"} %d" % antes in texto
+    assert "pool_board_kv_evictions_total{backend=\"backend-au\"} %d" % antes in texto
     # um despejo unificado (caminho da engine) move a série junto com o contador da placa
     board.evicted_lru = antes + 3
     sched._publish_board_metrics()
     texto = sched.metrics.render([])
-    assert 'pool_board_kv_evictions_total{backend="rtx3090-27b"} %d' % (antes + 3) in texto
+    assert 'pool_board_kv_evictions_total{backend="backend-au"} %d' % (antes + 3) in texto
     assert "# TYPE pool_board_kv_evictions_total counter" in texto

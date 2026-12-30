@@ -2,7 +2,7 @@
   "schema": "pool-entrega/2",
   "entrega": "commit-d619db5",
   "base": "master: deploy/config-t2318-combined.yaml",
-  "motivo": "12/12: sob carga o /health do llama-server HIP leva ~7 s e a ponte do rx-host ~13 s; timeout 2 s marcava amd-block-q4 absent a cada 1-2 min e gerava queue_timeout aos clientes.",
+  "motivo": "12/12: sob carga o /health do llama-server HIP leva ~7 s e a ponte do rx-host ~13 s; timeout 2 s marcava backend-d absent a cada 1-2 min e gerava queue_timeout aos clientes.",
   "rollback": "timeout_s: 2.0 na ponte do rx-host e redeploy.",
   "added": [],
   "removed": [],

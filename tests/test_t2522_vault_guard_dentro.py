@@ -287,11 +287,11 @@ def test_poda_e_contagem_de_bytes_ignoram_o_arquivo_de_dono(tmp_path):
     sched, _park, _clock, _cfg_ = _make(cofre, vault={"ttl_s": 0, "max_bytes": 0})
     guard = vault_guard.acquire(_cfg(cofre), instance="producao")
     try:
-        dono = cofre / vault_guard.OWNER_FILE
-        assert dono.is_file()
+        owner_path = cofre / vault_guard.OWNER_FILE
+        assert owner_path.is_file()
         _put_snapshot(cofre, sched, "s1", size=1024)
         assert sched.vault_bytes() == 1024                # o dono nao entra na conta
-        orfao = cofre / "unit-rtx3090-27b-0-orfao.bin"
+        orfao = cofre / "unit-backend-bi.bin"
         orfao.write_bytes(b"x" * 64)
         # mtime no passado: com grace_s=0 a poda compara mtime com o relógio, e sob carga
         # (gate em paralelo) / granularidade do FS o órfão recém-escrito podia parecer "novo".
@@ -299,8 +299,8 @@ def test_poda_e_contagem_de_bytes_ignoram_o_arquivo_de_dono(tmp_path):
         os.utime(orfao, (velho, velho))
         assert sched.prune_orphan_snapshots(grace_s=0) == 1
         assert not orfao.exists()                         # orfao sai...
-        assert dono.is_file()                             # ...e o arquivo de dono fica
-        assert _files(cofre) == {vault_guard.OWNER_FILE, "unit-rtx3090-27b-0-s1.bin"}
+        assert owner_path.is_file()                             # ...e o arquivo de dono fica
+        assert _files(cofre) == {vault_guard.OWNER_FILE, "unit-backend-bn.bin"}
         assert sched.vault_bytes() == 1024
         assert sched.snapshot()["vault"]["snapshots"] == 1
     finally:
@@ -316,11 +316,11 @@ def test_reconciliacao_do_frio_preserva_o_arquivo_de_dono(tmp_path):
     frio.mkdir(parents=True)
     guard = vault_guard.acquire(_cfg(tmp_path / "handoff", cold=str(frio)))
     try:
-        dono = frio / vault_guard.OWNER_FILE
-        assert dono.is_file()
+        owner_path = frio / vault_guard.OWNER_FILE
+        assert owner_path.is_file()
         cold = ColdVault(VaultColdCfg(enabled=True, dir=str(frio)), str(tmp_path / "hot"))
         cold.recover()
-        assert dono.is_file()                             # nem apagado, nem "orfao"
+        assert owner_path.is_file()                             # nem apagado, nem "orfao"
         assert cold.stats()["generations"] == 0
         assert cold.stats()["bytes"] == 0                 # o dono nao e' geracao fria
         assert guard.holds(frio) is True

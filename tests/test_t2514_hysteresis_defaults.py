@@ -132,7 +132,7 @@ async def test_default_segura_a_volta_ate_a_persistencia():
     from test_t2487_ondemand_hysteresis import make_sched
 
     sched, park, clock, _cfg = make_sched([INK_AUTO])
-    park.ready["amd-block-35b"] = True
+    park.ready["backend-b"] = True
     prof = sched.on_demand.profiles[0]
     # o default entrou em vigor (nada escrito na config)
     assert (prof.cfg.back_demand_persist_s, prof.cfg.back_min_idle_s,

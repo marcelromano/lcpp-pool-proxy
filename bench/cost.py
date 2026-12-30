@@ -11,7 +11,7 @@ em ~0 s de parede.
     restore_s = bytes / restore_mbps
 
 Perfis vêm dos números de produção do pool (`prefill_tps: 630/220`,
-`decode_tps: 65/30`) e do runbook (`35B->27B ~9 s`, restore na MI50 20-38 s).
+`decode_tps: 65/30`) e do runbook (`35B->27B ~9 s`, restore na backend-e 20-38 s).
 """
 from __future__ import annotations
 
@@ -57,4 +57,4 @@ PROFILE_MI50_27B = CostModel(prefill_tps=220, decode_tps=30, save_mbps=180, rest
 PROFILE_MI50_35B = CostModel(prefill_tps=180, decode_tps=24, save_mbps=180, restore_mbps=60,
                              kv_bytes_per_token=1536, load_s=9)
 
-PROFILES = {"3090-27b": PROFILE_3090_27B, "mi50-27b": PROFILE_MI50_27B, "mi50-35b": PROFILE_MI50_35B}
+PROFILES = {"3090-27b": PROFILE_3090_27B, "backend-h": PROFILE_MI50_27B, "backend-l": PROFILE_MI50_35B}

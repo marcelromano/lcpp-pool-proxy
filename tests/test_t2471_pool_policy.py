@@ -268,11 +268,11 @@ async def test_hedge_totals_go_into_the_counters_snapshot(service, monkeypatch, 
 UNITS_SETTINGS = {
     "units": {
         "enabled": True, "default_mode": "S-MIX",
-        "units": {"u-hip-35b": {"arch": "hip", "vram_gib": 19.2},
+        "units": {"backend-ch": {"arch": "hip", "vram_gib": 19.2},
                   "u-rx-35b": {"arch": "hip", "vram_gib": 19.2}},
-        "products": {"35b": {"ctx_min": 262144, "prefer": ["u-hip-35b"]}},
+        "products": {"35b": {"ctx_min": 262144, "prefer": ["backend-ch"]}},
         "modes": {"S-MIX": {"placements": [
-            {"product": "35b", "backend": "amd", "units": ["u-hip-35b"],
+            {"product": "35b", "backend": "amd", "units": ["backend-ch"],
              "model": "pool", "ctx": 262144},
             {"product": "35b", "backend": "rx", "units": ["u-rx-35b"],
              "model": "pool", "ctx": 262144}]}},

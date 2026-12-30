@@ -57,7 +57,7 @@ def _make(directory, *, vault=None, index_dir=None):
 
 
 def _orfao(directory: Path, *, age_s: float) -> Path:
-    path = directory / "unit-rtx3090-27b-0-orfao.bin"
+    path = directory / "unit-backend-bi.bin"
     path.write_bytes(b"x" * 128)
     when = time.time() - age_s
     os.utime(path, (when, when))
@@ -122,7 +122,7 @@ def test_nome_citado_pelo_indice_nunca_e_podado(tmp_path):
     sched = _make(tmp_path, vault={"index": {"enabled": True}},
                   index_dir=tmp_path / "idx")
     sched.vault_index.recovered = True
-    citado = tmp_path / "unit-rtx3090-27b-0-citado.bin"
+    citado = tmp_path / "unit-backend-aw.bin"
     citado.write_bytes(b"k" * 64)
     when = time.time() - 7 * 24 * 3600
     os.utime(citado, (when, when))

@@ -288,6 +288,6 @@ async def test_remaining_s_is_fail_closed_on_an_unreadable_queue():
     await w.refresh(force=True)
     assert w.remaining_s(('u-3090',)) == 10.0     # a unidade pedida está legível
     assert w.remaining_s(('u-rx',)) is None       # pedir a ilegível não estima nada
-    queue['u-mi50'] = [{'id': 'x', 'state': 'running', 'max_s': 'nao-numero', 'age_s': 1}]
-    w.rows['u-mi50'] = queue['u-mi50']
-    assert w.remaining_s(('u-mi50',)) is None
+    queue['u-backend-e'] = [{'id': 'x', 'state': 'running', 'max_s': 'nao-numero', 'age_s': 1}]
+    w.rows['u-backend-e'] = queue['u-backend-e']
+    assert w.remaining_s(('u-backend-e',)) is None

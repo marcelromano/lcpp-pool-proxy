@@ -338,12 +338,12 @@ class HttpHealthCollector:
     O `pool-proxy` roda no control-host e nao monta o sysfs da RX (`0000:85:00.0`) nem le os
     logs/processos das engines do rx-host. A ponte (`containers/amd/health-bridge/`,
     unit `u-health-bridge.service`, porta 8010) publica um JSON com o sysfs da RX e o
-    estado de cada engine (`:8002` u-rx-27b, `:8005` u-hip-35b).
+    estado de cada engine (`:8002` u-rx-27b, `:8005` backend-ch).
 
     Contrato (mesma interface `BoardHealthCollector`):
 
     * `engines` mapeia **backend do pool** -> **unit do rx-host** (ex.:
-      `{"rx-27b": "u-rx-27b", "amd-block-35b": "u-hip-35b"}`). Backend fora do
+      `{"rx-27b": "u-rx-27b", "backend-b": "backend-ch"}`). Backend fora do
       mapa vai para o `fallback` (ou devolve `None`).
     * **fail-closed** em timeout, erro HTTP, JSON invalido, `schema` desconhecido,
       timestamp velho (`max_age_s`), UUID diferente do esperado, engine ausente no
@@ -380,7 +380,7 @@ class HttpHealthCollector:
                       ("bytes_last", "journal_bytes_last"))
 
     #: L5/t2875: campos de POTENCIA que as pontes publicam (`power_avg_w` na da RX, medida
-    #: por `power1_average`; `power_draw_w` na da 3090, por `nvidia-smi`). Ausentes = o gauge
+    #: por `power1_average`; `power_draw_w` na da 3090, por `backend-ao`). Ausentes = o gauge
     #: `pool_gpu_power_watts` nao sai para aquele backend (nunca 0 inventado).
     POWER_FIELDS = ("power_avg_w", "power_draw_w")
 

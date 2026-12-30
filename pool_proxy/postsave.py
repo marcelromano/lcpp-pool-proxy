@@ -9,6 +9,7 @@ import time
 from dataclasses import dataclass
 from aiohttp import web
 
+from . import key_binding
 from .routing.pool import mark_dirty
 
 PRIORITY_KEY = web.AppKey('postsave_priority', object)
@@ -52,12 +53,35 @@ class PriorityTicket:
 
 class PostResponseSaves:
     def __init__(self, owner):
-        self.owner = owner
+        self._owner = owner
         self.jobs = {}
+        self.turn_tasks = set()
         self.waiters = {}
         self.started = 0
         self.skipped = 0
         self.wait_seconds = 0.0
+
+    @property
+    def owner(self):
+        return self._owner
+
+    @owner.setter
+    def owner(self, value):
+        self._owner = value
+
+    def track_turn(self, task):
+        """Track a scheduled post-turn save so drain/shutdown waits for it."""
+        self.turn_tasks.add(task)
+
+        def _done(done):
+            self.turn_tasks.discard(done)
+            if not done.cancelled():
+                exc = done.exception()
+                if exc is not None:
+                    log.warning('postsave: turn save failed error=%s', type(exc).__name__)
+
+        task.add_done_callback(_done)
+        return task
 
     def priority(self, info):
         # Capture only current writers, but keep admission priority through the
@@ -97,7 +121,8 @@ class PostResponseSaves:
         sid = self.owner.app.sessions.sid(info)
         privacy = getattr(self.owner.app, 'kv_privacy', None)
         if (getattr(info, 'no_kv_persist', False) or
-                (privacy and (privacy.session(sid) or privacy.slot(st.cfg.name, slot)))):
+                key_binding.session_private(privacy, info, sid) or
+                (privacy and privacy.slot(st.cfg.name, slot))):
             return False
         if (not self.owner.enabled() or info.est_prompt_tokens < 8192 or slot is None or sid is None
                 or name not in self.owner.s.low_session_save_from
@@ -157,6 +182,16 @@ class PostResponseSaves:
     async def drain(self):
         # Shutdown does not cancel engine writers or race stop() of the ledger,
         # router lease manager, or HTTP transport.
-        current = [job.done for job in list(self.jobs.values())]
-        if current:
-            await asyncio.gather(*(asyncio.shield(done) for done in current))
+        while True:
+            current = [job.done for job in list(self.jobs.values()) if not job.done.done()]
+            tasks = []
+            for task in list(self.turn_tasks):
+                if task.done():
+                    self.turn_tasks.discard(task)
+                else:
+                    tasks.append(task)
+            if not current and not tasks:
+                return
+            await asyncio.gather(*(asyncio.shield(done) for done in current),
+                                 *(asyncio.shield(task) for task in tasks),
+                                 return_exceptions=True)

@@ -163,7 +163,7 @@ async def test_parser_400_nao_vaza_no_journal(tmp_path, caplog, nome, raw, marca
     """O journal recebe o erro de parser (diagnostico) e nao o valor do cabecalho."""
     _limpa_filtros()
     assert not logredact.installed()
-    rig = await make_rig(tmp_path, [{"name": "rtx3090-27b", "np": 2}])
+    rig = await make_rig(tmp_path, [{"name": "backend-au", "np": 2}])
     try:
         assert logredact.installed()        # `App.build()` instalou
         port = int(rig.url.rsplit(":", 1)[1])

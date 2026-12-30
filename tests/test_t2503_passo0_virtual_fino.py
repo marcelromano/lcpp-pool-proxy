@@ -87,7 +87,7 @@ def _make(directory, *, vault=None, virt=None, transport=None, index_dir=None):
     return sched, park, clock, cfg
 
 
-def _victim(sched, sid="vitima", *, tokens=560, size=None, slot=0, board="rtx3090-27b"):
+def _victim(sched, sid="vitima", *, tokens=560, size=None, slot=0, board="backend-au"):
     """Sessao residente no slot `slot` com snapshot antigo (opcional)."""
     b = sched.boards[board]
     b.mark_slot_used(slot, sid, tokens)
@@ -216,7 +216,7 @@ async def test_sem_folga_no_tmpfs_nao_chama_a_engine(tmp_path, monkeypatch):
     rec.v4_bytes = 0
 
     with pytest.raises(Exception) as exc:
-        await sched._park_session("rtx3090-27b", 0, "s-sem-espaco", "", reason="eviction")
+        await sched._park_session("backend-au", 0, "s-sem-espaco", "", reason="eviction")
     assert "no_space" in str(exc.value)
     assert park.saves == 0                    # nenhum POST para a engine
     assert sched.virt.stats.refused.get("no_space") == 1
@@ -227,7 +227,7 @@ async def test_sem_folga_despeja_lru_antes_de_recusar(tmp_path, monkeypatch):
     sched, park, _clock, _cfg = _make(tmp_path, virt={"enabled": True},
                                       vault={"min_free_bytes": 1024 ** 2})
     outro = sched.vault.ensure("s-antiga", "27b", now=sched.clock())
-    velho = Path(tmp_path) / "unit-rtx3090-27b-1-antiga.bin"
+    velho = Path(tmp_path) / "unit-backend-bt.bin"
     velho.write_bytes(b"v" * (1024 ** 2))     # 1 MiB, ociosa e despejavel
     outro.v4_snapshot = {"filename": velho.name, "session_id": "s-antiga"}
     outro.v4_bytes = 1024 ** 2
@@ -237,7 +237,7 @@ async def test_sem_folga_despeja_lru_antes_de_recusar(tmp_path, monkeypatch):
     rec = sched.vault.ensure("s-nova", "27b", now=sched.clock())
     rec.tokens = 0
 
-    await sched._park_session("rtx3090-27b", 0, "s-nova", "", reason="eviction")
+    await sched._park_session("backend-au", 0, "s-nova", "", reason="eviction")
 
     assert park.saves == 1                    # despejou o LRU e coube: save pode rodar
     assert not velho.exists()
@@ -247,13 +247,13 @@ async def test_sem_folga_despeja_lru_antes_de_recusar(tmp_path, monkeypatch):
 async def test_folga_suficiente_nao_mexe_em_nada(tmp_path, monkeypatch):
     sched, park, _clock, _cfg = _make(tmp_path, virt={"enabled": True})
     outro = sched.vault.ensure("s-antiga", "27b", now=sched.clock())
-    velho = Path(tmp_path) / "unit-rtx3090-27b-1-antiga.bin"
+    velho = Path(tmp_path) / "unit-backend-bt.bin"
     velho.write_bytes(b"v" * 4096)
     outro.v4_snapshot = {"filename": velho.name, "session_id": "s-antiga"}
     outro.v4_bytes = 4096
     _fake_usage(monkeypatch, sched, free_now=10 * GIB)
 
-    await sched._park_session("rtx3090-27b", 0, "s-nova", "", reason="eviction")
+    await sched._park_session("backend-au", 0, "s-nova", "", reason="eviction")
 
     assert park.saves == 1
     assert velho.exists()
@@ -262,11 +262,11 @@ async def test_folga_suficiente_nao_mexe_em_nada(tmp_path, monkeypatch):
 async def test_checkpoint_sem_folga_nao_chama_a_engine(tmp_path, monkeypatch):
     sched, park, clock, _cfg = _make(tmp_path, virt={"enabled": True})
     _fake_usage(monkeypatch, sched, free_now=32 * 1024 ** 2)
-    board = sched.boards["rtx3090-27b"]
+    board = sched.boards["backend-au"]
     board.mark_slot_used(0, "s-turno", 65_536)
 
     class _Lease:
-        board = "rtx3090-27b"
+        board = "backend-au"
         slot = 0
         session_id = "s-turno"
         product = "27b"
@@ -283,5 +283,5 @@ async def test_guarda_desligada_por_zero(tmp_path, monkeypatch):
     rec = sched.vault.ensure("s-zero", "27b", now=sched.clock())
     rec.tokens = 0
 
-    await sched._park_session("rtx3090-27b", 0, "s-zero", "", reason="eviction")
+    await sched._park_session("backend-au", 0, "s-zero", "", reason="eviction")
     assert park.saves == 1

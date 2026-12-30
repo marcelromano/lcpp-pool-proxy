@@ -10,7 +10,7 @@ control-host (`deploy/config-r1-candidate.yaml`) e o espelho preparado (`deploy/
   `--slot-operation-engine-id` da unit);
 * o atuador e a ponte de saude do rx-host conhecem a unit nova (`u-rx-flashnext`) — sem isso a
   troca de setup nao sobe a engine e o `require_engine_on_gpu` cai fail-closed;
-* a troca `S-MIX -> S-FN` drena e derruba o bloco AMD (`u-hip-35b`) e sobe a `u-rx-flashnext`
+* a troca `S-MIX -> S-FN` drena e derruba o bloco AMD (`backend-ch`) e sobe a `u-rx-flashnext`
   **sem tocar na 3090**; a volta faz o inverso — e nenhuma das duas inventa migracao quente
   (o Flash-Next nao tem par de contrato v4);
 * o Flash-Next nao declara `handoff_*` falso (GGUF/arquitetura proprios): o scheduler nao pode
@@ -35,8 +35,8 @@ GGUF_27B = ("/models/swift15-27b-gsqrco-iq3s-mtp/"
 GGUF_FN = ("/models/qwen3.8-flashnext-avalon-iq3ks/"
            "Qwen3.8-Flash-Next-Avalon-IQ3KS-00001-of-00033.gguf")
 
-BACKENDS = ("rtx3090-27b", "rtx3090-35b", "rx-27b", "amd-block-27b", "amd-block-35b",
-            "mi50-router", "rx-flashnext")
+BACKENDS = ("backend-au", "backend-bx", "rx-27b", "backend-a", "backend-b",
+            "backend-u", "rx-flashnext")
 
 
 class Probe:
@@ -52,7 +52,7 @@ def load(path=LIVE):
     return cfgmod.load(str(path))
 
 
-async def router(running=("rtx3090-27b", "amd-block-35b")):
+async def router(running=("backend-au", "backend-b")):
     park = FakePark(running=running, backends=BACKENDS, transfer_events=True)
     cfg = load()
     r = UnitRouter(cfg.settings.units, park, clock=__import__("time").monotonic,
@@ -76,7 +76,7 @@ def test_modo_sfn_no_contrato_vivo():
     assert mode.block is True
     got = {(p.product, p.backend, tuple(p.units), p.model, p.ctx) for p in mode.placements}
     assert got == {
-        ("27b", "rtx3090-27b", ("u-3090",), "mi50-27b", 131072),
+        ("27b", "backend-au", ("u-3090",), "backend-h", 131072),
         ("flashnext", "rx-flashnext", ("u-rx",), "qwen3.8-flashnext", 49152),
     }
     prod = units.products["flashnext"]
@@ -112,7 +112,7 @@ def test_atuador_e_ponte_de_saude_conhecem_a_unit_nova():
     assert bridge.engines["rx-flashnext"] == "u-rx-flashnext"
     assert units.scheduler.gpu_log_paths["rx-flashnext"] == "/var/log/llama/u-rx-flashnext.log"
     # a troca so e possivel se o atuador souber parar a outra engine da mesma placa
-    assert units.actuator.engines["amd-block-35b"].unit == "u-hip-35b"
+    assert units.actuator.engines["backend-b"].unit == "backend-ch"
 
 
 # ------------------------------------------------------------------ roteamento/troca
@@ -125,9 +125,9 @@ async def test_s_mix_nao_serve_flashnext():
 
 async def test_troca_s_mix_para_s_fn_troca_so_a_rx():
     r, park, _ = await router()
-    park.resident[("amd-block-35b", "qwen3.6-35b-mhip")] = 20000
+    park.resident[("backend-b", "qwen3.6-35b-mhip")] = 20000
     lease = await r.enter("35b")
-    assert lease.backend == "amd-block-35b"
+    assert lease.backend == "backend-b"
     task = asyncio.create_task(r.switch_mode("S-FN", "teste"))
     await asyncio.sleep(0.05)
     assert not task.done(), "a troca nao pode entrar com pedido 35B em voo no bloco AMD"
@@ -135,45 +135,45 @@ async def test_troca_s_mix_para_s_fn_troca_so_a_rx():
     assert await task is True
     assert r.mode == "S-FN"
     events = park.events
-    assert ("drain", "amd-block-35b") in events
-    assert ("save", "amd-block-35b", "qwen3.6-35b-mhip") in events
-    assert ("deactivate", "amd-block-35b") in events
+    assert ("drain", "backend-b") in events
+    assert ("save", "backend-b", "qwen3.6-35b-mhip") in events
+    assert ("deactivate", "backend-b") in events
     assert ("activate", "rx-flashnext", "qwen3.8-flashnext") in events
-    assert ("drain", "rtx3090-27b") not in events       # a 3090 fica de pe
-    assert ("deactivate", "rtx3090-27b") not in events
+    assert ("drain", "backend-au") not in events       # a 3090 fica de pe
+    assert ("deactivate", "backend-au") not in events
 
     lease_fn = await r.enter("flashnext")
     assert lease_fn.backend == "rx-flashnext"
     lease_fn.release()
     lease27 = await r.enter("27b")
-    assert lease27.backend == "rtx3090-27b"
+    assert lease27.backend == "backend-au"
     lease27.release()
 
 
 async def test_volta_s_fn_para_s_mix_sobe_o_bloco_amd_e_nao_promete_restore_do_flashnext():
-    r, park, _ = await router(running=("rtx3090-27b", "amd-block-35b"))
+    r, park, _ = await router(running=("backend-au", "backend-b"))
     assert r.mode == "S-MIX"
     assert await r.switch_mode("S-FN", "teste") is True
     assert r.mode == "S-FN"
     park.resident[("rx-flashnext", "qwen3.8-flashnext")] = 9000
 
     park.events.clear()
-    park.ready["rtx3090-27b"] = True
+    park.ready["backend-au"] = True
     assert await r.switch_mode("S-MIX", "teste") is True
     assert r.mode == "S-MIX"
     assert ("deactivate", "rx-flashnext") in park.events
-    assert ("activate", "amd-block-35b", "qwen3.6-35b-mhip") in park.events
-    assert ("drain", "rtx3090-27b") not in park.events
+    assert ("activate", "backend-b", "qwen3.6-35b-mhip") in park.events
+    assert ("drain", "backend-au") not in park.events
     # sem par v4: o KV do Flash-Next nao e restaurado em lugar nenhum (cai a frio)
     assert not any(e[0] == "restore" and e[1] == "rx-flashnext" for e in park.events)
 
 
 async def test_s_fn_serve_27b_na_3090_e_flashnext_na_rx_e_nao_35b():
-    r, park, _ = await router(running=("rtx3090-27b",))
+    r, park, _ = await router(running=("backend-au",))
     assert r.mode == "S-FN" or await r.switch_mode("S-FN", "teste") is True
     assert r.mode == "S-FN"
     lease27 = await r.enter("27b")
-    assert lease27.backend == "rtx3090-27b"
+    assert lease27.backend == "backend-au"
     lease_fn = await r.enter("flashnext")
     assert lease_fn.backend == "rx-flashnext"
     assert lease_fn.placement.ctx == 49152

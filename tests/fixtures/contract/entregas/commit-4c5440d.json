@@ -1,0 +1,10 @@
+{
+  "schema": "pool-entrega/2",
+  "entrega": "commit-4c5440d",
+  "base": "deploy/config-t2318-combined.yaml (P-025; commit 4c5440d)",
+  "motivo": "P-025 (pedido do parque, 25/12): backend `backend-d` com `np: 3` e `kv_unified_ctx: 262144`; o `kv_unified_ctx` e' a unica folha nova e o `handoff_preset` fica intocado.",
+  "rollback": "remover `backends.backend-d.kv_unified_ctx` e voltar `backends.backend-d.np` para 1.",
+  "added": [
+    "backends.backend-d.kv_unified_ctx"
+  ]
+}

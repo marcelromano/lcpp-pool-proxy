@@ -1,6 +1,6 @@
 """F-995: restart previsivel por janela gpu-run nao pode apagar o KV residente.
 
-O incidente F-971b (15/12 01:43Z) relancou `u-hip-q4` com ticket gpu-run ativo:
+O incidente F-971b (15/12 01:43Z) relancou `backend-ci` com ticket gpu-run ativo:
 `slotops_epoch_changed` limpou 1 slot e contou `1 cold`, embora a sessao estivesse
 residente e com save/restore v4 compativel. Aqui a janela e' observada pela fila
 nativa do gpu-run e a epoch antiga/nova e' deterministica (relogio falso).
@@ -43,7 +43,7 @@ def _setup(tmp_path, *, unit: str = "u-rx"):
         host_probe=FakeProbe(), clock=clock.now, sleep=clock.sleep,
         snapshot_dir=str(tmp_path),
     )
-    sched.update_board_health("rtx3090-27b", BoardHealthSample(
+    sched.update_board_health("backend-au", BoardHealthSample(
         http_ok=False, engine_on_gpu=False))
     sched.boards[board].units = (unit,)
     sched.boards[board].slotops_epoch = "epoch-antiga"

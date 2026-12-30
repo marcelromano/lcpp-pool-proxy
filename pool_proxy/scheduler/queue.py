@@ -5,20 +5,19 @@
 """
 
 from __future__ import annotations
-
 import asyncio
 import logging
 import uuid
-
 from dataclasses import dataclass
 from enum import IntEnum
 from typing import TYPE_CHECKING
-
 from ..clock import SystemClock
 from ..virtual_slots import VirtualSlotRefused, eviction_rank, victim_block
 from .boards import BoardState, BoardStatus, CtxUnreachable  # noqa: F401 (reexport)
 from .layout import blob_provenance, layout_gate
 from .migration import MigrationOutcome, MigrationPlan, MigrationResult, MigrationTrigger, check_v4_compatibility
+from .migrate_econ import econ_execute_migration, econ_saturated
+from .dispatch_ops import DispatchOpsMixin
 from .pressure import choose_pressure, note_observed_decode, prefer_cache_dispatch
 from .victimwait import VictimWaitMixin
 
@@ -119,6 +118,7 @@ class QueuedRequest:
     victim_wait_until: float = 0.0     # F-687/t2835: espera por vitima (victimwait.py)
     not_before: float = 0.0
     pressure_decision: tuple | None = None
+    econ_decision: dict | None = None
 
 
 
@@ -136,6 +136,7 @@ class AdmissionLease:
     migration_result: MigrationResult | None = None
     cache_reuse_tokens: int = 0
     cold_fallback_reason: str = ""
+    econ_decision: dict | None = None
     # t2196: prazo (relogio do scheduler) que o pedido ja tinha na fila global. Com
     # `permit_wait: deadline` a espera pelo permit do backend usa `remaining()` como teto.
     deadline: float = 0.0
@@ -160,7 +161,7 @@ class AdmissionLease:
 
 
 
-class QueueMixin(VictimWaitMixin):
+class QueueMixin(DispatchOpsMixin, VictimWaitMixin):
     """Parte de `GlobalScheduler` dona da **fila global** (S7).
 
 Prioridade e anti-starvation, afinidade/fairness na escolha da placa, admissao,
@@ -230,7 +231,7 @@ sem servidor HTTP."""
             b for b in self.boards.values()
             if b.backend not in exclude
             and self.board_accepts(b, product, prompt_tokens, max_tokens)
-            and b.slots_free > 0
+            and b.slots_free > 0 and not getattr(b, "checkpointing", False)
         ]
 
     @staticmethod
@@ -312,8 +313,12 @@ sem servidor HTTP."""
                         # motivo proprio (`ctx_outgrown`), em vez de aparecer como `saturation`.
                         board = min(cands, key=lambda b: self._rank_board(b, q.product, q.prompt_tokens, q.max_tokens))
                         migrated, trigger = True, MigrationTrigger.CTX_OUTGROWN
-                    elif (now - q.enqueued_at) >= self.cfg.migration_saturation_wait_s:
+                    elif (sat := econ_saturated(self, q, rec, ab, cands, now)) == "wait":
+                        continue
+                    elif (sat == "dispatch"
+                          or (now - q.enqueued_at) >= self.cfg.migration_saturation_wait_s):
                         # Placa de afinidade saturada (slots_free == 0): migra para outra placa livre
+                        # (ou recomputa, se `on` e' mais barato); `shadow` so' anota a decisao.
                         board = min(cands, key=lambda b: self._rank_board(b, q.product, q.prompt_tokens, q.max_tokens))
                         migrated, trigger = True, MigrationTrigger.SATURATION
                     else:
@@ -364,24 +369,6 @@ sem servidor HTTP."""
         self._shadow_observe(req, board, migrated, trigger)
         return req, board, slot, migrated, trigger
 
-    def _prune_request_ids(self, now: float) -> None:
-        """Expira request_ids antigos por TTL e limita o conjunto em memoria."""
-        ttl = float(self.cfg.request_id_ttl_s)
-        cap = int(self.cfg.request_id_max_entries)
-        for rid, ts in list(self._dispatched_ids.items()):
-            if rid in self._inflight_ids:
-                continue
-            if ttl > 0 and (now - ts) >= ttl:
-                del self._dispatched_ids[rid]
-            else:
-                break
-        if len(self._dispatched_ids) > cap:
-            for rid in list(self._dispatched_ids.keys()):
-                if len(self._dispatched_ids) <= cap:
-                    break
-                if rid not in self._inflight_ids:
-                    del self._dispatched_ids[rid]
-
     def _is_real_sleep(self) -> bool:
         return self.sleep is asyncio.sleep or isinstance(getattr(self.sleep, "__self__", None), SystemClock)
 
@@ -408,9 +395,11 @@ sem servidor HTTP."""
         request_id: str | None = None,
         exclude: set[str] | frozenset[str] = frozenset(),
         no_kv_persist: bool = False,
-        require_cache_n: bool = False,
+        require_cache_n: bool = False, defer_private_mark: bool = False,  # P-012: adia ate o aceite
     ) -> AdmissionLease:
         """Enfileira o turno na fila global e aguarda admissao (ou estoura timeout/backpressure)."""
+        if no_kv_persist and not defer_private_mark:
+            self.mark_session_private(session_id)   # P-010: mesmo se recusado antes da fila
         await self.gpu_windows.tick(product)
         if (self.gpu_windows.enabled and self.gpu_windows.active
                 and product not in self.gpu_windows.available_products(prompt_tokens + max_tokens)):
@@ -451,7 +440,7 @@ sem servidor HTTP."""
                       else self.cfg.batch_timeout_s)
             )
             rec = self.vault.ensure(session_id, product, now=now)
-            if no_kv_persist:
+            if no_kv_persist and not defer_private_mark:
                 rec.no_kv_persist = True
                 rec.v4_snapshot = None
                 rec.v4_owner = ""
@@ -645,17 +634,6 @@ sem servidor HTTP."""
             await self._finalize_dispatch(req, board, slot, migrated, trigger, evicted)
         return dispatched
 
-    def _rollback_dispatch(self, req: QueuedRequest, board: BoardState, slot: int) -> None:
-        """Undo slot/inflight reservation when `_finalize_dispatch` aborts or is cancelled."""
-        self._inflight_ids.discard(req.request_id)
-        self._inflight_sessions.pop(req.session_id, None)
-        self._pending_migrations.pop(req.request_id, None)
-        board.slot_busy.discard(slot)
-        board.slot_requests.pop(slot, None)
-        board.inflight = max(0, board.inflight - 1)
-        self._publish_board_metrics()
-        self._notify_waiters()
-
     async def _finalize_dispatch(
         self,
         req: QueuedRequest,
@@ -672,6 +650,7 @@ sem servidor HTTP."""
             if evicted:
                 for ev_slot, ev_sid, _ev_toks in evicted:
                     despejada = False
+                    privada = self._is_private_session(ev_sid) or self._slot_is_kv_marked(board.backend, ev_slot)
                     if self.virt.applies(board.backend, board.product):
                         # G4b/t2299: o KV unificado despejado vai para o cofre, nao para o lixo.
                         try:
@@ -691,19 +670,19 @@ sem servidor HTTP."""
                     if ev_rec is not None and ev_rec.board == board.backend and ev_rec.slot == ev_slot:
                         ev_rec.board = None
                         ev_rec.slot = None
-                    if self.transport is not None:
+                    if self.transport is not None and not privada:
                         try:
                             await self.transport.erase_slot(board.backend, ev_slot, board.model)
                         except Exception:
                             pass
-
             rec = self.vault.ensure(req.session_id, req.product, now=self.clock())
             if migrated and trigger is not None:
                 plan = await self.plan_migration(
-                    req.session_id, board.backend, trigger,
-                    target_slot=slot, allow_cold_fallback=req.allow_cold_fallback,
-                )
-                mig_res = await self.execute_migration(plan, record_now=not req.require_cache_n)
+                    req.session_id, board.backend, trigger, target_slot=slot,
+                    allow_cold_fallback=req.allow_cold_fallback, no_kv_persist=req.no_kv_persist)
+                _plan, mig_res = await econ_execute_migration(
+                    self, req, plan, record_now=not req.require_cache_n,
+                    no_kv_persist=req.no_kv_persist)
                 if mig_res.outcome == MigrationOutcome.FAILED:
                     raise RuntimeError(mig_res.error or "migration_failed")
                 if mig_res.outcome == MigrationOutcome.WARM_V4:
@@ -725,15 +704,17 @@ sem servidor HTTP."""
                     # t2503/F-298: sessao demovida para o tier frio precisa voltar ao tmpfs
                     # antes do restore. A promocao roda fora do event loop (~14 s no pior
                     # caso medido) e falha = prefill normal, nunca restore de bytes errados.
-                    if (not rec.no_kv_persist and isinstance(getattr(rec, "v4_cold", None), dict)
+                    if (not (rec.no_kv_persist or req.no_kv_persist) and isinstance(getattr(rec, "v4_cold", None), dict)
                             and rec.v4_snapshot is None):
                         await self._vault_promote(rec)
-                    if (not rec.no_kv_persist and rec.v4_snapshot is not None
+                    if (not (rec.no_kv_persist or req.no_kv_persist) and rec.v4_snapshot is not None
                             and self._snapshot_belongs_to(rec, req.session_id)
-                            and self.transport is not None):
+                            and self.transport is not None
+                            and (not self._ckpt_snapshot_stale(rec) or not self._session_resident(rec))):
                         # Slot residente foi sobrescrito por outra sessao (ou engine trocou de epoch):
                         # restaura snapshot v4 do cofre
                         dst_facts = await self._facts_for(board.backend, board.model)
+                        restore_toks = self._ckpt_restore_tokens(rec)
                         # t2597: identidade do BLOB x identidade do DESTINO antes de qualquer
                         # POST (metadado persistido + cabecalho dos bytes). Recusa = prefill
                         # frio declarado, nunca restore de bytes de outra geometria.
@@ -746,7 +727,7 @@ sem servidor HTTP."""
                         if layout_ok:
                             verdict = check_v4_compatibility(
                                 self.contract_for(req.product),
-                                rec.v4_facts, dst_facts, rec.tokens, board.ctx_max,
+                                rec.v4_facts, dst_facts, restore_toks, board.ctx_max,
                                 identity=provenance[0],
                             )
                         if verdict is not None and verdict.compatible:
@@ -754,7 +735,8 @@ sem servidor HTTP."""
                                 board.backend, slot, req.session_id, rec.v4_snapshot, board.model,
                             )
                             if ok:
-                                reuse_tokens = min(req.prompt_tokens, rec.tokens)
+                                self._ckpt_after_restore(rec, restore_toks)
+                                reuse_tokens = min(req.prompt_tokens, restore_toks)
                                 migrated = True
                                 if self.virt.applies(board.backend, board.product):
                                     self.virt.note_restore(req.session_id, rec.v4_bytes, _rs)
@@ -766,14 +748,14 @@ sem servidor HTTP."""
                                         session_id=req.session_id, product=req.product,
                                         source_board=None, target_board=board.backend,
                                         source_slot=None, target_slot=slot,
-                                        tokens=rec.tokens, trigger=MigrationTrigger.BOARD_DOWN,
+                                        tokens=restore_toks, trigger=MigrationTrigger.BOARD_DOWN,
                                         mode="warm_v4", compatibility=verdict,
                                     ),
                                     outcome=MigrationOutcome.WARM_V4,
                                     restore_s=_rs,
                                     total_s=_rs,
                                     bytes_transferred=rec.v4_bytes,
-                                    tokens_migrated=rec.tokens,
+                                    tokens_migrated=restore_toks,
                                     tokens_saved=reuse_tokens,
                                 )
                                 if req.require_cache_n:
@@ -813,6 +795,7 @@ sem servidor HTTP."""
                 migration_result=mig_res,
                 cache_reuse_tokens=reuse_tokens,
                 cold_fallback_reason=cold_reason,
+                econ_decision=req.econ_decision,
                 deadline=req.deadline,
             )
             if not req.cancelled and not req.future.done():

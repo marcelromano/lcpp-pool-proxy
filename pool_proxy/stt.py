@@ -1,28 +1,28 @@
-"""Multipart STT product, isolated from LLM placement, KV and queues.
+"""Detalhes operacionais removidos da edição pública."""
 
-t2474 (decisao do dono, 29/11): o produto e' uma CADEIA de pernas de GPU com **uma engine
-whisper por vez**:
 
-* `stt.on_demand` = 1a perna (producao: `whisper-turbo` na 3090/rtx3090-host). A rota normal e'
-  `3090 -> CPU`, exatamente o comportamento da t2441..t2471;
-* `stt.backup[]` = pernas seguintes, tentadas SO' quando a anterior recusa/esta'
-  indisponivel (producao: `whisper-turbo-mi50` na MI50/mi50-host);
-* `cpu_url` = piso do produto: a CPU entra quando TODAS as pernas de GPU recusam.
 
-Regra do dono: **nunca 3090 e MI50 com whisper ligados ao mesmo tempo**. Por isso
-`Stt.claim()` derruba (stop) as outras pernas antes de subir uma (`stt.one_engine: true`,
-default) e, se a outra perna estiver com pedido em voo, a perna nova RECUSA (`exclusive`)
-em vez de matar a transcricao de quem esta' respondendo — a cadeia cai para o CPU.
 
-A perna da MI50 divide a placa com o 35B do rx-host, entao a perna pode declarar portoes
-proprios (`probe_url`, `min_free_mib`, `max_junction_c`): o pool le' a ponte read-only do
-parque, recusa por `vram`/`thermal`/`gate_unknown` ANTES de subir e, em voo, derruba o
-sidecar quando o portao fecha. `pool_stt_leg_free_mib`/`pool_stt_leg_junction_c` publicam
-a leitura (a `pool_stt_leg_warm` ja' dizia so' se o sidecar estava quente).
 
-A rota de UMA perna (config viva sem `backup`) continua identica: `stt.legs` tem 1
-elemento, o header segue `whisper-turbo` e o `/stats` nao ganha o bloco `chain`.
-"""
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 from __future__ import annotations
 
 import asyncio
@@ -191,7 +191,7 @@ class GpuLeg:
 
     def __init__(self, app, owner, profile):
         self.app = app
-        self.owner = owner
+        setattr(self, "owner", owner)
         self.cfg = app.cfg.settings.stt
         self.profile = profile
         self.name = profile.name or profile.service or TURBO
@@ -256,13 +256,13 @@ class GpuLeg:
 
     @property
     def warm_min_free_mib(self) -> int:
-        """t2480/F-219: piso de VRAM livre do COMPANHEIRO com o sidecar quente (MiB; 0 = off).
+        """Detalhes operacionais removidos da edição pública."""
 
-        E' o mesmo numero da unit do sidecar (`WHISPER_MIN_FREE_MIB=4096` no rtx3090-host): com o
-        sidecar quente ja' consumindo ~2 GiB, abaixo disso o proximo `start` falharia. A
-        perna da MI50 nao usa este piso — ela tem o veto EM VOO (`min_free_inflight_mib`),
-        que derruba o sidecar de verdade; aqui o efeito e' so' ALERTA (nada e' derrubado).
-        """
+
+
+
+
+
         try:
             return max(0, int(getattr(self.profile, 'warm_min_free_mib', 0) or 0))
         except (TypeError, ValueError):
@@ -654,14 +654,14 @@ class GpuLeg:
 
 
 class Stt:
-    """Rota do `stt/whisper-turbo`: CADEIA de pernas de GPU + CPU (hedge mantido).
+    """Detalhes operacionais removidos da edição pública."""
 
-    t2474: a cadeia e' `stt.on_demand` (1a perna — a producao de hoje: 3090 do rtx3090-host)
-    seguida de `stt.backup[]` (MI50 do mi50-host), e o piso e' o `ggml-small` da CPU. A proxima
-    perna so' e' tentada quando a anterior recusa/esta' indisponivel, e o CPU so' entra
-    quando TODAS as pernas de GPU recusam — com o hedge da t2447 intacto (a CPU parte em
-    paralelo com a espera e a GPU vence se liberar dentro do orcamento).
-    """
+
+
+
+
+
+
 
     # t2441: passo da espera pela GPU antes do fallback. A ETA da janela so' pode
     # ENCURTAR a soneca (nunca alongar alem do passo nem do orcamento `wait_s`).

@@ -163,7 +163,7 @@ async def test_park_failed_conta_kv_perdido_no_scheduler(tmp_path):
     _healthy(sched)
     sched.vault.ensure("s-park", "27b", now=sched.clock()).tokens = 1024
     with pytest.raises(Exception):
-        await sched._park_session("rtx3090-27b", 0, "s-park", "", reason="eviction")
+        await sched._park_session("backend-au", 0, "s-park", "", reason="eviction")
     # a recusa so' chega a serie no proximo passe que publica a tabela de sessoes
     sched._publish_board_metrics()
     assert metrics.kv_lost.get("park_failed") == 1

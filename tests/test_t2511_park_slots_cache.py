@@ -78,7 +78,7 @@ def _make(directory, *, slots=None, virt=None):
     return sched, park, clock
 
 
-def _victim(sched, sid="vitima", *, tokens=9000, slot=0, board="rtx3090-27b"):
+def _victim(sched, sid="vitima", *, tokens=9000, slot=0, board="backend-au"):
     b = sched.boards[board]
     b.mark_slot_used(slot, sid, tokens)
     sched.virt.mark_resident(sid, b.backend, slot, tokens)
@@ -137,7 +137,7 @@ async def test_escrita_no_slot_derruba_o_cache_daquele_slot(tmp_path):
     board, _rec = _victim(sched, sid="a", slot=0)
     await sched._park_slot_for(board, 0, "novo-a")
     assert park.views == 1
-    assert ("rtx3090-27b", 0) in sched._park_slots_stale
+    assert ("backend-au", 0) in sched._park_slots_stale
 
     # mesmo slot de novo: leitura nova (nao decide pelo dado que nos mesmos invalidamos)
     board, _rec = _victim(sched, sid="c", slot=0)
@@ -145,7 +145,7 @@ async def test_escrita_no_slot_derruba_o_cache_daquele_slot(tmp_path):
     assert park.views == 2
     # a segunda escrita marca o slot de novo — a marca e' sempre "escrevi aqui depois da
     # ultima leitura", nao uma marca de erro
-    assert ("rtx3090-27b", 0) in sched._park_slots_stale
+    assert ("backend-au", 0) in sched._park_slots_stale
 
     # outro slot da mesma placa: a leitura recem-feita serve
     clock.t += 0.1
@@ -156,16 +156,16 @@ async def test_escrita_no_slot_derruba_o_cache_daquele_slot(tmp_path):
 
 async def test_invalidate_park_slots_por_placa_e_total(tmp_path):
     sched, _park, _clock = _make(tmp_path, slots=SMALL, virt={"enabled": True})
-    sched._park_slots_cache[("rtx3090-27b", "")] = (sched.clock(), SMALL)
+    sched._park_slots_cache[("backend-au", "")] = (sched.clock(), SMALL)
     sched._park_slots_cache[("rx-27b", "")] = (sched.clock(), SMALL)
 
-    sched.invalidate_park_slots("rtx3090-27b", 0)          # so' o slot 0 daquela placa
-    assert ("rtx3090-27b", 0) in sched._park_slots_stale
+    sched.invalidate_park_slots("backend-au", 0)          # so' o slot 0 daquela placa
+    assert ("backend-au", 0) in sched._park_slots_stale
     assert len(sched._park_slots_cache) == 2
 
-    sched.invalidate_park_slots("rtx3090-27b")             # a placa inteira
+    sched.invalidate_park_slots("backend-au")             # a placa inteira
     assert list(sched._park_slots_cache) == [("rx-27b", "")]
-    assert not [m for m in sched._park_slots_stale if m[0] == "rtx3090-27b"]
+    assert not [m for m in sched._park_slots_stale if m[0] == "backend-au"]
 
     sched.invalidate_park_slots()                          # tudo
     assert sched._park_slots_cache == {}
@@ -188,7 +188,7 @@ async def test_cache_e_por_placa(tmp_path):
     await sched._park_slot_for(board, 0, "novo-a")
     assert park.views == 1
 
-    board, _rec = _victim(sched, sid="b", slot=0, board="amd-block-27b")
+    board, _rec = _victim(sched, sid="b", slot=0, board="backend-a")
     await sched._park_slot_for(board, 0, "novo-b")
     assert park.views == 2
 

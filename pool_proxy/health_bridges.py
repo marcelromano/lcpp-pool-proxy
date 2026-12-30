@@ -4,8 +4,8 @@ O R1 tem duas maquinas de GPU e cada uma publica a propria telemetria em HTTP re
 
 * rx-host (`containers/amd/health-bridge/`, `u-health-bridge.service`, :8010) — sysfs da
   RX 7900 XT + estado/VRAM das engines `:8002`/`:8005` (R1a, t2151);
-* rtx3090-host (`containers/nvidia/health-bridge/`, `nvidia-health-bridge.service`, :8011) —
-  `nvidia-smi` da RTX 3090 + estado/VRAM da `nvidia-ik` `:8001` (R1c, t2156).
+* backend-bz (`containers/nvidia/health-bridge/`, `backend-ad.service`, :8011) —
+  `backend-ao` da RTX 3090 + estado/VRAM da `backend-ae` `:8001` (R1c, t2156).
 
 `HttpHealthCollector` (t2151) ja fala o contrato de uma ponte: URL, mapa
 `backend -> unit` e o UUID da placa daquela maquina. O que faltava era o pool servir as

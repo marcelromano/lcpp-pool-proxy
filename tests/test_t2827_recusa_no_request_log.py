@@ -55,7 +55,7 @@ def test_refusal_nao_aparece_em_200_por_ter_rota():
     """O campo e' o motivo da RECUSA: nao colide com `reason` (motivo da rota) de 200."""
     request = {}
     rl.begin(request)
-    rl.backend(request, 'amd-block-35b', reason='scheduler_affinity')
+    rl.backend(request, 'backend-b', reason='scheduler_affinity')
     rec = request[rl.REQLOG_KEY]
     assert rec['reason'] == 'scheduler_affinity'
     assert 'refusal' not in rec

@@ -726,7 +726,7 @@ the logs publish. What they no longer do is build a URL, pick a timeout or decid
 call "was": they translate `EngineFail` (see `_engine_error` in `handoff.py`).
 
 Two things are deliberately *not* engines and keep their own HTTP: `stt.py` (the STT legs) and
-`swap35.py` (the `prefill35-ctl` window on rtx3090-host). Both are declared in
+`swap35.py` (the `prefill35-ctl` window on backend-bz). Both are declared in
 `tests/test_import_boundaries.py::HTTP_OTHER_SERVICES`, and the AST guard
 `test_only_the_engine_client_talks_http_to_an_engine` fails the build on a second engine client
 (URL built from `cfg.url` inside an HTTP verb, or a verb on the pool session).

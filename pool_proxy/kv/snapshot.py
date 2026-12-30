@@ -34,6 +34,8 @@ import shutil
 import uuid
 from pathlib import Path
 
+from .. import key_binding
+
 #: Prefixos dos namespaces de arquivo (um por escritor; ver o docstring do modulo).
 SESSION_PREFIX = "sess-"
 HANDOFF_PREFIX = "pp-handoff-"
@@ -229,6 +231,6 @@ def persist_blocked(app, *, info=None, sid: str | None = None, backend: str = ""
     try:
         if slot is not None and backend and privacy.slot(backend, int(slot)):
             return True
-        return bool(privacy.session(sid))
+        return key_binding.session_private(privacy, info, sid)
     except Exception:                     # noqa: BLE001 - privacidade manda: falha = bloqueia
         return True

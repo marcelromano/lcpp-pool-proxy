@@ -4,7 +4,7 @@ export PATH=/usr/local/sbin:/usr/local/bin:$PATH
 B=${MLB:-/opt/ml-3090-ckp/all}
 M=/models/qwen3.8-27b-gsqrco-iq3xxs-mtp/Qwen3.8-27B-GSQ-RCO-IQ3_XXS-mtp.gguf
 mkdir -p /kvck; rm -f /kvck/*
-systemctl stop nvidia-ik-watchdog; nvidia-ik-recover stop >/dev/null 2>&1; sleep 3
+systemctl stop backend-an; backend-am stop >/dev/null 2>&1; sleep 3
 $B/llama-server --host 127.0.0.1 --port 8031 -m $M -ngl 99 -fa on -c 32768 -np 1 -ctk q8_0 -ctv q4_0 --cache-ram 0 \
   -ctxcp 8 --spec-type draft-mtp --spec-draft-n-max 2 --slot-save-path /kvck --reasoning off > /tmp/ck.log 2>&1 &
 pid=$!; for i in $(seq 120); do curl -sf localhost:8031/health >/dev/null && break; sleep 1; done
@@ -30,5 +30,5 @@ for i,(nm,mut) in enumerate([("com-ckpt",None),("sem-ckpt","rm")]):
 PY
 ls -la /kvck; grep -i -E "side file|WRN.*ckpt|restored context checkpoint" /tmp/ck.log | head -5 | cut -c1-200
 kill $pid; wait $pid 2>/dev/null; rm -f /kvck/*
-systemctl reset-failed nvidia-ik; nvidia-ik-recover restart >/dev/null 2>&1; systemctl start nvidia-ik-watchdog
-sleep 30; systemctl is-active nvidia-ik nvidia-ik-watchdog
+systemctl reset-failed backend-ae; backend-am restart >/dev/null 2>&1; systemctl start backend-an
+sleep 30; systemctl is-active backend-ae backend-an

@@ -1,8 +1,8 @@
 """t2589 — admissao de sessoes virtuais: escolher a vitima ociosa entre TODOS os slots.
 
-O defeito medido em producao (control-host, 03/12 01:00-02:12): 198 recusas
+O defeito medido em producao (producao, 03/12 01:00-02:12): 198 recusas
 `sessoes virtuais: victim_busy` (pico de 50 em 10 min), com os 3 slots do
-`amd-block-35b` (np=3) ocupados por sessoes **residentes e ociosas** e o Hermes
+`backend-b` (np=3) ocupados por sessoes **residentes e ociosas** e o Hermes
 desistindo depois de 3 tentativas. `victim_busy` era recusa **imediata** (4-20 ms,
 sem fila), ou seja a admissao nem tentava outra vitima nem esperava.
 
@@ -44,7 +44,7 @@ PROFILE_35B_MHIP = CostModel(prefill_tps=1350, decode_tps=150, save_mbps=400,
                              restore_mbps=RESTORE_MBPS["mi50"],
                              kv_bytes_per_token=KV_BYTES_PER_TOKEN_35B, load_s=10)
 
-BACKEND = "amd-block-35b"
+BACKEND = "backend-b"
 
 
 # ---------------------------------------------------------------------------
@@ -61,8 +61,10 @@ def test_victim_block_separa_desconhecimento_de_impedimento():
     # sem registro / reconciliado como absent: nao e' "em uso", e' desconhecimento
     assert victim_block(None, set(), set()) == "absent"
     assert victim_block(_rec("s", state="absent", slot=None), set(), set()) == "absent"
-    # impedimentos de verdade
-    assert victim_block(_rec("s", movable=False), set(), set()) == "immovable"
+    # `no_kv_persist` so' proibe SALVAR: ociosa pode ser descartada; em voo/busy nao
+    assert victim_block(_rec("s", movable=False), set(), set()) == ""
+    assert victim_block(_rec("s", movable=False), {"s"}, set()) == "busy"
+    assert victim_block(_rec("s", movable=False), set(), {"s"}) == "inflight"
     assert victim_block(_rec("s"), {"s"}, set()) == "busy"
     assert victim_block(_rec("s"), set(), {"s"}) == "inflight"
     # ociosa e movel: pode sair
@@ -73,6 +75,10 @@ def test_eviction_rank_bloqueada_vai_para_o_fim_da_fila():
     assert eviction_rank(50_000, blocked=True) == (9, 0)
     # ... e nao vence no desempate nem contra a vitima mais cara
     assert eviction_rank(50_000, blocked=True) > eviction_rank(250_000)
+    # privada e' ultimo recurso, depois de qualquer vitima normal (inclusive grande)
+    assert eviction_rank(50_000, private=True) == (8, 0)
+    assert eviction_rank(50_000, private=True) > eviction_rank(250_000)
+    assert eviction_rank(50_000, private=True) < eviction_rank(50_000, blocked=True)
 
 
 def test_policy_is_evictable_usa_o_mesmo_criterio():
@@ -117,11 +123,11 @@ def _config(tmp_path: Path, url: str, engine, *, virtual: dict | None, np: int =
             "handoff_target_dir": str(shared),
             "units": {
                 "enabled": True, "default_mode": "S-MIX",
-                "units": {"u-hip-35b": {"arch": "hip", "vram_gib": 19.2}},
-                "products": {"35b": {"ctx_min": 262144, "prefer": ["u-hip-35b"]}},
+                "units": {"backend-ch": {"arch": "hip", "vram_gib": 19.2}},
+                "products": {"35b": {"ctx_min": 262144, "prefer": ["backend-ch"]}},
                 "modes": {"S-MIX": {"placements": [{
                     "product": "35b", "backend": BACKEND,
-                    "units": ["u-hip-35b"], "model": "qwen3.6-35b-mhip",
+                    "units": ["backend-ch"], "model": "qwen3.6-35b-mhip",
                     "ctx": 262144,
                 }]}},
                 "scheduler": sched,
@@ -238,23 +244,29 @@ async def test_sem_vitima_despejavel_espera_na_fila_e_depois_e_atendida(tmp_path
     """Nenhuma vitima despejavel: o pedido ESPERA (backpressure) em vez de 503 imediato."""
     app, runner, url, engine, clock = await _start(
         tmp_path, virtual={"enabled": True, "restore_mbps": 27.0},
-        interactive_timeout_s=10.0)
+        interactive_timeout_s=60.0)
     try:
         sched = app.scheduler
         board = sched.boards[BACKEND]
-        # dois slots gerando, um preso por sessao imovel (no_kv_persist) -> nenhum despejavel
+        # dois slots gerando e um privado EM VOO (intocavel) -> nenhum despejavel
         _resident(sched, engine, 0, "s0", 52_000, busy=True, inflight=True)
         _resident(sched, engine, 1, "s1", 16_000, busy=True, inflight=True)
-        _resident(sched, engine, 2, "s2", 14_000, movable=False)
+        _resident(sched, engine, 2, "s2", 14_000, movable=False, inflight=True)
         async with aiohttp.ClientSession() as client:
             tarefa = asyncio.create_task(_chat(client, url, "novo", max_tokens=8))
-            await asyncio.sleep(0.3)
+
+            async def _espera_entrar_na_fila():
+                while not sched.queue and not tarefa.done():
+                    await asyncio.sleep(0.01)
+
+            # espera do estado real da fila (sem sleep fixo de parede sob carga)
+            await asyncio.wait_for(_espera_entrar_na_fila(), timeout=60)
             assert not tarefa.done(), "o pedido tinha de esperar na fila, nao receber 503"
             assert sched.virt.stats.refused == {}
             # libera o slot 1 como se o turno tivesse terminado
             board.slot_busy.discard(1)
             sched._inflight_sessions.pop("s1", None)
-            status, text, headers = await asyncio.wait_for(tarefa, timeout=15)
+            status, text, headers = await asyncio.wait_for(tarefa, timeout=60)
         assert status == 200, (text, headers)
         assert next(iter(engine.saves.values()))["slot"] == 1
     finally:
@@ -272,7 +284,7 @@ async def test_sem_vitima_despejavel_recusa_com_retry_after_no_timeout(tmp_path)
         sched = app.scheduler
         _resident(sched, engine, 0, "s0", 52_000, busy=True, inflight=True)
         _resident(sched, engine, 1, "s1", 16_000, busy=True, inflight=True)
-        _resident(sched, engine, 2, "s2", 14_000, movable=False)
+        _resident(sched, engine, 2, "s2", 14_000, movable=False, inflight=True)
         async with aiohttp.ClientSession() as client:
             status, text, headers = await _chat(client, url, "novo")
         assert status == 503, text
@@ -314,36 +326,30 @@ async def test_posse_divergente_com_engine_sem_kv_libera_sem_save(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_refusao_distingue_em_voo_de_imovel(tmp_path):
-    """A recusa de politica continua protegendo o que NAO pode sair (motivo explicito).
-
-    `busy`/`inflight` mantêm o rótulo historico `victim_busy` (series/alertas do canario
-    t2314); `immovable` (`no_kv_persist`) ganha motivo proprio. O motivo PRECISO de cada
-    slot vai na metrica (`skip_busy`/`skip_inflight`) e no log com a radiografia da placa.
-    """
+async def test_refusao_distingue_em_voo_e_privada_ociosa_descarta(tmp_path):
+    """`busy`/`inflight` protegem (vítima ocupada); privada OCIOSA e' descartada sem save."""
     app, runner, url, engine, clock = await _start(
         tmp_path, virtual={"enabled": True, "restore_mbps": 27.0})
     try:
         sched = app.scheduler
         board = sched.boards[BACKEND]
         _resident(sched, engine, 0, "s0", 52_000, busy=True, inflight=True)
-        _resident(sched, engine, 1, "s1", 16_000, inflight=True)
+        _resident(sched, engine, 1, "s1", 16_000, inflight=True, movable=False)
         _resident(sched, engine, 2, "s2", 14_000, movable=False)
+        diag = sched._slots_diag(board)
+        assert "slot2=privada" in diag and "slot1=em_voo" in diag
         with pytest.raises(Exception) as exc:
             await sched._park_slot_for(board, 1, "novo")
         assert getattr(exc.value, "reason", "") == "victim_busy"
-        with pytest.raises(Exception) as exc2:
-            await sched._park_slot_for(board, 2, "novo")
-        assert getattr(exc2.value, "reason", "") == "victim_immovable"
+        await sched._park_slot_for(board, 2, "novo")
+        assert board.slot_sessions.get(2) is None
         with pytest.raises(Exception) as exc3:
             await sched._park_slot_for(board, 0, "novo")
         assert getattr(exc3.value, "reason", "") == "victim_busy"
         assert sched.virt.stats.refused.get("victim_busy") == 2
-        assert sched.virt.stats.refused.get("victim_immovable") == 1
+        assert "victim_immovable" not in sched.virt.stats.refused
         assert engine.saves == {}
-        # radiografia usada no log: nenhum slot aparece como ocioso
-        diag = sched._slots_diag(board)
-        assert "ociosa" not in diag and "em_voo" in diag and "imovel" in diag
+        assert sched.virt.residency("s2") == "absent"
     finally:
         await runner.cleanup()
         await engine.stop()

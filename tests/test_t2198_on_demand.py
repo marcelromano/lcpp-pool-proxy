@@ -52,19 +52,19 @@ def make_cfg(*, on_demand: dict | None = None, sched_over: dict | None = None):
     """S-AG / S-MIX (27B + 35B M-HIP) / S-FN (27B + Flash-Next) / S-35N."""
     modes = {
         "S-AG": {"block": True, "placements": [
-            {"product": "27b", "backend": "rtx3090-27b", "units": ["u-3090"], "model": "mi50-27b", "ctx": 131072},
+            {"product": "27b", "backend": "backend-au", "units": ["u-3090"], "model": "backend-h", "ctx": 131072},
             {"product": "27b", "backend": "rx-27b", "units": ["u-rx"], "model": "qwen3.8-27b-rx", "ctx": 131072},
         ]},
         "S-MIX": {"block": True, "placements": [
-            {"product": "27b", "backend": "rtx3090-27b", "units": ["u-3090"], "model": "mi50-27b", "ctx": 131072},
-            {"product": "35b", "backend": "amd-block-35b", "units": ["u-rx", "u-mi50"], "model": "qwen3.6-35b-mhip", "ctx": 262144},
+            {"product": "27b", "backend": "backend-au", "units": ["u-3090"], "model": "backend-h", "ctx": 131072},
+            {"product": "35b", "backend": "backend-b", "units": ["u-rx", "u-backend-e"], "model": "qwen3.6-35b-mhip", "ctx": 262144},
         ]},
         "S-FN": {"block": True, "placements": [
-            {"product": "27b", "backend": "rtx3090-27b", "units": ["u-3090"], "model": "mi50-27b", "ctx": 131072},
+            {"product": "27b", "backend": "backend-au", "units": ["u-3090"], "model": "backend-h", "ctx": 131072},
             {"product": "flashnext", "backend": "rx-flashnext", "units": ["u-rx"], "model": "qwen3.8-flashnext", "ctx": 49152},
         ]},
         "S-35N": {"block": True, "placements": [
-            {"product": "35b", "backend": "rtx3090-35b", "units": ["u-3090"], "model": "qwen3.6-35b-iq3s", "ctx": 262144},
+            {"product": "35b", "backend": "backend-bx", "units": ["u-3090"], "model": "qwen3.6-35b-iq3s", "ctx": 262144},
             {"product": "27b", "backend": "rx-27b", "units": ["u-rx"], "model": "qwen3.8-27b-rx", "ctx": 131072},
         ]},
     }
@@ -75,11 +75,11 @@ def make_cfg(*, on_demand: dict | None = None, sched_over: dict | None = None):
     raw = {
         "models": ["local/pool", "qwen3.8-27b", "qwen3.6-35b", "qwen3.8-flashnext"],
         "backends": [
-            {"name": "rtx3090-27b", "url": "http://127.0.0.1:8001", "np": 2, "ctx_max": 131072,
+            {"name": "backend-au", "url": "http://127.0.0.1:8001", "np": 2, "ctx_max": 131072,
              "kv_unified_ctx": 131072, "prefill_tps": 630, "decode_tps": 65,
              "engine_id": "e-3090-27", "engine_owner": "pool-proxy",
              "handoff_model_path": GGUF_27B, "handoff_gguf_path": GGUF_27B},
-            {"name": "rtx3090-35b", "url": "http://127.0.0.1:8001", "np": 2, "ctx_max": 262144,
+            {"name": "backend-bx", "url": "http://127.0.0.1:8001", "np": 2, "ctx_max": 262144,
              "prefill_tps": 3340, "decode_tps": 235,
              "engine_id": "e-3090-35", "engine_owner": "pool-proxy",
              "handoff_model_path": GGUF_35B_IQ4, "handoff_gguf_path": GGUF_35B_IQ4},
@@ -87,7 +87,7 @@ def make_cfg(*, on_demand: dict | None = None, sched_over: dict | None = None):
              "kv_unified_ctx": 131072, "prefill_tps": 700, "decode_tps": 56,
              "engine_id": "e-rx-27", "engine_owner": "pool-proxy",
              "handoff_model_path": GGUF_27B, "handoff_gguf_path": GGUF_27B},
-            {"name": "amd-block-35b", "url": "http://127.0.0.1:8005", "np": 2, "ctx_max": 262144,
+            {"name": "backend-b", "url": "http://127.0.0.1:8005", "np": 2, "ctx_max": 262144,
              "prefill_tps": 1270, "decode_tps": 108,
              "engine_id": "e-amd-35", "engine_owner": "pool-proxy",
              "handoff_model_path": GGUF_35B_IQ4, "handoff_gguf_path": GGUF_35B_IQ4},
@@ -101,23 +101,23 @@ def make_cfg(*, on_demand: dict | None = None, sched_over: dict | None = None):
                 "enabled": True,
                 "default_mode": "S-MIX",
                 "units": {
-                    "u-3090": {"arch": "cuda", "vram_gib": 23.5, "host": "rtx3090"},
+                    "u-3090": {"arch": "cuda", "vram_gib": 23.5, "host": "backend-at"},
                     "u-rx": {"arch": "hip", "vram_gib": 19.2, "host": "rx", "thermal_gate": True},
-                    "u-mi50": {"arch": "hip", "vram_gib": 15.4, "host": "mi50"},
+                    "u-backend-e": {"arch": "hip", "vram_gib": 15.4, "host": "backend-e"},
                 },
                 "products": {
-                    "27b": {"ctx_min": 131072, "prefer": ["u-3090", "u-rx", "u-mi50"],
+                    "27b": {"ctx_min": 131072, "prefer": ["u-3090", "u-rx", "u-backend-e"],
                             "models": ["local/pool", "qwen3.8-27b"]},
-                    "35b": {"ctx_min": 262144, "prefer": ["u-rx", "u-3090", "u-mi50"],
+                    "35b": {"ctx_min": 262144, "prefer": ["u-rx", "u-3090", "u-backend-e"],
                             "models": ["qwen3.6-35b"]},
                     "flashnext": {"ctx_min": 32768, "prefer": ["u-rx"],
                                   "models": ["qwen3.8-flashnext"]},
                 },
                 "modes": modes,
                 "actuator": {"enabled": True, "engines": {
-                    "rtx3090-27b": {"host": "engine-rtx3090", "unit": "nvidia-ik"},
+                    "backend-au": {"host": "engine-backend-at", "unit": "backend-ae"},
                     "rx-27b": {"host": "engine-rx", "unit": "u-rx-27b"},
-                    "amd-block-35b": {"host": "engine-rx", "unit": "u-hip-35b"},
+                    "backend-b": {"host": "engine-rx", "unit": "backend-ch"},
                     "rx-flashnext": {"host": "engine-rx", "unit": "u-rx-flashnext"},
                 }},
                 "handoff": {"enabled": True, "min_tokens": 8192, "state_version": 4,
@@ -287,9 +287,9 @@ def test_app_helper_passes_the_budget_and_keeps_503_for_the_rest():
 
 async def test_decide_defers_while_the_35b_has_work_in_flight():
     sched, park, _cfg, clock = make_sched()
-    park.ready["amd-block-35b"] = True
+    park.ready["backend-b"] = True
     lease = await sched.submit("s35a", "35b", 20000, 64)
-    assert lease.board == "amd-block-35b"
+    assert lease.board == "backend-b"
     req = asyncio.ensure_future(sched.submit("s-fn", "flashnext", 4000, 32, timeout_s=900))
     await asyncio.sleep(0)
     await sched._dispatch_pending()
@@ -374,16 +374,16 @@ async def test_second_failure_releases_waiters_fast():
 
 async def test_simulacao_smix_sfn_smix_sem_perder_sessao():
     sched, park, _cfg, clock = make_sched()
-    park.ready["amd-block-35b"] = True
+    park.ready["backend-b"] = True
 
     # --- estado de entrada: um turno de 27B na 3090 e um de 35B no bloco AMD, no S-MIX
-    for sid, product, tokens, board in (("s27", "27b", 16000, "rtx3090-27b"),
-                                        ("s35", "35b", 24000, "amd-block-35b")):
+    for sid, product, tokens, board in (("s27", "27b", 16000, "backend-au"),
+                                        ("s35", "35b", 24000, "backend-b")):
         lease = await sched.submit(sid, product, tokens, 32)
         assert lease.board == board
         await sched.complete_turn(lease, tokens + 32)
         lease.release()
-    assert ("save_v4", "amd-block-35b", 0, "s35") in park.events   # KV do 35B ja no cofre
+    assert ("save_v4", "backend-b", 0, "s35") in park.events   # KV do 35B ja no cofre
 
     # --- pedido de Flash-Next em S-MIX: nao leva 503, espera a troca na fila global
     req = asyncio.ensure_future(sched.submit(
@@ -401,17 +401,17 @@ async def test_simulacao_smix_sfn_smix_sem_perder_sessao():
 
     assert await pump(sched, clock, lambda: sched.setup == "S-FN" and sched.switching is None) is True
     lease27 = await asyncio.wait_for(req27, 5)
-    assert lease27.board == "rtx3090-27b"            # 27B servido durante a troca, sem espera
+    assert lease27.board == "backend-au"            # 27B servido durante a troca, sem espera
     await sched.complete_turn(lease27, 9032)
     lease27.release()
     lease = await asyncio.wait_for(req, 5)
     assert lease.board == "rx-flashnext"
-    assert ("drain", "amd-block-35b") in park.events
-    assert ("deactivate", "amd-block-35b") in park.events
+    assert ("drain", "backend-b") in park.events
+    assert ("deactivate", "backend-b") in park.events
     assert ("activate", "rx-flashnext") in park.events
     assert sched.serves_product("flashnext") and not sched.serves_product("35b")
     # 27B intocado (placement mantido nos dois setups) e 35B estacionado no cofre (0 perda)
-    assert ("deactivate", "rtx3090-27b") not in park.events
+    assert ("deactivate", "backend-au") not in park.events
     assert sched.vault.get("s35").board is None
     assert sched.vault.get("s35").v4_snapshot is not None
     await sched.complete_turn(lease, 4032)
@@ -424,10 +424,10 @@ async def test_simulacao_smix_sfn_smix_sem_perder_sessao():
     assert sched.last_switch["reason"] == "on-demand-idle"
     assert sched.last_switch["ok"] is True
     assert ("deactivate", "rx-flashnext") in park.events
-    assert ("activate", "amd-block-35b") in park.events
-    assert sched.vault.get("s35").board == "amd-block-35b"          # sessao de 35B de volta
+    assert ("activate", "backend-b") in park.events
+    assert sched.vault.get("s35").board == "backend-b"          # sessao de 35B de volta
     assert any(ev[0] == "restore_v4" and ev[3] == "s35" for ev in park.events)
-    assert sched.vault.get("s27").board == "rtx3090-27b"            # 27B nunca saiu da 3090
+    assert sched.vault.get("s27").board == "backend-au"            # 27B nunca saiu da 3090
     assert sched.snapshot()["on_demand"]["waiting"] == 0
 
 
@@ -446,7 +446,7 @@ async def test_simulacao_35b_que_chega_com_o_sfn_no_ar():
 
     assert await pump(sched, clock, lambda: sched.setup == "S-MIX" and sched.switching is None) is True
     lease = await asyncio.wait_for(req, 5)
-    assert lease.board == "amd-block-35b"
+    assert lease.board == "backend-b"
     lease.release()
 
 

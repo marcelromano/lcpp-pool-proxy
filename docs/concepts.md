@@ -221,7 +221,7 @@ its own queue, and preemption when production traffic arrives. See
 ## Operations
 
 **Bridge (health bridge)** — a small read-only HTTP service, one per board host, publishing GPU
-telemetry and engine presence. The pool prefers it to guessing from `nvidia-smi`-style local
+telemetry and engine presence. The pool prefers it to guessing from `backend-ao`-style local
 probes. See [health](architecture.md#health).
 
 **Held / absent** — the two non-`ok` health states. `held` = doubt (still eligible), `absent` =

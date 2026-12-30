@@ -18,7 +18,7 @@ from .vaultindex import VaultIndex
 
 
 def build_cold(vault_cfg: Any, *, snapshot_dir: str = "", index_dir: str = "",
-               clock=time.time, score_fn=None) -> tuple[Any, Any]:
+               clock=time.time, score_fn=None, em_uso=None) -> tuple[Any, Any]:
     """Indice duravel + cofre frio do scheduler (flags `vault.index.*`/`vault.cold.*`).
 
     `score_fn` (t2728) alimenta a descida entre niveis da cascata; ver `kvtier_api`.
@@ -30,6 +30,9 @@ def build_cold(vault_cfg: Any, *, snapshot_dir: str = "", index_dir: str = "",
         enabled=bool(getattr(index_cfg, "enabled", False)),
         history=bool(getattr(index_cfg, "history", True)),
         max_rows=int(getattr(index_cfg, "max_rows", 20000) or 20000),
+        location=bool(getattr(index_cfg, "location", False)),
+        snapshot_dir=snapshot_dir, clock=clock,
     )
+    index.em_uso = em_uso      # G19: a purga pula o que o scheduler ainda aponta
     cold = ColdVault(vault_cfg.cold, snapshot_dir, clock=clock, score_fn=score_fn)
     return index, cold

@@ -80,7 +80,7 @@ def _make(directory, *, slots=None, virt=None):
     return sched, park
 
 
-def _victim(sched, sid="vitima", *, tokens=9000, slot=0, board="rtx3090-27b"):
+def _victim(sched, sid="vitima", *, tokens=9000, slot=0, board="backend-au"):
     b = sched.boards[board]
     b.mark_slot_used(slot, sid, tokens)
     sched.virt.mark_resident(sid, b.backend, slot, tokens)

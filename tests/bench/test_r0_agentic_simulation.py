@@ -73,9 +73,9 @@ async def test_app_scheduler_flow_with_fake_engines_and_virtual_clock(tmp_path):
     rig = await make_rig(
         tmp_path,
         [
-            {"name": "rtx3090-27b", "np": 2, "profile": PROFILE_3090_27B,
+            {"name": "backend-au", "np": 2, "profile": PROFILE_3090_27B,
              "models": ["local/pool", "qwen3.8-27b"]},
-            {"name": "amd-block-27b", "np": 2, "profile": PROFILE_RX_27B,
+            {"name": "backend-a", "np": 2, "profile": PROFILE_RX_27B,
              "models": ["local/pool", "qwen3.8-27b"]},
         ],
         settings={
@@ -85,13 +85,13 @@ async def test_app_scheduler_flow_with_fake_engines_and_virtual_clock(tmp_path):
                 "units": {
                     "u-3090": {"arch": "cuda", "vram_gib": 23.5},
                     "u-rx": {"arch": "hip", "vram_gib": 19.2, "thermal_gate": True},
-                    "u-mi50": {"arch": "hip", "vram_gib": 15.4},
+                    "u-backend-e": {"arch": "hip", "vram_gib": 15.4},
                 },
-                "products": {"27b": {"ctx_min": 131072, "prefer": ["u-3090", "u-rx", "u-mi50"]}},
+                "products": {"27b": {"ctx_min": 131072, "prefer": ["u-3090", "u-rx", "u-backend-e"]}},
                 "modes": {
                     "S-AG": {"block": True, "placements": [
-                        {"product": "27b", "backend": "rtx3090-27b", "units": ["u-3090"], "ctx": 131072},
-                        {"product": "27b", "backend": "amd-block-27b", "units": ["u-rx", "u-mi50"], "ctx": 131072},
+                        {"product": "27b", "backend": "backend-au", "units": ["u-3090"], "ctx": 131072},
+                        {"product": "27b", "backend": "backend-a", "units": ["u-rx", "u-backend-e"], "ctx": 131072},
                     ]},
                 },
                 "handoff": {"enabled": True, "min_tokens": 8192},
@@ -106,7 +106,7 @@ async def test_app_scheduler_flow_with_fake_engines_and_virtual_clock(tmp_path):
         assert rig.app.scheduler is not None
         assert rig.app.scheduler.setup == "S-AG"
         # F5: termica RX fail-closed sem coletor; fornece amostra inicial valida da RX.
-        rig.app.scheduler.update_board_health("amd-block-27b", BoardHealthSample(
+        rig.app.scheduler.update_board_health("backend-a", BoardHealthSample(
             http_ok=True, engine_on_gpu=True,
             thermal=ThermalState(required=True, power_cap_w=238.0, sclk_mhz=2075,
                                  sclk_level="2", perf_level="manual"),
@@ -120,7 +120,7 @@ async def test_app_scheduler_flow_with_fake_engines_and_virtual_clock(tmp_path):
             headers={"x-session-id": "sess-agent-1"},
         )
         assert s1 == 200
-        assert h1["X-Pool-Backend"] == "rtx3090-27b"
+        assert h1["X-Pool-Backend"] == "backend-au"
 
         msg2 = msg1 + [{"role": "assistant", "content": "ok"}, {"role": "user", "content": "passo 2"}]
         s2, h2, body2 = await rig.request(
@@ -129,13 +129,13 @@ async def test_app_scheduler_flow_with_fake_engines_and_virtual_clock(tmp_path):
             headers={"x-session-id": "sess-agent-1"},
         )
         assert s2 == 200
-        assert h2["X-Pool-Backend"] == "rtx3090-27b"
+        assert h2["X-Pool-Backend"] == "backend-au"
         assert h2["X-Pool-Reason"] == "scheduler_affinity"
         assert json.loads(body2)["timings"]["cache_n"] > 0
 
-        # Queda da 3090 (engine fora de GPU) -> redireciona sess-agent-1 para amd-block-27b sem erro!
+        # Queda da 3090 (engine fora de GPU) -> redireciona sess-agent-1 para backend-a sem erro!
         rig.app.scheduler.update_board_health(
-            "rtx3090-27b", BoardHealthSample(http_ok=True, engine_on_gpu=False),
+            "backend-au", BoardHealthSample(http_ok=True, engine_on_gpu=False),
         )
         msg3 = msg2 + [{"role": "assistant", "content": "ok2"}, {"role": "user", "content": "passo 3"}]
         s3, h3, _ = await rig.request(
@@ -144,14 +144,14 @@ async def test_app_scheduler_flow_with_fake_engines_and_virtual_clock(tmp_path):
             headers={"x-session-id": "sess-agent-1"},
         )
         assert s3 == 200
-        assert h3["X-Pool-Backend"] == "amd-block-27b"
+        assert h3["X-Pool-Backend"] == "backend-a"
         assert h3["X-Pool-Reason"] == "scheduler_migrated"
 
         async with rig.http.get(rig.url + "/stats") as resp:
             stats = await resp.json()
         assert stats["scheduler"]["setup"] == "S-AG"
-        assert stats["scheduler"]["boards"]["rtx3090-27b"]["status"] == "absent"
-        assert stats["scheduler"]["boards"]["amd-block-27b"]["status"] == "available"
+        assert stats["scheduler"]["boards"]["backend-au"]["status"] == "absent"
+        assert stats["scheduler"]["boards"]["backend-a"]["status"] == "available"
     finally:
         await rig.stop()
 
@@ -191,8 +191,8 @@ class SimTransport:
 
 class SimParkOps:
     def __init__(self) -> None:
-        self.present = {"u-3090": True, "u-rx": True, "u-mi50": True}
-        self.ready = {"rtx3090-27b": True, "amd-block-27b": True, "amd-block-35b": False, "rtx3090-35b": False}
+        self.present = {"u-3090": True, "u-rx": True, "u-backend-e": True}
+        self.ready = {"backend-au": True, "backend-a": True, "backend-b": False, "backend-bx": False}
 
     def unit_available(self, unit: str) -> bool:
         return self.present.get(unit, True)
@@ -234,10 +234,10 @@ async def run_agentic_policy(policy: str, seed: int = 0) -> dict:
     _rng = random.Random(seed)
     clock = VirtualClock()
     costs = {
-        "rtx3090-27b": PROFILE_3090_27B,
-        "amd-block-27b": PROFILE_RX_27B,
-        "amd-block-35b": PROFILE_MHIP_35B,
-        "rtx3090-35b": PROFILE_3090_27B,
+        "backend-au": PROFILE_3090_27B,
+        "backend-a": PROFILE_RX_27B,
+        "backend-b": PROFILE_MHIP_35B,
+        "backend-bx": PROFILE_3090_27B,
     }
     facts = {
         name: EndpointFacts(
@@ -379,13 +379,13 @@ async def run_agentic_policy(policy: str, seed: int = 0) -> dict:
     # 2) Troca S-AG -> S-MIX -> S-AG preservando 27B na 3090 e migrando sessoes!
     async def park_events() -> None:
         await clock.sleep(5.0)
-        # Evento 1: gate termico da RX dispara -> amd-block-27b sai de producao
+        # Evento 1: gate termico da RX dispara -> backend-a sai de producao
         sim_health.rx_cap = 190.0
-        await sched.collect_board_health("amd-block-27b")
+        await sched.collect_board_health("backend-a")
         await clock.sleep(5.0)
         # RX volta ao regime 238 W / 2075 MHz
         sim_health.rx_cap = 238.0
-        await sched.collect_board_health("amd-block-27b")
+        await sched.collect_board_health("backend-a")
         await clock.sleep(5.0)
         # Evento 2: troca S-AG -> S-MIX e volta S-MIX -> S-AG
         await sched.switch_setup("S-MIX", "sim-35b")

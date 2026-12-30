@@ -42,7 +42,7 @@ class FakeActuator:
                  start_ok=True, active_times=0, prefetch_exc=None) -> None:
         self.cfg = ActuatorCfg(
             enabled=True, start_timeout_s=5.0, stop_timeout_s=5.0, action_timeout_s=5.0,
-            engines={b: ActuatorEngineCfg(host="engine-rtx3090", unit=f"u-{b}") for b in engines})
+            engines={b: ActuatorEngineCfg(host="engine-backend-at", unit=f"u-{b}") for b in engines})
         self.events: list[tuple] = []
         self.prefetch_ok = prefetch_ok
         self.stop_ok = stop_ok
@@ -220,10 +220,10 @@ async def test_atuador_do_prefetch_usa_o_mesmo_command_de_unit():
     argv = actuator  # o duplo nao tem argv; o calculo e' do EngineActuator real
     real = EngineActuator(ActuatorCfg(
         enabled=True,
-        engines={"b1": ActuatorEngineCfg(host="engine-rtx3090", unit="nvidia-ik-inkling")}))
+        engines={"b1": ActuatorEngineCfg(host="engine-backend-at", unit="backend-ag")}))
     assert real.prefetch_argv("b1") == [
         "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
-        "engine-rtx3090", "unit", "prefetch", "nvidia-ik-inkling"]
+        "engine-backend-at", "unit", "prefetch", "backend-ag"]
     assert real.prefetch_argv("inexistente") is None
     with pytest.raises(ValueError):
         real.argv("reload", "b1")
@@ -283,15 +283,15 @@ async def test_switch_setup_prefaz_o_destino_antes_do_start():
     events = [e for e in park.events if e[0] != "drain"]
     prefetched = [e[1] for e in events if e[0] == "prefetch"]
     assert prefetched, events
-    assert ("prefetch", "amd-block-35b") in events, events
-    idx_pf = events.index(("prefetch", "amd-block-35b"))
-    idx_start = events.index(("activate", "amd-block-35b"))
+    assert ("prefetch", "backend-b") in events, events
+    idx_pf = events.index(("prefetch", "backend-b"))
+    idx_start = events.index(("activate", "backend-b"))
     assert idx_pf < idx_start, "prefetch do destino saiu DEPOIS do start"
     # e o prefetch dispara no comeco da fase de recarga: antes do stop da engine antiga
     stops = [i for i, e in enumerate(events) if e[0] == "deactivate"]
     assert not stops or idx_pf < stops[0], events
     # placa mantida no setup novo nao e' prefetchada (a engine dela nao sobe)
-    assert ("prefetch", "rtx3090-27b") not in events, events
+    assert ("prefetch", "backend-au") not in events, events
 
 
 @pytest.mark.asyncio
@@ -301,7 +301,7 @@ async def test_switch_setup_nao_depende_do_prefetch():
         sched, park, _clock = _sched_prefetch(**kw)
         assert await sched.switch_setup("S-MIX", "manual") is True, kw
         assert sched.setup == "S-MIX"
-        assert ("activate", "amd-block-35b") in park.events
+        assert ("activate", "backend-b") in park.events
 
 
 @pytest.mark.asyncio
@@ -312,7 +312,7 @@ async def test_rollback_cancela_o_prefetch_do_destino_que_falhou():
 
     async def activate_falha(backend, model=""):
         park.events.append(("activate", backend))
-        if backend == "amd-block-35b":
+        if backend == "backend-b":
             raise RuntimeError("engine nao subiu")
         await original(backend, model)
 

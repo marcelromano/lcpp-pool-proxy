@@ -147,14 +147,14 @@ async def test_startup_isolates_same_epoch_404_and_other_backend_serves(tmp_path
     db2 = _backend_db_path(tmp_path, "b2")
     _, op1 = _seed_pending_slotop(
         db1,
-        owner="backend:b1",
+        owner="${PUBLIC_VALUE_004}:b1",
         engine_id="eng-1",
         engine_epoch="ep-1",
         endpoint=b1.url,
     )
     _, op2 = _seed_pending_slotop(
         db2,
-        owner="backend:b2",
+        owner="${PUBLIC_VALUE_004}:b2",
         engine_id="eng-2",
         engine_epoch="ep-2",
         endpoint=b2.url,
@@ -290,7 +290,7 @@ async def test_health_loop_holds_fence_on_same_epoch_and_recovers_on_new_epoch(t
     db1 = _backend_db_path(tmp_path, "b1")
     _, op1 = _seed_pending_slotop(
         db1,
-        owner="backend:b1",
+        owner="${PUBLIC_VALUE_004}:b1",
         engine_id="eng-1",
         engine_epoch="ep-1",
         endpoint=b1.url,
@@ -494,7 +494,7 @@ async def test_swap35_reconcile_isolates_same_epoch_404(tmp_path):
     db_swap = tmp_path / "handoff35-prefill-slotops.sqlite3"
     _, op_swap = _seed_pending_slotop(
         db_swap,
-        owner="handoff35:prefill",
+        owner="${PUBLIC_VALUE_005}35:prefill",
         engine_id="eng-src35",
         engine_epoch="ep-swap",
         endpoint=swap_cfg.ctl_url,
@@ -693,7 +693,7 @@ async def test_boot_with_tiers_and_two_backends_quarantined_ref_preserved(tmp_pa
     with store.lock() as db:
         assert db.execute("SELECT phase FROM operation_refs WHERE ref='ref-b1-save'").fetchone()[0] == "bound"
         assert db.execute("SELECT state, reserved FROM generations WHERE id='gid-b1'").fetchone()[:] == ("saving", 4096)
-        assert db.execute("SELECT token FROM pins WHERE token='pin-b1'").fetchone()[0] == "pin-b1"
+        assert db.execute("SELECT token FROM pins WHERE token='${TEST_SECRET_001}'").fetchone()[0] == "pin-b1"
 
     # Unisolated / shared failure MUST still block global boot
     store._issues.append(("gid-corrupt", "cold missing/corrupt; HOLD"))
@@ -734,7 +734,7 @@ async def test_capability_404_is_not_same_epoch_proof(tmp_path):
     db1 = _backend_db_path(tmp_path, "b1")
     _seed_pending_slotop(
         db1,
-        owner="backend:b1",
+        owner="${PUBLIC_VALUE_004}:b1",
         engine_id="eng-1",
         engine_epoch="ep-1",
         endpoint=b1.url,
@@ -806,7 +806,7 @@ async def test_swap35_reconcile_propagates_non_404_error(tmp_path):
     db_swap = tmp_path / "handoff35-prefill-slotops.sqlite3"
     _seed_pending_slotop(
         db_swap,
-        owner="handoff35:prefill",
+        owner="${PUBLIC_VALUE_005}35:prefill",
         engine_id="eng-src35",
         engine_epoch="ep-swap",
         endpoint=swap_cfg.ctl_url,

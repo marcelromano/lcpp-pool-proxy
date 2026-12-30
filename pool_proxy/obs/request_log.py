@@ -437,6 +437,17 @@ def cold(request, reason, backend=None, product=None):
         pass
 
 
+def migration_econ(request, entry) -> None:
+    """MIGRACAO-KV: decisao migrar/recomputar/esperar (modo sombra ou aplicado). So' rotulos
+    e numeros (custos estimados em s, tokens, backends); nenhum texto de prompt."""
+    if not isinstance(entry, dict):
+        return
+    try:
+        request[REQLOG_KEY]["migration_econ"] = dict(entry)
+    except Exception:
+        pass
+
+
 def get_cold(request) -> dict | None:
     """Marca de prefill frio gravada por `cold()` (`None` = o turno nao pagou prefill frio)."""
     try:

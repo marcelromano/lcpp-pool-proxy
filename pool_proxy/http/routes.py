@@ -17,7 +17,7 @@ class RoutesMixin:
         """`POST /v1/embeddings`: produto sob demanda (t2654) ou repasse `nontext`.
 
         O `nontext` continua sendo o caminho de quem declara `nontext_routes` (o
-        candidato da MI50); o produto sob demanda so' atende os `model` do seu bloco
+        candidato da backend-e); o produto sob demanda so' atende os `model` do seu bloco
         (`embed.models`), que a validacao proibe de repetir em `nontext_routes`.
         """
         embed = getattr(self, "embed", None)

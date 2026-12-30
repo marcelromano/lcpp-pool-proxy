@@ -574,7 +574,7 @@ staging instance).
   recusa por janela e' de 0,2 ms e olha `fine_active`, isto e', **qualquer** ticket `gpu-run`
   `fine` vivo em **qualquer** CT — nao a placa do embedder. Nas 104,5 h medidas pela t2827
   isso respondeu 869 dos 961 503 de `/v1/embeddings` (90,4 %: 798 com ticket no rx-host, 80 no
-  rtx3090-host) para um produto de 0,9 GiB que **nao desloca** o 27B. Com o orcamento, quem chega
+  backend-bz) para um produto de 0,9 GiB que **nao desloca** o 27B. Com o orcamento, quem chega
   na janela espera o caminho `WAITABLE` que ja' existia e so' leva 503 se o orcamento
   esgotar (o `Retry-After` continua sendo a ETA do ticket). A espera aparece em
   `pool_embed_wait_seconds{reason="window"}` e em `/stats.embed.on_demand.wait_window_s`.
@@ -681,7 +681,7 @@ staging instance).
   `tests/test_t2529_u_hip_contrato.py`, with each product's differences declared as data
   (kv-unified, derived vs fixed `-ts`, refused mutations, `Conflicts=`). 45 cases -> 39, and
   the slow front drops ~37 s on Windows (100.4 s -> 63.4 s); what is genuinely per product
-  (the pool's `S-MIX`, the `S-AG` proposal, slot-ops, `U_HIP_PP_OFF`) stayed in its file.
+  (the pool's `S-MIX`, the `S-AG` proposal, slot-ops, `backend-cw`) stayed in its file.
 - **The KV plugin's tests stop their auditor threads** (F-449/t2529): `TierStore` starts a
   daemon `kvtier-audit` thread on the first audit submit and only `stop_audit()` ends it;
   the plugin tests never did, so up to two dozen sweepers outlived their test and slowed the

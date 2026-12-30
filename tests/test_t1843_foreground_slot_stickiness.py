@@ -1,6 +1,6 @@
 """t1843: o slot do pedido de primeiro plano tem de ficar preso a conversa.
 
-Reproducao do incidente de 2026-11-12 03:54-04:01Z no `mi50-router` (np=2, kv-unified,
+Reproducao do incidente de 2026-11-12 03:54-04:01Z no `backend-u` (np=2, kv-unified,
 `contention_handoff: true`):
 
 * o `/slots` do motor nao expoe `prefix_hash` (nem `n_cached_tokens`/`n_checkpoints`), entao o
@@ -24,12 +24,12 @@ OUTRA = [{"role": "system", "content": "outra conversa"},
 
 
 async def node(env, tmp_path, np=2):
-    fake = Fake("mi50")
+    fake = Fake("backend-e")
     p = await env([fake], [{"np": np}],
                   contention_handoff=True,
                   contention_disable_file=str(tmp_path / "contention.off"),
                   low_session=True,
-                  low_session_save_from=["mi50"],
+                  low_session_save_from=["backend-e"],
                   handoff_source_dir=str(tmp_path / "slots"),
                   handoff_models=["pool"])
     return p, fake
@@ -76,18 +76,18 @@ async def test_probe_que_viu_os_slots_manda_no_registro_local(env, tmp_path):
     prefixo, o registro interno (slot_sid) esta velho e nao pode fixar o slot."""
     p, fake = await node(env, tmp_path)
     convo = await turn(p, PROMPT)
-    st = p.app.pool.states["mi50"]
+    st = p.app.pool.states["backend-e"]
     body = {"model": "pool", "messages": convo}
     from pool_proxy.routing import RequestInfo
     info = RequestInfo.from_body(body, p.app.cfg.settings)
-    info.reuse = {"mi50": 0}          # probe leu os slots e nao achou o prefixo
-    info.slot = {"mi50": None}
+    info.reuse = {"backend-e": 0}          # probe leu os slots e nao achou o prefixo
+    info.slot = {"backend-e": None}
     assert p.app.contention.reserve_slot(st, body, info) is not None
     first = slots(fake)[-1]
     st.slot_busy.clear()
     assert p.app.contention.slot_hint(st, info) is None
-    info.reuse["mi50"] = 9000         # probe: prefixo de 9000 tokens no slot 1
-    info.slot = {"mi50": 1}
+    info.reuse["backend-e"] = 9000         # probe: prefixo de 9000 tokens no slot 1
+    info.slot = {"backend-e": 1}
     assert p.app.contention.slot_hint(st, info) == 1
 
 
@@ -141,15 +141,15 @@ async def test_indice_de_sessao_nao_rouba_slot_de_outra_conversa(env, tmp_path):
     from pool_proxy.routing import RequestInfo
     p, fake = await node(env, tmp_path)
     convo = await turn(p, PROMPT)
-    st = p.app.pool.states["mi50"]
+    st = p.app.pool.states["backend-e"]
     info = RequestInfo.from_body({"model": "pool", "messages": convo}, p.app.cfg.settings)
     sid = p.app.sessions.sid(info)
     assert st.slot_sid.get(0) == sid
     longo = RequestInfo.from_body({"model": "pool", "messages": convo + [{"role": "user", "content": "mais"}]},
                                   p.app.cfg.settings)
     p.app.sessions.entries[sid] = {"sid": sid, "key": longo.chain[-2], "nmsgs": len(longo.chain) - 1,
-                                   "model": "pool", "model_alias": "pool", "origin": "mi50",
-                                   "origin_slot": ("mi50", 0), "file": "sess-t1843.bin", "tokens": 10000,
+                                   "model": "pool", "model_alias": "pool", "origin": "backend-e",
+                                   "origin_slot": ("backend-e", 0), "file": "sess-t1843.bin", "tokens": 10000,
                                    "size": 0, "fmt": "x", "pins": 0}
     assert p.app.contention.slot_hint(st, longo) == 0      # sem registro local: vale o indice
     st.slot_sid[0] = "sessao-antiga"                       # slot 0 passou para outra conversa

@@ -1,33 +1,33 @@
 {
   "arquivos": {
-    "rtx3090-nvidia.json": {
+    "backend-cc.json": {
       "backends": [
-        "rtx3090-27b",
-        "rtx3090-27b-long",
-        "rtx3090-35b",
-        "rtx3090-inkling",
-        "rtx3090-inkling-long"
+        "backend-au",
+        "backend-bw",
+        "backend-bx",
+        "backend-ca",
+        "backend-cb"
       ],
       "engines": [
-        "nvidia-ik",
-        "nvidia-ik-35b",
-        "nvidia-ik-inkling",
-        "nvidia-ik-inkling-long",
-        "nvidia-ik-long"
+        "backend-ae",
+        "backend-af",
+        "backend-ag",
+        "backend-ai",
+        "backend-aj"
       ],
       "schema": 1,
       "sha256": "5953c4e17d717c4b16cf3cad67e991a6ad62a7297e638cea9f019f535f58a597",
-      "source": "rtx3090-health-bridge"
+      "source": "backend-by"
     },
     "rx-amd.json": {
       "backends": [
-        "amd-block-27b",
-        "amd-block-35b",
+        "backend-a",
+        "backend-b",
         "rx-27b",
         "rx-flashnext"
       ],
       "engines": [
-        "u-hip-35b",
+        "backend-ch",
         "u-rx-27b",
         "u-rx-flashnext"
       ],
@@ -37,6 +37,6 @@
     }
   },
   "gerado_por": "tests/fixtures/bridge-health/gen_fixtures.py",
-  "origem": "GET /health do handler real de cada ponte, hardware falso (sysfs/proc/systemd/nvidia-smi/journal injetados)",
+  "origem": "GET /health do handler real de cada ponte, hardware falso (sysfs/proc/systemd/backend-ao/journal injetados)",
   "ts": 1700000500.0
 }

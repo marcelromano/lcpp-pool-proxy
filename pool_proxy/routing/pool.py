@@ -25,6 +25,20 @@ class QueueTimeout(Exception):
     pass
 
 
+class Permit:
+    """Token de um permit: carrega a classe (ou None) ate o ponto de baixa."""
+    __slots__ = ("st", "classe")
+
+    def __init__(self, st, classe=None) -> None:
+        self.st = st
+        self.classe = classe if classe in ("interativo", "lote") else None
+
+
+def permit_state(item):
+    """Estado do backend dono do permit (aceita Permit ou BackendState)."""
+    return item.st if isinstance(item, Permit) else item
+
+
 class BackendState:
     def __init__(self, cfg: BackendCfg, default_service_s: float) -> None:
         self.cfg = cfg
@@ -64,6 +78,8 @@ class BackendState:
         # t2869: progresso de carga quando a fonte existe (router mode: `GET /models` ->
         # `data[].status.progress`). `None` = sem fonte (llama-server simples).
         self.health_progress: float | None = None
+        # S3 /pd: pedidos ativos (na fila do permit ou em voo) por classe de politica.
+        self.pd_active: dict[str, int] = {"interativo": 0, "lote": 0}
 
     @property
     def paused(self) -> bool:
@@ -238,13 +254,36 @@ class Pool:
         return [st for st in self._eligible(info, set(exclude), blocked_ok=True) if st.operation_blocked]
 
     # ---- concorrencia / fila ---------------------------------------------
-    async def acquire(self, st: BackendState, priority=None, timeout_s: float | None = None) -> None:
+    def new_permit(self, st: BackendState, classe: str | None = None) -> Permit:
+        """Token para um permit adquirido fora de `acquire` (classe opcional)."""
+        return Permit(st, classe)
+
+    def take_permits(self, held: list, st: BackendState) -> list[Permit]:
+        """Retira de `held` todos os permits do estado e devolve tokens (preserva classe)."""
+        found = [p for p in held if permit_state(p) is st]
+        for p in found:
+            held.remove(p)
+        return [p if isinstance(p, Permit) else Permit(st) for p in found]
+
+    def pop_permit(self, held: list, st: BackendState) -> Permit:
+        """Retira UM permit do estado; estado nu vira token sem classe (sem heuristica)."""
+        for idx, p in enumerate(held):
+            if permit_state(p) is st:
+                held.pop(idx)
+                return p if isinstance(p, Permit) else Permit(st)
+        raise ValueError(f"permit ausente para {getattr(st.cfg, 'name', st)!r}")
+
+    async def acquire(self, st: BackendState, priority=None, timeout_s: float | None = None,
+                      classe: str | None = None) -> Permit:
         """Consome a reserva `queued` e espera um slot (limite np), com timeout.
 
         `timeout_s` (t2196) sobrepoe `queue_timeout_s`: o chamador passa o prazo *restante* do
         pedido na fila global quando o backend declara `permit_wait: deadline`.
         """
         limit = self.s.queue_timeout_s if timeout_s is None else max(0.001, float(timeout_s))
+        marcado = classe in ("interativo", "lote")
+        if marcado:
+            st.pd_active[classe] += 1
 
         async def admit():
             current = st.snapshot_done
@@ -252,24 +291,43 @@ class Pool:
                 await asyncio.shield(current)  # cancellation must not cancel the engine writer
             await st.sem.acquire()
         try:
-            await asyncio.wait_for(admit(), limit)
-            if st.operation_blocked or st.paused:
-                st.sem.release()
-                raise QueueTimeout(st.cfg.name)
-        except asyncio.TimeoutError:
-            raise QueueTimeout(st.cfg.name) from None
-        finally:
-            st.queued -= 1
+            try:
+                await asyncio.wait_for(admit(), limit)
+                if st.operation_blocked or st.paused:
+                    st.sem.release()
+                    raise QueueTimeout(st.cfg.name)
+            except asyncio.TimeoutError:
+                raise QueueTimeout(st.cfg.name) from None
+            finally:
+                st.queued -= 1
+        except BaseException:
+            if marcado:
+                st.pd_active[classe] = max(0, st.pd_active[classe] - 1)
+            raise
         st.inflight += 1
         if priority is not None:
             priority.release()
+        return Permit(st, classe if marcado else None)
 
-    def release(self, st: BackendState, seconds: float | None, low: bool = False) -> None:
+    def release_permit(self, item, classe: str | None = None,
+                       low: bool = False) -> None:
+        """Unico ponto de baixa de permit: classe do token, inflight e semaforo."""
+        st = permit_state(item)
+        if isinstance(item, Permit) and item.classe is not None:
+            classe = item.classe
+        active = getattr(st, "pd_active", None)
+        if active is not None and classe in active:
+            active[classe] = max(0, active[classe] - 1)
         st.inflight -= 1
         st.sem.release()
         if low:
             st.low_inflight -= 1
-        elif st.inflight - st.low_inflight <= 0:
+
+    def release(self, item, seconds: float | None, low: bool = False,
+                classe: str | None = None) -> None:
+        st = permit_state(item)
+        self.release_permit(item, classe=classe, low=low)
+        if not low and st.inflight - st.low_inflight <= 0:
             st.idle_since = time.monotonic()
         if seconds is not None:
             a = self.s.ema_alpha
@@ -305,7 +363,7 @@ class Pool:
         if not free:
             return None
         # Afinidade (2026-10-10): o worker de agente reenvia o contexto inteiro a cada turno; trocar de backend refaz o
-        # prefill (nas MI50 ~200 t/s contra ~800 na 3090). Prefere quem ja tem o prefixo e espera o dono ocupado.
+        # prefill (nas backend-e ~200 t/s contra ~800 na 3090). Prefere quem ja tem o prefixo e espera o dono ocupado.
         eff = self.low_reuse(info)
         owner = max(elig, key=lambda st: eff.get(st.cfg.name, 0))
         if (since is not None and owner not in free and eff.get(owner.cfg.name, 0) >= self.s.low_sticky_tokens

@@ -38,6 +38,7 @@ import re
 from collections.abc import Mapping
 
 from .engine import PROPS
+from . import strata as strata_rules
 
 
 class StateContractError(ValueError):
@@ -53,6 +54,11 @@ LAYOUT_KEY = "state_layout"
 VERSION_KEY = "state_version"
 #: descritor canonico que gerou o identificador (auditoria e gate de handoff)
 LAYOUT_DESC_KEY = "state_layout_descriptor"
+#: campos opcionais do contrato STRSESS (strata-hetero-dev#72)
+STATE_PROPS_FIELDS = ("handoff_state_format", "portable_layout", "kv_type",
+                      "model_digest", "tokenizer_digest", "layer_split", "backend")
+_OPTIONAL_STR_KEYS = ("handoff_state_format", "kv_type", "model_digest",
+                      "tokenizer_digest", "backend")
 
 #: t2916: campos do descritor que precisam ser IGUAIS entre as duas pontas do handoff. O
 #: identificador `ss-<hex>` ja' cobre tudo isso (e' o hash do descritor), mas ele so' existe quando
@@ -181,6 +187,13 @@ def check_layout(blob, engine, *, allow_legacy: bool = False, header=None,
     `blob_identity(entry, header)`); `header` faz essa resolucao aqui. Sem nenhum dos dois o
     metadado manda -- o comportamento de quem so' tem o contrato.
     """
+    if (strata_rules.is_strsess(blob) and strata_rules.is_strsess(engine)
+            and (strata_rules.is_portable(blob) or strata_rules.is_portable(engine))):
+        cross = strata_rules.strsess_cross_allowed(blob, engine)
+        if cross is True:
+            return True, ""
+        why = strata_rules.portable_field_mismatch(blob, engine)
+        return False, f"strata_portable_{why}_mismatch"
     if identity is None:
         identity = blob_identity(blob, header) if header is not None else layout_identity(blob)
     return compare_layout(identity, layout_identity(engine), allow_legacy=allow_legacy)
@@ -276,6 +289,11 @@ def check_version(blob, engine) -> tuple[bool, str]:
       o blob (`state version mismatch (blob 4 != engine 5)`); a restore nao deve nem ser pedida.
       O motivo viaja em `X-Pool-Reason` (sem espacos: e um header).
     """
+    if strata_rules.is_strsess(blob) and strata_rules.is_strsess(engine):
+        if strata_rules.strsess_version_ok(blob, engine):
+            return True, ""
+        want, have = version_of(blob), version_of(engine)
+        return False, f"state_version_mismatch(blob={want},engine={have})"
     want, have = version_of(blob), version_of(engine)
     if want is None or have is None:
         return True, ""
@@ -327,14 +345,35 @@ def normalize(value):
     # "" = nao anunciado (normalize e idempotente: o proprio contrato normalizado pode voltar)
     if layout is not None and not isinstance(layout, str):
         raise StateContractError("invalid state layout identity")
+    for key in _OPTIONAL_STR_KEYS:
+        val = value.get(key)
+        if val is not None and not isinstance(val, str):
+            raise StateContractError(f"invalid {key}")
+    if "portable_layout" in value and value["portable_layout"] is not None \
+            and type(value["portable_layout"]) is not bool:
+        raise StateContractError("invalid portable_layout")
     out = {k: value[k] for k in LEGACY}
     out[LAYOUT_KEY] = layout or ""
     out[LAYOUT_DESC_KEY] = str(value.get(LAYOUT_DESC_KEY) or "")
+    for key in _OPTIONAL_STR_KEYS:
+        out[key] = value.get(key) or ""
+    out["portable_layout"] = value.get("portable_layout") is True
+    out["layer_split"] = value.get("layer_split")
     return out
 
 
 def select(source, target, *, allow_legacy_layout: bool = False, identity=None):
     source, target = normalize(source), normalize(target)
+    if strata_rules.is_strsess(source) and strata_rules.is_strsess(target):
+        if not strata_rules.strsess_version_ok(source, target):
+            return None
+        cross = strata_rules.strsess_cross_allowed(source, target)
+        if cross is True:
+            return source["state_version"]
+        if strata_rules.is_portable(source) or strata_rules.is_portable(target):
+            return None
+        if any(source.get(key) != target.get(key) for key in ("backend", "layer_split")):
+            return None
     if source["family"] != target["family"]:
         return None
     # o `kv_layout` base e o que a configuracao conhece; o identificador derivado e comparado
@@ -378,10 +417,13 @@ def namespace(contract):
     return "v%d-%s" % (c["state_version"], hashlib.sha256(json.dumps(wire, sort_keys=True).encode()).hexdigest()[:16])
 
 
-async def discover(request, client=None, *, observe=None):
+async def discover(request, client=None, *, observe=None, require_published: bool = False):
     """`/props` + capability autenticados. `observe(method, path, exc)` (t2420) ve' cada
     falha ANTES de virar excecao: e' o gancho de atribuicao do 401 no cliente (a descoberta
-    em si segue fail-closed igual). Observador que estoura nunca muda o fluxo."""
+    em si segue fail-closed igual). Observador que estoura nunca muda o fluxo.
+
+    `require_published=True` (opt-in Strata) exige `state_contract` nas DUAS respostas;
+    ausente/vazio recusa em vez de cair em LEGACY."""
 
     async def call(method, path, body=None):
         try:
@@ -399,6 +441,23 @@ async def discover(request, client=None, *, observe=None):
     if not isinstance(props, dict) or not isinstance(cap, dict) or not cap.get("engine_epoch"):
         raise StateContractError("state discovery lacks authenticated child epoch")
     a, b = props.get("state_contract"), cap.get("state_contract")
+    def _with_props(contract):
+        if not isinstance(contract, dict) or not isinstance(props, dict):
+            return contract
+        out = dict(contract)
+        for key in STATE_PROPS_FIELDS:
+            if key not in props:
+                continue
+            if key == "backend" and not (strata_rules.is_strsess(out)
+                                         or "handoff_state_format" in props):
+                continue
+            if key in out and out[key] != props[key]:
+                raise StateContractError(f"props/state_contract disagreement on {key}")
+            out.setdefault(key, props[key])
+        return out
+    a, b = _with_props(a), _with_props(b)
+    if require_published and (a is None or b is None):
+        raise StateContractError("state contract not published in /props and /slot-operations")
     if a is not None and b is not None and normalize(a) != normalize(b):
         raise StateContractError("props/capability state contract disagreement")
     return {"state_contract": normalize(b if b is not None else a),

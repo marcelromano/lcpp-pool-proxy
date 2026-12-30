@@ -439,7 +439,7 @@ def gpu_vram_baixa(texto: str, *, min_free_bytes: float = GPU_VRAM_MIN_FREE_BYTE
         elif nome == GPU_AGE_METRIC:
             idades[backend] = valor
     # Uma linha por PLACA, nao por backend: durante uma troca de setup a mesma placa aparece
-    # sob dois backends (`amd-block-27b`/`amd-block-35b` -> `u-hip-35b`); a identidade estavel
+    # sob dois backends (`backend-a`/`backend-b` -> `backend-ch`); a identidade estavel
     # do expositor e' o `unit`. Fica o MENOR livre da placa (o pior caso, nao a media).
     por_unidade: dict[str, dict] = {}
     for backend in sorted(livres):
@@ -930,7 +930,7 @@ def montar_item_embed(veredito: dict, *, origem: str = "",
     O item e' de PRODUTO (nao de placa): sem embedder no ar o OpenViking nao indexa nada, e
     o modo de falha e' silencioso — o servidor antigo ficou meses apontando para um embedder morto
     (t2648 §4.1). Por isso o texto diz o que conferir em ordem: janela `gpu-run`, recusa do
-    `/stats.embed.refusal`, unit no rtx3090-host e portao da placa.
+    `/stats.embed.refusal`, unit no backend-bz e portao da placa.
     """
     seguidas = veredito.get("embed_seguidas")
     titulo = ("pool: embedder INDISPONIVEL (pool_embed_up=0"
@@ -944,7 +944,7 @@ def montar_item_embed(veredito: dict, *, origem: str = "",
         "setup fora de `embed.on_demand.setups`; `backoff`/`start_failed` = a unit falhou e "
         "o pool esta' esperando `retry_after_s`; `vram`/`thermal`/`gate_unknown` = portao "
         "da placa), `warm`, `loading`, `last_load_s` e `counters` (`start.failed`) + "
-        "`journalctl -u pool-proxy` no control-host e `journalctl -u bge-m3-embed-nvidia` no rtx3090-host. "
+        "`journalctl -u pool-proxy` no control-host e `journalctl -u bge-m3-embed-nvidia` no backend-bz. "
         "O embedder sobe no primeiro pedido: `up=1` com `warm=0` e' repouso normal. Nada "
         "foi reiniciado nem trocado."
     )

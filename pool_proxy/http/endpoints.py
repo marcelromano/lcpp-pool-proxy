@@ -13,6 +13,7 @@ import os
 
 from aiohttp import web
 
+from .. import key_binding
 from ..obs import request_log
 from ..poolplan import PLAN_PATH
 from ..stt import OPENAI as STT_OPENAI, LEGACY as STT_LEGACY
@@ -20,6 +21,19 @@ from ..stt import OPENAI as STT_OPENAI, LEGACY as STT_LEGACY
 #: F-1139: prefixo registrado por `media/service.py::add_routes`. Essas rotas nao tem chave
 #: propria e algumas sobem engine/placa; por isso NAO entram na isencao do prefixo `/pool/`.
 MEDIA_PATH_PREFIX = "/pool/media/"
+_INFERENCE_PATHS = frozenset({
+    "/v1/chat/completions", "/v1/embeddings", "/v1/ocr",
+    STT_OPENAI, STT_LEGACY, "/v1/audio/speech",
+})
+
+
+def _is_inference_request(request) -> bool:
+    if request.method != "POST":
+        return False
+    path = request.path
+    if path in _INFERENCE_PATHS:
+        return True
+    return path.startswith(MEDIA_PATH_PREFIX) and path != MEDIA_PATH_PREFIX + "stats"
 
 
 class EndpointsMixin:
@@ -89,6 +103,14 @@ class EndpointsMixin:
                     status=403)
         elif request.path.startswith("/pool/") and request.path != PLAN_PATH:
             return await handler(request)
+        if _is_inference_request(request):
+            settings = getattr(getattr(self, "cfg", None), "settings", None)
+            if key_binding.settings_mode(settings) == "strict":
+                ctx = key_binding.context_for(settings, getattr(request, "headers", None))
+                if ctx.mode == "strict" and not ctx.scope:
+                    return web.json_response(
+                        {"error": {"message": "x-pool-key-id obrigatorio"}},
+                        status=400, headers={"X-Pool-Reason": "key_binding"})
         if env and request.path != "/health":
             want = os.environ.get(env, "")
             got = request.headers.get("Authorization", "")

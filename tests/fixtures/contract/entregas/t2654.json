@@ -2,7 +2,7 @@
   "schema": "pool-entrega/2",
   "entrega": "t2654",
   "base": "deploy/config-t2275-gpu-window.yaml (referencia da t2275; diff do arquivo do deploy)",
-  "motivo": "t2654 (dono, 04/12) — o bloco `settings.embed` do produto de EMBEDDING sob demanda (BGE-M3 na 3090, `/v1/embeddings`). Entra DORMENTE (`on_demand.enabled: false`): a ativação é uma folha de uma linha na janela do coordenador, junto com a allowlist do `engine-ctl` no rtx3090-host e a chave virtual `openviking`. Rollback = remover o bloco inteiro (nenhuma outra folha do arquivo depende dele) ou voltar `enabled` para `false`.",
+  "motivo": "t2654 (dono, 04/12) — o bloco `settings.embed` do produto de EMBEDDING sob demanda (BGE-M3 na 3090, `/v1/embeddings`). Entra DORMENTE (`on_demand.enabled: false`): a ativação é uma folha de uma linha na janela do coordenador, junto com a allowlist do `engine-ctl` no backend-bz e a chave virtual `openviking`. Rollback = remover o bloco inteiro (nenhuma outra folha do arquivo depende dele) ou voltar `enabled` para `false`.",
   "rollback": "remover o bloco inteiro (nenhuma outra folha do arquivo depende dele) ou voltar `enabled` para `false`.",
   "added": [
     "settings.embed.dimension",

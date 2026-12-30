@@ -9,11 +9,11 @@
 #   * 27B  -> RX 7900 XT (`rx-27b`, rx-host :8002, fork multi-arch da t2112): e o binario
 #             medido em 20/11 (dec512 +13,9%, pp32k +18,7% sobre o P0 stock, tokens frios
 #             bit-identicos — t2112 §5/§6);
-#   * 27B/35B -> MI50 par (`mi50-router`, mi50-host :8004) por troca de produto, como hoje (S2);
-#   * 3090 (`rtx3090-27b`, rtx3090-host :8001) **declarada mas ausente ate a Fase B**: o placement
+#   * 27B/35B -> backend-e par (`backend-u`, backend-r :8004) por troca de produto, como hoje (S2);
+#   * 3090 (`backend-au`, backend-bz :8001) **declarada mas ausente ate a Fase B**: o placement
 #             fica no modo e o router isola a unidade que nao responde — nao derruba o 27B
 #             (que cai na RX) nem o 35B. Fase B: quando a 3090 voltar como unidade do
-#             arranjo, `products.27b.prefer` passa a `[u-3090, u-rx, u-mi50]` (desenho §1.3:
+#             arranjo, `products.27b.prefer` passa a `[u-3090, u-rx, u-backend-e]` (desenho §1.3:
 #             3090 = 27B residente) e o handoff passa a ter tres pontas.
 #
 # Modos M-HIP/M-RPC nao entram aqui: eles sao a t2118 (bloco AMD) e o R10; o `units.modes`
@@ -34,15 +34,15 @@ settings:
   low_session: true
   low_session_min_tokens: 8192
   low_session_save_from:
-  - rtx3090-27b
-  - mi50-router
+  - backend-au
+  - backend-u
   - rx-27b
   # `handoff_enabled` e o handoff LEGADO de par (save/restore entre dois backends fixos,
   # `handoff_source`/`handoff_target` + `handoff_state_format` declarado na config). Fica
   # desligado aqui de proposito: o `handoff_state_format` do fork multi-arch na RX nao foi
   # lido de engine nenhuma nesta tarefa (a identidade real do v4 vem do engine — e o
   # `units.handoff` abaixo cobre o 27B entre unidades sem inventar string). Na Fase B:
-  # `handoff_source: rx-27b`, `handoff_target: mi50-router` e o `handoff_state_format` que o
+  # `handoff_source: rx-27b`, `handoff_target: backend-u` e o `handoff_state_format` que o
   # `state_contract.discover` devolver nas duas pontas no dia.
   handoff_enabled: false
   handoff_min_tokens: 8192
@@ -57,54 +57,54 @@ settings:
         arch: hip
         vram_gib: 19.2
         host: rx
-      u-mi50:
+      u-backend-e:
         arch: hip
         vram_gib: 15.4
-        host: mi50
+        host: backend-e
         # 27B/35B alternam por modo nesta unidade: uma placa, um produto por vez (S2).
         shared: true
       u-3090:
         arch: cuda
         vram_gib: 23.5
-        host: rtx3090
+        host: backend-at
         # Fase B: quando a unidade existir de verdade, o 27B volta a preferir a 3090.
         # Enquanto isso a ausencia e isolada pelo router (teste
         # `test_u_rx_ausente_nao_derruba_3090_nem_mi50` e o da t2098).
     products:
       "27b":
         ctx_min: 131072
-        # RX primeiro (t2112 mediu o 27B nela); MI50 como segunda ponta; 3090 na Fase B.
-        prefer: [u-rx, u-mi50, u-3090]
+        # RX primeiro (t2112 mediu o 27B nela); backend-e como segunda ponta; 3090 na Fase B.
+        prefer: [u-rx, u-backend-e, u-3090]
       "35b":
         ctx_min: 131072
-        # 35B continua no par MI50 nesta fase: a RX esta dedicada ao 27B (o 35B na RX e o R4
+        # 35B continua no par backend-e nesta fase: a RX esta dedicada ao 27B (o 35B na RX e o R4
         # do desenho e ainda nao tem gate cumprido).
-        prefer: [u-mi50]
+        prefer: [u-backend-e]
     modes:
       M-sep:
-        description: "3 processos: 27B na RX, 27B/35B na MI50 por troca, 3090 na Fase B"
+        description: "3 processos: 27B na RX, 27B/35B na backend-e por troca, 3090 na Fase B"
         placements:
         - product: "27b"
           backend: rx-27b
           units: [u-rx]
-          # alias que a engine anuncia (`-a qwen3.8-27b-rx7900xt`, t2112): e o modelo que o
+          # alias que a engine anuncia (`-a qwen3.8-27b-backend-cf`, t2112): e o modelo que o
           # router pede e a identidade que o handoff v4 descobre no `/props` do engine.
-          model: qwen3.8-27b-rx7900xt
+          model: qwen3.8-27b-backend-cf
           ctx: 131072
         - product: "27b"
-          backend: mi50-router
-          units: [u-mi50]
-          model: mi50-27b
+          backend: backend-u
+          units: [u-backend-e]
+          model: backend-h
           ctx: 131072
         - product: "35b"
-          backend: mi50-router
-          units: [u-mi50]
-          model: mi50-35b
+          backend: backend-u
+          units: [u-backend-e]
+          model: backend-l
           ctx: 131072
         - product: "27b"
-          backend: rtx3090-27b
+          backend: backend-au
           units: [u-3090]
-          model: mi50-27b      # mesmo alias da config viva para a 3090 (Fase B)
+          model: backend-h      # mesmo alias da config viva para a 3090 (Fase B)
           ctx: 131072
     policy:
       demand_window_s: 300
@@ -118,7 +118,7 @@ settings:
       eval_interval_s: 5
     admission:
       # Nenhum placement de offload nesta fase (27B residente na RX, 27B/35B residentes na
-      # MI50): o portao fica **desligado** — `enabled: true` sem offload nenhum e reprovado
+      # backend-e): o portao fica **desligado** — `enabled: true` sem offload nenhum e reprovado
       # pelo parser. M-HIP (t2118) e que paga RAM/CPU e liga isto.
       enabled: false
       mem_floor_mib: 4096
@@ -155,8 +155,8 @@ backends:
   - local/pool
   - qwen3.8-27b
   model_aliases:
-    local/pool: qwen3.8-27b-rx7900xt
-    qwen3.8-27b: qwen3.8-27b-rx7900xt
+    local/pool: qwen3.8-27b-backend-cf
+    qwen3.8-27b: qwen3.8-27b-backend-cf
   vision: true
   ctx_max: 131072
   kv_unified_ctx: 131072
@@ -175,7 +175,7 @@ backends:
   slotops_ledger_dir: /var/lib/pool-proxy/slot-operations
   # 18,91 GiB de pico medidos em 19,98 GiB (folga 1,07 GiB): sem segundo modelo na placa.
   no_slot_save: []
-- name: mi50-router
+- name: backend-u
   url: http://192.0.2.1:8004
   key_env: POOL_KEY_MI50
   router: true
@@ -186,16 +186,16 @@ backends:
   prefill_tps: 220
   decode_tps: 30
   default_mode: m35
-  default_model: mi50-27b
+  default_model: backend-h
   model_aliases:
-    local/pool: mi50-27b
-    qwen3.8-27b: mi50-27b
-    qwen3.6-35b: mi50-35b
+    local/pool: backend-h
+    qwen3.8-27b: backend-h
+    qwen3.6-35b: backend-l
   modes:
     m35:
-    - mi50-35b
+    - backend-l
     m27:
-    - mi50-27b
+    - backend-h
   mode_policy:
     demand_window_s: 300
     switch_min_dwell_s: 10
@@ -211,7 +211,7 @@ backends:
     recover_interval_s: 60
     save_slots: true
     save_min_tokens: 256
-  handoff_model: mi50-27b
+  handoff_model: backend-h
   handoff_model_path: /models/qwen3.8-27b-gsqrco-iq3s-mtp/Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf
   handoff_gguf_path: /models/qwen3.8-27b-gsqrco-iq3s-mtp/Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf
   handoff_preset:
@@ -220,27 +220,27 @@ backends:
     kv-unified: 'true'
   slotops_ledger_dir: /var/lib/pool-proxy/slot-operations
   model_engine_ids:
-    mi50-35b: mi50-35b
-    mi50-27b: mi50-27b
+    backend-l: backend-l
+    backend-h: backend-h
   model_engine_owners:
-    mi50-35b: proxy
-    mi50-27b: proxy
-- name: rtx3090-27b
+    backend-l: proxy
+    backend-h: proxy
+- name: backend-au
   url: http://192.0.2.1:8001
   key_env: POOL_KEY_RTX3090
   models:
   - local/pool
   - qwen3.8-27b
   model_aliases:
-    local/pool: mi50-27b
-    qwen3.8-27b: mi50-27b
+    local/pool: backend-h
+    qwen3.8-27b: backend-h
   vision: true
   ctx_max: 131072
   kv_unified_ctx: 131072
   np: 2
   prefill_tps: 630
   decode_tps: 65
-  engine_id: rtx3090-27b
+  engine_id: backend-au
   engine_owner: proxy
   handoff_model_path: /models/qwen3.8-27b-gsqrco-iq3s-mtp/Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf
   handoff_gguf_path: /models/qwen3.8-27b-gsqrco-iq3s-mtp/Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf

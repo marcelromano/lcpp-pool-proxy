@@ -30,9 +30,9 @@ def test_a_units_imports_iterable_explicitly():
 @pytest.mark.parametrize("hook", ["plan_migration", "execute_migration"])
 async def test_b_switch_cost_noted_on_drain_migration_failure(live_cfg, monkeypatch,
                                                               hook, exc_factory):
-    sch, _, _ = make(live_cfg, enabled=False, running={"rtx3090-27b", "rx-27b"})
+    sch, _, _ = make(live_cfg, enabled=False, running={"backend-au", "rx-27b"})
     sch.vault.sessions_on = lambda b: (
-        [SimpleNamespace(session_id="s1", product="27b", tokens=100)] if b == "rtx3090-27b" else []
+        [SimpleNamespace(session_id="s1", product="27b", tokens=100)] if b == "backend-au" else []
     )
 
     async def boom(*_args, **_kwargs):
