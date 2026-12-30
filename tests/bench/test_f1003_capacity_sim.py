@@ -5,6 +5,8 @@ import json
 
 import pytest
 
+pytest.importorskip("parkpipe", reason="parkpipe vive em scripts/build-registry, fora do pacote publico")
+
 from bench import capacity_sim as sim
 from bench import capacity_sim_lib as lib
 

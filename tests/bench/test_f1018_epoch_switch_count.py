@@ -7,6 +7,10 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
+
+pytest.importorskip("test_agentic_replay_f998", reason="harness de trace privado, fora do pacote publico")
+
 from bench import agentic_replay as replay
 from bench.agentic_scorecard import baseline, scorecard, trocas_de_epoch_observadas
 from test_agentic_replay_f998 import row, save_rows

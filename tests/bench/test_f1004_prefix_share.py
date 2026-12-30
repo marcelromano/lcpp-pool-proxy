@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+pytest.importorskip("test_agentic_replay_f998", reason="harness de trace privado, fora do pacote publico")
+
 from bench import agentic_replay as replay
 from bench.agentic_scorecard import baseline
 from test_agentic_replay_f998 import row, save_rows
